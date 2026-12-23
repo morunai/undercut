@@ -2,13 +2,14 @@ import Foundation
 
 /// Runs a process and collects its output (installer helper; never used for anything the user types).
 struct ProcessRunner: Sendable {
-    struct Result: Sendable {
+    struct Result: Equatable, Sendable {
         var status: Int32
         var stdout: String
         var stderr: String
         var ok: Bool { status == 0 }
     }
 
+    /// Ends at the latest a moment after `timeout`, whatever the program or one it left in the background does.
     func run(_ executable: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval = 20) async -> Result {
         await withCheckedContinuation { (c: CheckedContinuation<Result, Never>) in
             let once = Once(c)
@@ -16,15 +17,18 @@ struct ProcessRunner: Sendable {
             p.executableURL = URL(fileURLWithPath: executable)
             p.arguments = args
             if let env { p.environment = env }
-            let out = Pipe(), err = Pipe()
-            p.standardOutput = out
-            p.standardError = err
+            let out = Output(), err = Output()
+            p.standardOutput = out.pipe
+            p.standardError = err.pipe
             p.standardInput = FileHandle.nullDevice
             p.terminationHandler = { proc in
-                let o = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                let e = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                once.resume(Result(status: proc.terminationStatus, stdout: o, stderr: e))
+                // Something it left in the background may hold the pipes open for ever: then what came is the answer.
+                let end = DispatchTime.now() + 0.5
+                let texts = (out.text(until: end), err.text(until: end))
+                once.resume(Result(status: proc.terminationStatus, stdout: texts.0, stderr: texts.1))
             }
+            out.read()
+            err.read()
             do {
                 try p.run()
             } catch {
@@ -33,8 +37,39 @@ struct ProcessRunner: Sendable {
             }
             let proc = UncheckedBox(p)
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                if proc.value.isRunning { proc.value.terminate() }
+                guard proc.value.isRunning else { return }
+                proc.value.terminate()
+                // An interactive shell ignores SIGTERM.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                    if proc.value.isRunning { kill(proc.value.processIdentifier, SIGKILL) }
+                }
             }
+        }
+    }
+
+    /// One output of the program, read while it runs: a full pipe would stop it.
+    private final class Output: @unchecked Sendable {
+        let pipe = Pipe()
+        private let lock = NSLock()
+        private let ended = DispatchSemaphore(value: 0)
+        private var data = Data()
+
+        func read() {
+            pipe.fileHandleForReading.readabilityHandler = { [self] handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                    ended.signal()
+                } else {
+                    lock.withLock { data.append(chunk) }
+                }
+            }
+        }
+
+        func text(until deadline: DispatchTime) -> String {
+            _ = ended.wait(timeout: deadline)
+            pipe.fileHandleForReading.readabilityHandler = nil
+            return String(decoding: lock.withLock { data }, as: UTF8.self)
         }
     }
 
