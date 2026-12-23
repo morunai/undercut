@@ -47,7 +47,7 @@ final class Notifier {
         return AppModel.isUnitTestHost ? nil : UNUserNotificationCenter.current()
     }
     /// Notifications that would have been posted, kept only where none is (tests, the debug automation).
-    private(set) var posted: [(kind: Kind, title: String, body: String)] = []
+    private(set) var posted: [(kind: Kind, title: String, body: String, category: String?)] = []
     private(set) var withdrawn: [String] = []
 
     func install() {
@@ -70,11 +70,13 @@ final class Notifier {
                 guard !notifiedPermissions.contains(p.id) else { return }
                 notifiedPermissions.insert(p.id)
                 let thread = store.thread(p.threadID)?.title ?? "Claude"
-                // A question is answered in the terminal and a plan is read first: those only open the thread.
+                // A question is answered in the terminal and a plan is read first: those only open the thread. So does
+                // a request the one line does not say whole: its banner offers Review.
                 let (title, said, category): (String, String?, String?) = switch PermissionAsk(p) {
                 case .question(let questions): ("Claude has a question", questions.first?.text, nil)
                 case .plan: ("Claude proposes a plan", nil, nil)
-                case .tool(let name): ("Claude wants to use \(name)", p.summary, Self.permissionCategory)
+                case .tool(let name):
+                    ("Claude wants to use \(name)", p.summary, PermissionDetail(p).omitted ? nil : Self.permissionCategory)
                 }
                 post(.permission, id: "perm-\(p.id)", title: title, body: [thread, said].compactMap { $0 }.joined(separator: " — "),
                      info: ["threadId": p.threadID, "permissionId": p.id, "digest": p.inputDigest], category: category)
@@ -161,7 +163,7 @@ final class Notifier {
             guard kind == .permission || kind == .needsInput, let thread = info["threadId"], !isOnScreen(thread) else { return }
         }
         let title = titlePrefix.map { "\($0): \(title)" } ?? title
-        guard let center else { return posted.append((kind, title, body)) }
+        guard let center else { return posted.append((kind, title, body, category)) }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
