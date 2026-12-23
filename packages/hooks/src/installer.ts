@@ -651,8 +651,9 @@ export function planUninstall(opts: Options): Plan {
     const after = deepEqual(next, settings) ? before : serialize(next, before);
     changes.push(change(opts.settingsPath, before, after, true));
   }
+  // Without `mcp` (the Outside Sessions switch) the file stays: the daemon passes it to every claude it starts.
   const mcpPath = mcpConfigPath(opts.ccxHome);
-  const mcpText = readText(mcpPath);
+  const mcpText = opts.mcp ? readText(mcpPath) : null;
   if (mcpText !== null) {
     if (isOurMcpConfig(mcpText)) changes.push(change(mcpPath, mcpText, null, false));
     else notes.push(`${mcpPath} holds more than the ccx server; leaving it alone`);

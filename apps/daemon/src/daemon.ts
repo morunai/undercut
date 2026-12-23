@@ -261,6 +261,14 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
           log("launch settings not refreshed; claude starts with the previous ones", err);
         }
       }
+      // Back if something removed it (`ccx uninstall --apply`, by hand): claude is passed its path.
+      if (opts.mcp !== false) {
+        try {
+          mcpConfig = ensureMcpConfig(config.home);
+        } catch (err) {
+          log("MCP config not refreshed", err);
+        }
+      }
       return launchContext();
     };
     const claudeSettings = new ClaudeSettings(config.home, log);

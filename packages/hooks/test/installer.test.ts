@@ -524,7 +524,10 @@ describe("MCP config ($CCX_HOME/mcp.json for --mcp-config)", () => {
     expect(getStatus(o).mcpConfig).toBe("current");
     expect(getStatus({ ...o, mcp: { ...spec, bun: "/other/bun" } }).mcpConfig).toBe("outdated");
     expect(planInstall(o).changes).toEqual([]);
+    // Without MCP in the uninstall (the daemon owns the file then), it stays.
     uninstall(opts);
+    expect(existsSync(path)).toBe(true);
+    uninstall(o);
     expect(existsSync(path)).toBe(false);
     expect(getStatus(opts).mcpConfig).toBe("missing");
   });
@@ -534,7 +537,7 @@ describe("MCP config ($CCX_HOME/mcp.json for --mcp-config)", () => {
     Bun.spawnSync(["mkdir", "-p", ccxHome]);
     const foreign = JSON.stringify({ mcpServers: { ccx: {}, other: {} } });
     writeFileSync(mcpConfigPath(ccxHome), foreign);
-    const plan = planUninstall(opts);
+    const plan = planUninstall({ ...opts, mcp: spec });
     expect(plan.notes.join("\n")).toContain("leaving it alone");
     applyPlan(plan);
     expect(read(mcpConfigPath(ccxHome))).toBe(foreign);

@@ -63,7 +63,8 @@ Wire format for the daemon: [API_CONTRACT.md](API_CONTRACT.md).
   ```
 
   `--cwd` + `--no-env-file` keep bun from loading a `bunfig.toml` preload or `.env` from the repo claude runs in.
-  Uninstall removes it (only if it holds nothing but the ccx server).
+  Uninstall removes it (not with `--no-mcp`, and only if it holds nothing but the ccx server); the daemon writes it
+  again before it starts a claude.
 - **`--harden`** (opt-in, ADR 0002 H6): adds `permissions.deny` rules `Read(//<CCX_HOME>/**)` and
   `Edit(//<CCX_HOME>/**)`. The rules ccx added are recorded in `$CCX_HOME/harden.json`; uninstall removes exactly
   those (a rule you already had is never touched). Best effort: they do not stop `Bash(cat …)`.

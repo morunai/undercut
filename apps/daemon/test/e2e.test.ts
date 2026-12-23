@@ -5,7 +5,7 @@
  */
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   PermissionHookOutput,
@@ -136,7 +136,10 @@ test("M2: create/list/fork/delete via the CLI, status in `ccx watch` < 1s, recov
   ).toBe(204);
   mkdirSync(join(projectsDir, "-tmp-alpha"), { recursive: true });
   writeFileSync(join(projectsDir, "-tmp-alpha", "sess-t1.jsonl"), "");
+  // The MCP config claude is given comes back if something removed it (`ccx uninstall --apply`).
+  rmSync(join(ccxHome, "mcp.json"));
   const fork = (await ccxJson<{ thread: Thread }>("thread", "fork", t1.id, "--name", "try redis")).thread;
+  expect(existsSync(join(ccxHome, "mcp.json"))).toBe(true);
   expect(fork).toMatchObject({ kind: "fork", parentThreadId: t1.id });
   expect(fork.pendingSessionId).toBeDefined();
   await until(async () =>
