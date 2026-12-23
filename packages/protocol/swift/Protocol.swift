@@ -275,9 +275,10 @@ public struct EventPayload: Codable {
     /// Set for subagent transcripts.
     public let agentID: String?
     public let messages: [TranscriptMessage]?
-    /// This client watches other transcripts (its `watch` message): only what you and Claude
-    /// wrote is in `messages`, tool calls, results and thoughts are left out. The transcript
-    /// route has everything.
+    /// Messages were left out: fetch the newest page from the transcript route, which has
+    /// everything. Either this client watches other transcripts (its `watch` message), and only
+    /// what you and Claude wrote is in `messages`; or a fork copied the conversation it came
+    /// from into its new transcript, and `messages` is empty.
     public let omitted: Bool?
     public let sessionID: String?
     /// The message is complete.

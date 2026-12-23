@@ -460,6 +460,12 @@ final class MacStore {
         if case .transcriptAppended(let threadId, let agentId, let messages, let sessionId) = event {
             return append(messages, to: TranscriptKey(threadId: threadId, agentId: agentId), sessionId: sessionId)
         }
+        if case .transcriptGap(let key) = event {
+            // What was left out is on the newest page: a chat on screen fetches it now, another one when it is shown.
+            loadedTranscripts.remove(key)
+            if shownFeeds.contains(key) { Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) } }
+            return
+        }
         if case .transcriptPartial(let part) = event {
             // Also for a chat that is not open: opened halfway, it shows all of the text.
             let reply = liveReplies.take(part)

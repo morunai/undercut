@@ -1,7 +1,8 @@
 /**
  * Glue: tailer → events, AgentTracker, ForkDetector, fork threads (data flow in docs/architecture/daemon.md).
  *
- * - `transcript.appended` for every batch of a session that belongs to a thread (chunked).
+ * - `transcript.appended` for every batch of a session that belongs to a thread (chunked). History copied into a
+ *   fork is left out: one empty event with `omitted` says to fetch the newest page.
  * - Agent signals from transcripts (D24: rows are created even when hooks were missed): Agent/Task and
  *   background-Bash tool_use lines, toolUseResult ids, `<task-notification>`s (deduped, D22), meta.json
  *   changes and shell `.output` trailers. Lines older than the session's start are history copied into a
@@ -109,6 +110,8 @@ export class TranscriptPipeline {
   private readonly seenNotifications = new Set<string>();
   /** Session names in the parts of a large read so far, by path: the sink sees one read as one. */
   private readonly partTitles = new Map<string, ReadTitles>();
+  /** New files whose read so far left out copied history, by path. */
+  private readonly copiedHistory = new Set<string>();
   private sweeper?: ReturnType<typeof setInterval>;
   /** Pending async work (lineage, discovery), awaited by idle(). */
   private readonly inflight = new Set<Promise<unknown>>();
@@ -157,18 +160,29 @@ export class TranscriptPipeline {
   private onBatch(b: TailBatch): void {
     const session = this.d.store.getSession(b.sessionId);
     const thread = session ? this.d.store.getThread(session.threadId) : undefined;
-    if (thread && b.messages.length > 0) {
-      for (let i = 0; i < b.messages.length; i += APPEND_CHUNK) {
-        const messages: TranscriptMessage[] = b.messages.slice(i, i + APPEND_CHUNK);
-        const payload: { threadId: string; sessionId: string; agentId?: string; messages: TranscriptMessage[] } = {
-          threadId: thread.id,
-          sessionId: b.sessionId,
-          messages,
-        };
-        if (b.agentId) payload.agentId = b.agentId;
-        this.d.bus.publish("transcript.appended", payload, thread.id);
-      }
+    // A fork's first turn writes the whole conversation it copied, with the old timestamps: clients fetch that as
+    // pages. One empty `omitted` event at the end of the read tells them to.
+    let live = b.messages;
+    if (session && thread && b.newFile) {
+      const floor = session.startedAt - COPIED_HISTORY_SLACK_MS;
+      live = b.messages.filter((m) => !m.ts || m.ts >= floor);
+      if (live.length < b.messages.length) this.copiedHistory.add(b.path);
     }
+    const publish = (messages: TranscriptMessage[], omitted?: true) => {
+      if (!thread) return;
+      const payload: {
+        threadId: string;
+        sessionId: string;
+        agentId?: string;
+        omitted?: boolean;
+        messages: TranscriptMessage[];
+      } = { threadId: thread.id, sessionId: b.sessionId, messages };
+      if (b.agentId) payload.agentId = b.agentId;
+      if (omitted) payload.omitted = true;
+      this.d.bus.publish("transcript.appended", payload, thread.id);
+    };
+    for (let i = 0; i < live.length; i += APPEND_CHUNK) publish(live.slice(i, i + APPEND_CHUNK));
+    if (!b.more && this.copiedHistory.delete(b.path)) publish([], true);
 
     // The first user/assistant message makes the session resumable and forkable (Thread.resumable / canFork).
     if (

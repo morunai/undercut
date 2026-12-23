@@ -81,8 +81,17 @@ enum WireCompat {
 
     /// One wire event → the shared reducer's event, or nil (unknown type, malformed).
     static func decodeEvent(_ data: Data) -> DaemonEvent? {
-        if let wire = try? JSONDecoder().decode(Event.self, from: data) { return DaemonEvent(event: wire) }
+        if let wire = try? JSONDecoder().decode(Event.self, from: data) { return daemonEvent(wire) }
         return decodeEventNormalized(data)
+    }
+
+    /// Messages the daemon left out (`omitted`: a fork's copied history) are on the newest page: a gap, which fetches it.
+    static func daemonEvent(_ wire: Event) -> DaemonEvent? {
+        let event = DaemonEvent(event: wire)
+        if wire.payload.omitted == true, case .transcriptAppended(let threadId, let agentId, _, _)? = event {
+            return .transcriptGap(TranscriptKey(threadId: threadId, agentId: agentId))
+        }
+        return event
     }
 
     static func decodeEventNormalized(_ data: Data) -> DaemonEvent? {
@@ -102,7 +111,7 @@ enum WireCompat {
         root["payload"] = payload
         guard let normalized = try? JSONSerialization.data(withJSONObject: root),
               let wire = try? JSONDecoder().decode(Event.self, from: normalized) else { return nil }
-        return DaemonEvent(event: wire)
+        return daemonEvent(wire)
     }
 }
 
