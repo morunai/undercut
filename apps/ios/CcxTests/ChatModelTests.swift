@@ -63,6 +63,15 @@ struct ChatModelTests {
         #expect(grouper.items.compactMap { if case .turnActions(_, let text, _) = $0 { text } else { nil } } == ["All green."])
     }
 
+    @Test func readAloudSpeaksTheWordsNotTheMarks() {
+        let text = "## Result\n\nSee [the docs](https://example.com/a) and **this**.\n\n| Name | Size |\n| --- | --- |\n| a.swift | 2 KB |\n\n"
+            + "```swift\nlet secret = 42\n```\n\n- one\n- two"
+        let spoken = Speech.spoken(text)
+        #expect(!spoken.contains("|") && !spoken.contains("](") && !spoken.contains("secret") && !spoken.contains("#")
+            && !spoken.contains("**") && !spoken.contains("https"))
+        #expect(spoken.contains("the docs") && spoken.contains("a.swift, 2 KB") && spoken.contains("two"))
+    }
+
     @Test func noTimestampWithinTenMinutes() {
         let items = ChatItem.grouped(from: [
             m(.user, "u1", at: 0, text: "a"),
