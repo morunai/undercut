@@ -128,6 +128,9 @@ describe("notifications (D22)", () => {
     });
     const shell = all.find((n) => n.taskId === "bvyysqwcd") as TaskNotification;
     expect(exitCodeFromSummary(shell.summary)).toBe(0);
+    // Claude Code 2.1.357, and a label that talks about one.
+    expect(exitCodeFromSummary('Background command "Wait" failed with exit code 3')).toBe(3);
+    expect(exitCodeFromSummary('Background command "say exit code 5" was stopped')).toBeUndefined();
     // only the user line (with a uuid) becomes a message
     const msgs = out.flatMap((o) => o.messages).filter((m) => m.kind === "task_notification");
     expect(msgs.map((m) => (m as { taskId: string }).taskId)).toEqual(["af89cd99071b6f6ab", "bvyysqwcd"]);
