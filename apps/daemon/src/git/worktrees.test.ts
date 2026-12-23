@@ -120,7 +120,7 @@ describe("WorktreeManager (real git)", () => {
   test("add keeps the worktree when a post-checkout hook fails", async () => {
     const hooks = join(repo, ".git", "hooks");
     mkdirSync(hooks, { recursive: true });
-    writeFileSync(join(hooks, "post-checkout"), "#!/bin/sh\necho hook failed >&2\nexit 1\n", { mode: 0o755 });
+    writeFileSync(join(hooks, "post-checkout"), "#!/bin/sh\necho x already exists >&2\nexit 1\n", { mode: 0o755 });
     git(repo, "config", "core.hooksPath", hooks);
     const path = join(root, "wt", "hooked");
     await wm.add(repo, "hooked", path);

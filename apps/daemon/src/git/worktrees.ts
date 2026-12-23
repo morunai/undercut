@@ -97,11 +97,13 @@ class CliWorktreeManager implements WorktreeManager {
     }
     const r = await this.git(repo, args);
     if (r.code !== 0) {
+      // A failing post-checkout hook still leaves a complete worktree: git runs the hook after the checkout.
+      // Checked first, as the hook's own output may say "already exists".
+      const made = (await this.list(repo)).some((w) => w.branch === branch && samePath(w.path, target));
+      if (made) return;
       const msg = r.stderr.trim();
       if (/already (checked out|used by worktree)|already exists/i.test(msg)) throw new CcxError("conflict", msg);
-      // A failing post-checkout hook still leaves a complete worktree: git runs the hook after the checkout.
-      const made = (await this.list(repo)).some((w) => w.branch === branch && samePath(w.path, target));
-      if (!made) throw gitError("worktree add", r);
+      throw gitError("worktree add", r);
     }
   }
 
