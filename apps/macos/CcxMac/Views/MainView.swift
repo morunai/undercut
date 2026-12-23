@@ -65,24 +65,44 @@ struct MainView: View {
     }
 }
 
+/// What may be wrong when another Mac takes long.
+private struct SlowRemoteHint: View {
+    @State private var shows = false
+
+    var body: some View {
+        Text(RemoteMac.slowHint)
+            .font(.system(size: 12)).foregroundStyle(Chrome.textTertiary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 300)
+            .opacity(shows ? 1 : 0)
+            .accessibilityHidden(!shows)
+            .task {
+                try? await Task.sleep(for: .seconds(8))
+                if !Task.isCancelled { shows = true }
+            }
+    }
+}
+
 private struct DetailBody: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let store = model.store
-        if !store.hasLoaded && !model.daemon.showsOnboarding {
-            VStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text(model.daemon.phase == .upgrading ? "Updating \(Brand.name)'s background service…" : "Starting \(Brand.name)…")
-                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if case .unavailable(let why) = model.daemon.phase, !store.isConnected {
+        if case .unavailable(let why) = model.daemon.phase, !store.isConnected {
             EmptyState(symbol: "bolt.horizontal.circle",
                        title: model.remote.map { "Can't reach \($0.name)" } ?? "\(Brand.name)'s background service isn't running",
                        text: why) {
                 Button("Try Again") { Task { await model.daemon.start() } }.buttonStyle(PrimaryButtonStyle())
             }
+        } else if !store.hasLoaded && !model.daemon.showsOnboarding {
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(model.remote.map { "Connecting to \($0.name)…" }
+                     ?? (model.daemon.phase == .upgrading ? "Updating \(Brand.name)'s background service…" : "Starting \(Brand.name)…"))
+                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                if model.isRemote { SlowRemoteHint() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if store.state.projects.isEmpty && store.isConnected {
             EmptyState(symbol: "folder.badge.plus", title: "Add your first project",
                        text: "Pick a git repository, or a folder of repositories. Threads you start there — and claude sessions in any terminal — show up here.") {

@@ -109,7 +109,7 @@ final class DaemonManager {
                 note(health)
                 phase = .ready
             } else {
-                phase = .unavailable("\(remoteName) doesn't answer. Check that it's awake, that \(Brand.name) runs on it, and that Tailscale is on on both Macs.")
+                phase = .unavailable("\(remoteName) doesn't answer. Check that it's awake, that \(Brand.name) runs on it, and that Tailscale is on on both Macs. Another VPN beside Tailscale can block it.")
                 // Asleep or offline now: ready as soon as it answers (the store reconnects by itself).
                 remoteRetry?.cancel()
                 remoteRetry = Task { [weak self] in

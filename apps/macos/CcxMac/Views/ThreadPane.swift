@@ -556,15 +556,36 @@ struct TerminalWell: View {
 private struct TerminalOverlay: View {
     @Environment(AppModel.self) private var model
     var session: TerminalSession
+    /// It has been connecting for long.
+    @State private var slow = false
+    @State private var tries = 0
 
     var body: some View {
         switch session.phase {
         case .ready, .waitingForLayout:
             EmptyView()
         case .connecting:
-            ProgressView().controlSize(.small)
-                .padding(10)
-                .background(.ultraThinMaterial, in: .rect(cornerRadius: 8))
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                if slow {
+                    Text(model.isRemote ? RemoteMac.slowHint : "The terminal is slow to open.")
+                        .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 300)
+                    Button("Reconnect") {
+                        tries += 1
+                        session.connect()
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                }
+            }
+            .padding(slow ? 18 : 10)
+            .background(.ultraThinMaterial, in: .rect(cornerRadius: slow ? 12 : 8))
+            .task(id: tries) {
+                slow = false
+                try? await Task.sleep(for: .seconds(8))
+                if !Task.isCancelled { slow = true }
+            }
         case .closed(let why), .failed(let why):
             VStack(spacing: 10) {
                 Image(systemName: "bolt.horizontal.circle").font(.system(size: 22)).foregroundStyle(Chrome.textTertiary)
