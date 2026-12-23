@@ -94,7 +94,11 @@ class Client {
   }
 }
 
-export async function startRealClaude(claude: string, name: string, opts: { path?: string; main?: string } = {}) {
+export async function startRealClaude(
+  claude: string,
+  name: string,
+  opts: { path?: string; main?: string; moreModels?: string[] } = {},
+) {
   const socket = `${testTmuxSocket()}-${name}`;
   const root = realpathSync(tempDir(`${name}-`));
   const repo = join(root, "repo");
@@ -135,6 +139,12 @@ export async function startRealClaude(claude: string, name: string, opts: { path
       hasCompletedOnboarding: true,
       hasSeenAutoDefaultNudge: true, // an offer that would cover the prompt
       theme: "dark",
+      // What an account is offered beside the usual ones.
+      additionalModelOptionsCache: opts.moreModels?.map((value) => ({
+        value,
+        label: value,
+        description: "Another one",
+      })),
       customApiKeyResponses: { approved: [KEY.slice(-20)], rejected: [] },
       projects: { [repo]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } },
     }),

@@ -387,6 +387,9 @@ describe("PromptInjector (D25)", () => {
     expect(modelPicker(real("model 40"))).toEqual({ row: 1, label: "Default", current: true, effort: "medium" });
     expect(modelPicker(real("model-notice 40"))).toEqual({ row: 4, label: "Sonnet", current: true, effort: "low" });
     expect(modelPicker(real("model-notice 60"))).toEqual({ row: 4, label: "Sonnet", current: false, effort: "high" });
+    // Ten models and more: the numbers line up.
+    const long = real("model 40").replace(/^( {2}[❯ ] \d\.) /gm, "$1  ");
+    expect(modelPicker(long)).toEqual({ row: 1, label: "Default", current: true, effort: "medium" });
     expect(modelPicker(real("theme 100"))).toBeUndefined();
     const why = modelSwitchQuestion(real("switch-model 40"));
     expect(why).toMatch(

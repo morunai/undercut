@@ -122,7 +122,8 @@ export function modelPicker(capture: string): ModelPicker | undefined {
   const lines = stripAnsi(capture).split("\n");
   if (openPanel(lines) !== "  Select model") return undefined;
   const open = lines.slice(lines.findLastIndex((l) => PANEL_RULE.test(l.trimEnd()))).join("\n");
-  const [, row, label, current] = /^ {2}❯ (\d+)\. (\S.*?)(?:( +✔.*)| {2,}.*)?$/m.exec(open) ?? [];
+  // From ten models on, `1.` gets a second space to line up with `10.`.
+  const [, row, label, current] = /^ {2}❯ (\d+)\. {1,2}(\S.*?)(?:( +✔.*)| {2,}.*)?$/m.exec(open) ?? [];
   if (row === undefined || label === undefined) return undefined;
   const effort = /^ {2}\S (\w+) effort\b/m.exec(open)?.[1]?.toLowerCase();
   return { row: Number(row), label, current: current !== undefined, ...(effort ? { effort } : {}) };
