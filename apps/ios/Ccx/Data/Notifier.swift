@@ -10,8 +10,8 @@ struct Attention: Equatable, Sendable {
         case question(text: String? = nil)
         /// `text`: the last line of the reply.
         case finished(text: String)
-        /// Claude could not start, or stopped by itself.
-        case stopped
+        /// Claude could not start, or stopped by itself. `text`: the API error or usage limit that ended its turn.
+        case stopped(text: String? = nil)
     }
 
     var threadId: String
@@ -38,7 +38,7 @@ struct Attention: Equatable, Sendable {
         case .permission(_, let summary): summary
         case .question(let text): text ?? "Claude is waiting for your answer."
         case .finished(let text): text
-        case .stopped: "Claude stopped by itself."
+        case .stopped(let text): text ?? "Claude stopped by itself."
         }
     }
 
@@ -78,8 +78,12 @@ struct Attention: Equatable, Sendable {
                 // Its background agents still run: it goes on when they report.
                 guard !state.agents.contains(where: { $0.threadID == t.id && $0.keepsThreadWorking }) else { return nil }
                 let failed = (t.status == .failed || t.status == .exited) && unread.text == nil
+                if unread.failed == true {
+                    return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title,
+                                     kind: .stopped(text: ChatError.notice(unread.text)))
+                }
                 return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title,
-                                 kind: failed ? .stopped : .finished(text: unread.text ?? ""))
+                                 kind: failed ? .stopped() : .finished(text: unread.text ?? ""))
             }
             guard t.status == .needsInput, let before = state.thread(t.id), before.status != .needsInput,
                   state.pendingPermission(forThread: t.id) == nil else { return nil }

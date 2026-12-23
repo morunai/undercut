@@ -34,6 +34,7 @@ import {
   LAUNCH_SETTINGS_FILE,
   LIVE_TEXT_HOOK,
   PERMISSION_HOOK_TIMEOUT_SEC,
+  TURN_FAILED_HOOK,
 } from "@ccx/protocol";
 import { isCompiledBinary } from "./scripts";
 
@@ -67,6 +68,8 @@ export const HOOK_EVENTS: readonly HookEventSpec[] = HOOK_REGISTRATIONS.map(even
 
 /** Never installed for the user's own claudes: launch settings only (`renderLaunchSettings` with `liveText`). */
 export const LIVE_TEXT_EVENT: HookEventSpec = eventSpec(LIVE_TEXT_HOOK);
+/** The same: only for a claude new enough for LIVE_TEXT_EVENT. */
+export const TURN_FAILED_EVENT: HookEventSpec = eventSpec(TURN_FAILED_HOOK);
 
 function eventSpec(r: HookRegistration): HookEventSpec {
   return {
@@ -219,7 +222,7 @@ export function statuslineCommand(opts: Options): string {
  * @ccx/protocol). No env prefix: the hooks inherit CCX_HOME / CCX_DAEMON_URL / CCX_THREAD_ID from claude.
  */
 export function launchHookCommand(opts: Pick<Options, "binDir" | "shell">, event: string): string {
-  const spec = event === LIVE_TEXT_EVENT.event ? LIVE_TEXT_EVENT : HOOK_EVENTS.find((s) => s.event === event);
+  const spec = [LIVE_TEXT_EVENT, TURN_FAILED_EVENT, ...HOOK_EVENTS].find((s) => s.event === event);
   if (!spec) throw new InstallerError(`unknown hook event ${event}`);
   const run = scriptRun(opts, spec.script);
   return spec.script === "ccx-permission-hook" ? `${run} ${LAUNCH_HOOK_ARG}` : `${run} ${event} ${LAUNCH_HOOK_ARG}`;
@@ -258,7 +261,7 @@ export function launchStatusline(
 
 /**
  * `{"hooks": …, "statusLine"?: …}` for `claude --settings` (HOOK_REGISTRATIONS; launchStatusline). `liveText`: also
- * LIVE_TEXT_HOOK, for a claude known to be new enough.
+ * LIVE_TEXT_HOOK and TURN_FAILED_HOOK, for a claude known to be new enough.
  */
 export function renderLaunchSettings(
   opts: Pick<Options, "binDir" | "shell">,
@@ -266,7 +269,7 @@ export function renderLaunchSettings(
   liveText = false,
 ): string {
   const hooks: Record<string, unknown[]> = {};
-  for (const spec of liveText ? [...HOOK_EVENTS, LIVE_TEXT_EVENT] : HOOK_EVENTS) {
+  for (const spec of liveText ? [...HOOK_EVENTS, LIVE_TEXT_EVENT, TURN_FAILED_EVENT] : HOOK_EVENTS) {
     const hook = { type: "command", command: launchHookCommand(opts, spec.event), timeout: spec.timeout };
     hooks[spec.event] = [spec.matcher !== undefined ? { matcher: spec.matcher, hooks: [hook] } : { hooks: [hook] }];
   }

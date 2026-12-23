@@ -1849,3 +1849,29 @@ question to its answer, which is the label of the chosen option, several joined 
 - `PATCH /v1/threads/:id { "projectId": "prj_…" | null }` moves a terminal to another project, or out of every project
   (`null`). With `groupId`: into that group of the new project; otherwise it is ungrouped. The shell goes on in the folder
   it is in. 409 for any other kind of thread, a thread with its own worktree, and one with threads below it.
+
+## Attaching a terminal without starting what ended
+
+- `WS …/pty?open=false` only attaches: a thread whose Claude or shell ended is not started again, and its last screen
+  stays readable. `POST /v1/threads/:id/open` starts it, and the attached terminal shows it. An older daemon ignores the
+  parameter and starts it as before.
+
+## Turns that an API error or a usage limit ended (`Thread.unread.failed`)
+
+- Such a turn gets no `Stop` from Claude Code. The daemon now marks its thread unread too, with `unread.failed: true` and
+  the error's last line as `unread.text` ("You've hit your limit · resets 3pm"). It learns of it from Claude Code's
+  `StopFailure` hook (threads Undercut launched, Claude Code 2.1.152 or newer), and otherwise from the `api_error` line
+  of the transcript once the screen shows Claude at its prompt. An error Claude Code tries again after, and a turn the
+  user stopped, are not marked.
+- Clients say "stopped", never "done": for a usage limit "Usage limit reached" with the reset time when the text has
+  one, else the error's own words. `failed` is optional: an older daemon leaves such a turn unmarked, and an older
+  client shows the text as a finished turn's.
+
+## An older copy of the app no longer replaces a newer service (`builtAt`)
+
+- `GET /v1/health` and `ccxd version --json` report `builtAt`: when the binary was built (epoch ms). Absent from source
+  and on older daemons.
+- The Mac app runs `ccxd setup` by itself only when the running daemon is older than the one it ships, or of the same
+  build time. A daemon with a higher version, or with the same version and a later `builtAt`, is used as it is; a notice
+  offers "Replace". The times are compared only when both are known: a running daemon that does not say when it was
+  built counts as older, as before.

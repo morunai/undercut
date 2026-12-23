@@ -112,7 +112,13 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
             c.finish()
         }
     }
-    func createProject(path: String, name: String?) async throws -> Project { try record("createProject \(path)"); return Fixtures.project() }
+    /// Answers of the next calls, before it works (the folder's macOS prompt is still open).
+    var createProjectErrors: [any Error] = []
+    func createProject(path: String, name: String?) async throws -> Project {
+        try record("createProject \(path)")
+        if !createProjectErrors.isEmpty { throw createProjectErrors.removeFirst() }
+        return Fixtures.project()
+    }
     func renameProject(id: String, name: String) async throws { try record("renameProject \(id) \(name)") }
     var deleteProjectResult: DeleteProjectResponse?
     /// A 202 answer instead of the receipt.

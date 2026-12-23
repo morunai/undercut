@@ -180,7 +180,7 @@ struct EmptyState<Actions: View>: View {
 
 /// What the window itself has to say above the tab, the most urgent first.
 enum WindowNotice: Hashable, CaseIterable {
-    case stalled, reconnecting, foreign, folders, readiness, recovery, signIn
+    case stalled, reconnecting, foreign, newer, folders, readiness, recovery, signIn
 
     /// `present`, in order. While the open thread waits for a permission, only the connection matters more than that.
     static func shown(_ present: Set<WindowNotice>, permissionWaits: Bool) -> [WindowNotice] {
@@ -195,6 +195,7 @@ enum WindowNotice: Hashable, CaseIterable {
             if store.hasLoaded, store.serviceStalled { out.insert(.stalled) } else if store.isReconnecting { out.insert(.reconnecting) }
         }
         if daemon.foreign != nil { out.insert(.foreign) }
+        if daemon.newerService { out.insert(.newer) }
         if !daemon.foldersNeedingAccess.isEmpty { out.insert(.folders) }
         if daemon.installComplete || daemon.phase == .ready {
             if model.showsSignInUnverified { out.insert(.signIn) }
@@ -250,6 +251,15 @@ struct WindowNotices: View {
             }
         case .foreign:
             ForeignDaemonBanner()
+        case .newer:
+            Banner(symbol: "arrow.up.circle", tint: daemon.installError == nil ? .ccxStatusWorkingDot : .ccxStatusFailedDot,
+                   title: "A newer \(Brand.name) service is running",
+                   detail: daemon.installError ?? "This copy of \(Brand.name) is older. Update it, or replace the service with this copy's.",
+                   compact: true) {
+                Button("Not Now") { daemon.dismissNewerService() }.buttonStyle(SecondaryButtonStyle())
+                Button("Replace") { Task { await daemon.replaceNewerService() } }.buttonStyle(SecondaryButtonStyle())
+            }
+            .accessibilityIdentifier("banner.newerService")
         case .folders:
             let folders = daemon.foldersNeedingAccess
             Banner(symbol: "folder.badge.questionmark", tint: .ccxStatusNeedsInputDot,

@@ -55,6 +55,8 @@ final class DaemonManager {
     private(set) var capabilities: [String] = []
     private(set) var foreign: ForeignDaemon?
     private(set) var switchingOver = false
+    /// The running service is newer than this copy of the app ships: it is used as it is, and replaced only when asked.
+    private(set) var newerService = false
     /// Protected folders holding projects (health `folderAccess`); the onboarding step / banner shows those not `ok`.
     private(set) var folderAccess: [FolderAccess] = []
     /// Full Disk Access of this Mac's helper app (health `fullDiskAccess`); nil: nothing to turn on.
@@ -144,9 +146,27 @@ final class DaemonManager {
             if !onboarded { defaults.set(true, forKey: "ccx.onboarded") }
             return
         }
+        if let health, isManaged(health), installer.bundled?.isOlder(than: health) == true {
+            // An older copy of the app was opened: never put its service over a newer one unasked.
+            // (A newer daemon that launchd did not start goes to setup, which offers the switch-over.)
+            newerService = true
+            phase = .ready
+            return
+        }
         // Missing, stale or foreign: let setup sort it out. Visible on first launch, silent afterwards.
         await runSetup(showOnboarding: !onboarded, daemonWasUp: health != nil)
     }
+
+    /// "Replace" on the notice of a newer service: install this copy's after all.
+    func replaceNewerService() async {
+        guard newerService else { return }
+        await runSetup(showOnboarding: false, daemonWasUp: true)
+        // It did not work: the notice stays, and says why.
+        if installError != nil { newerService = true }
+    }
+
+    /// "Not Now" on that notice (asked again next launch).
+    func dismissNewerService() { newerService = false }
 
     /// First install, upgrade or repair through `ccxd setup --json`. `inherited`: settings of a daemon being
     /// replaced (Switch Over).
@@ -154,6 +174,7 @@ final class DaemonManager {
         installError = nil
         installComplete = false
         foreign = nil
+        newerService = false
         steps = Step.allCases.map { ($0, .pending) }
         phase = showOnboarding ? .onboarding : .upgrading
         mark(.check)
@@ -281,8 +302,12 @@ final class DaemonManager {
     /// The running daemon is the app's own LaunchAgent copy (`$CCX_HOME/bin/ccx`) and the version/build it ships.
     func isManagedAndCurrent(_ h: HealthInfo) -> Bool {
         guard let bundled = installer.bundled else { return true }
-        guard bundled.matches(h) else { return false }
-        return h.executable.map { URL(fileURLWithPath: $0).standardizedFileURL.path == config.installedExecutable.standardizedFileURL.path } ?? true
+        return bundled.matches(h) && isManaged(h)
+    }
+
+    /// The running daemon is the app's own copy. Older daemons do not say what they run: taken as managed.
+    func isManaged(_ h: HealthInfo) -> Bool {
+        h.executable.map { URL(fileURLWithPath: $0).standardizedFileURL.path == config.installedExecutable.standardizedFileURL.path } ?? true
     }
 
     /// "Not now" on the switch-over banner (asked again next launch).

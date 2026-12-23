@@ -116,6 +116,18 @@ describe("TmuxPtyBridge (D31, D32)", () => {
     expect(await tmux.listViews()).toEqual([]);
   });
 
+  test("`open=false` attaches without opening the thread: what ended is not started again", async () => {
+    const b = bridge();
+    const before = opened.length;
+    const session = await b.open("thr_p1", { cols: 80, rows: 24 }, () => {}, { noOpen: true });
+    expect(opened.length).toBe(before);
+    expect(session.threadId).toBe("thr_p1");
+    await session.close();
+    const again = await b.open("thr_p1", { cols: 80, rows: 24 }, () => {});
+    expect(opened.length).toBe(before + 1);
+    await again.close();
+  });
+
   test("unknown thread / window → not_found, nothing left behind", async () => {
     const b = bridge();
     await expect(b.open("nope", { cols: 80, rows: 24 }, () => {})).rejects.toMatchObject({ code: "not_found" });
@@ -262,6 +274,8 @@ describe("PTY WS protocol", () => {
     });
     expect(ptyUpgradeData("thr_x", new URL("http://x/"), "viewer").role).toBe("viewer");
     expect(ptyUpgradeData("thr_x", new URL("http://x/?lineScroll=true")).lineScroll).toBe(true);
+    expect(ptyUpgradeData("thr_x", new URL("http://x/?open=false")).noOpen).toBe(true);
+    expect(ptyUpgradeData("thr_x", new URL("http://x/?open=true")).noOpen).toBeUndefined();
     expect(ptyUpgradeData("thr_x", new URL("http://x/?role=primary"), "viewer").role).toBe("primary");
     expect(() => ptyUpgradeData("thr_x", new URL("http://x/?role=boss"))).toThrow(CcxError);
     expect(parsePtyClientMessage('{"type":"resize","cols":10,"rows":5}')).toEqual({

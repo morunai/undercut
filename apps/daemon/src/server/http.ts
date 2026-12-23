@@ -61,6 +61,7 @@ import type { HistoryQuery, HistoryService } from "../threads/history";
 import type { ModelList } from "../threads/models";
 import type { ModelChoice } from "../tmux/inject";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
+import { DAEMON_BUILT_AT } from "../version";
 import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
 import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
 import { type Match, PARAM_RE, Router } from "./router";
@@ -383,6 +384,7 @@ export function createFetchHandler(deps: HttpDeps) {
         startedAt: deps.health.startedAt,
         executable: process.execPath,
         ...(deps.health.build ? { build: deps.health.build } : {}),
+        ...(DAEMON_BUILT_AT !== undefined ? { builtAt: DAEMON_BUILT_AT } : {}),
         ...(deps.health.capabilities ? { capabilities: deps.health.capabilities } : {}),
         ...(deps.folderAccess ? { folderAccess: deps.folderAccess.list() } : {}),
         ...fullDiskAccessField(deps.fullDiskAccess?.()),

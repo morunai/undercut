@@ -440,6 +440,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
       // A completed turn proves claude is signed in (settings-based keys, helpers, anything not readable here).
       onTurnCompleted: () => prerequisites.verifySignIn(),
+      onTurnFailed: (threadId, text, at) => threads.turnFinished(threadId, text, at, true),
       recheckTurn,
       store,
       bus,

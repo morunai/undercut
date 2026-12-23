@@ -935,6 +935,12 @@ export type ThreadUnread = {
      */
     at: number;
     /**
+     * true: the turn did not finish, it stopped at an API error or a usage limit, and `text` is
+     * the error's last line ("You've hit your limit · resets 3pm"). Say "stopped", not "done".
+     * Absent on older daemons, which leave such a turn unmarked.
+     */
+    failed?: boolean;
+    /**
      * The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent:
      * there was no reply.
      */
@@ -2884,6 +2890,12 @@ export type HealthResponse = {
      */
     build?: string;
     /**
+     * When the binary was built (epoch ms). Build ids have no order; with the same `version`,
+     * the app leaves a daemon alone that was built later than the one it ships. Absent when run
+     * from source and on older daemons, which count as older.
+     */
+    builtAt?: number;
+    /**
      * Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
      * `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`,
      * `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch
@@ -4410,9 +4422,10 @@ export type HookIngestRequest = {
 
 /**
  * Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 +
- * S10), plus `Statusline` for the statusline relay.
+ * S10), plus `Statusline` for the statusline relay. `StopFailure`: a turn ended with an API
+ * error instead of `Stop`.
  */
-export type HookEventName = "SessionStart" | "SessionEnd" | "UserPromptSubmit" | "Notification" | "Stop" | "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop" | "PermissionRequest" | "PreCompact" | "PostCompact" | "MessageDisplay" | "Statusline";
+export type HookEventName = "SessionStart" | "SessionEnd" | "UserPromptSubmit" | "Notification" | "Stop" | "StopFailure" | "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop" | "PermissionRequest" | "PreCompact" | "PostCompact" | "MessageDisplay" | "Statusline";
 
 /**
  * Body for POST /v1/hooks. For PermissionRequest the request is held open (long-poll) until

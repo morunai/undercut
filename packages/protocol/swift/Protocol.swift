@@ -2557,17 +2557,23 @@ public enum TitleSource: String, Codable {
 public struct ThreadUnread: Codable {
     /// When it finished (epoch ms).
     public let at: Int
+    /// true: the turn did not finish, it stopped at an API error or a usage limit, and `text` is
+    /// the error's last line ("You've hit your limit · resets 3pm"). Say "stopped", not "done".
+    /// Absent on older daemons, which leave such a turn unmarked.
+    public let failed: Bool?
     /// The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent:
     /// there was no reply.
     public let text: String?
 
     public enum CodingKeys: String, CodingKey {
         case at = "at"
+        case failed = "failed"
         case text = "text"
     }
 
-    public init(at: Int, text: String?) {
+    public init(at: Int, failed: Bool?, text: String?) {
         self.at = at
+        self.failed = failed
         self.text = text
     }
 }
@@ -2688,6 +2694,10 @@ public struct HealthResponse: Codable {
     /// scripts/build-daemon-binary.sh (the fingerprint changes with any embedded input, also
     /// within one dirty revision); `dev` when run from source.
     public let build: String?
+    /// When the binary was built (epoch ms). Build ids have no order; with the same `version`,
+    /// the app leaves a daemon alone that was built later than the one it ships. Absent when run
+    /// from source and on older daemons, which count as older.
+    public let builtAt: Int?
     /// Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
     /// `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`,
     /// `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch
@@ -2740,6 +2750,7 @@ public struct HealthResponse: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case build = "build"
+        case builtAt = "builtAt"
         case capabilities = "capabilities"
         case executable = "executable"
         case fingerprint = "fingerprint"
@@ -2754,8 +2765,9 @@ public struct HealthResponse: Codable {
         case version = "version"
     }
 
-    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, fullDiskAccess: FullDiskAccess?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, shells: ShellCount?, startedAt: Int, version: String) {
+    public init(build: String?, builtAt: Int?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, fullDiskAccess: FullDiskAccess?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, shells: ShellCount?, startedAt: Int, version: String) {
         self.build = build
+        self.builtAt = builtAt
         self.capabilities = capabilities
         self.executable = executable
         self.fingerprint = fingerprint
@@ -4998,7 +5010,8 @@ public struct HookIngestRequest: Codable {
 }
 
 /// Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 +
-/// S10), plus `Statusline` for the statusline relay.
+/// S10), plus `Statusline` for the statusline relay. `StopFailure`: a turn ended with an API
+/// error instead of `Stop`.
 public enum HookEventName: String, Codable {
     case messageDisplay = "MessageDisplay"
     case notification = "Notification"
@@ -5011,6 +5024,7 @@ public enum HookEventName: String, Codable {
     case sessionStart = "SessionStart"
     case statusline = "Statusline"
     case stop = "Stop"
+    case stopFailure = "StopFailure"
     case subagentStart = "SubagentStart"
     case subagentStop = "SubagentStop"
     case userPromptSubmit = "UserPromptSubmit"

@@ -87,6 +87,10 @@
           "type": "string",
           "description": "Build id of the binary: `<git describe>.<content fingerprint>` stamped by scripts/build-daemon-binary.sh (the fingerprint changes with any embedded input, also within one dirty revision); `dev` when run from source."
         },
+        "builtAt": {
+          "type": "integer",
+          "description": "When the binary was built (epoch ms). Build ids have no order; with the same `version`, the app leaves a daemon alone that was built later than the one it ships. Absent when run from source and on older daemons, which count as older."
+        },
         "executable": {
           "type": "string",
           "description": "Absolute path of the running daemon executable (the self-contained binary, or bun when run from source)."
@@ -2383,7 +2387,7 @@
     },
     "HookEventName": {
       "title": "HookEventName",
-      "description": "Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 + S10), plus `Statusline` for the statusline relay.",
+      "description": "Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 + S10), plus `Statusline` for the statusline relay. `StopFailure`: a turn ended with an API error instead of `Stop`.",
       "type": "string",
       "enum": [
         "SessionStart",
@@ -2391,6 +2395,7 @@
         "UserPromptSubmit",
         "Notification",
         "Stop",
+        "StopFailure",
         "PreToolUse",
         "PostToolUse",
         "SubagentStart",

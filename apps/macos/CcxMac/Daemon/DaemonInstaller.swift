@@ -146,8 +146,10 @@ struct BundledDaemon: Equatable, Sendable {
     var executable: URL
     var version: String
     var build: String
+    /// When it was built (epoch ms); nil for a build from before that was stamped.
+    var builtAt: Int?
 
-    struct VersionInfo: Decodable { var version: String; var build: String? }
+    struct VersionInfo: Decodable { var version: String; var build: String?; var builtAt: Int? }
 
     static func locate(env: [String: String] = ProcessInfo.processInfo.environment, bundle: Bundle = .main) -> BundledDaemon? {
         let exe: URL
@@ -181,12 +183,24 @@ struct BundledDaemon: Equatable, Sendable {
         guard let data, let v = try? JSONDecoder().decode(VersionInfo.self, from: data) else {
             return BundledDaemon(executable: exe, version: "0.0.0", build: "unknown")
         }
-        return BundledDaemon(executable: exe, version: v.version, build: v.build ?? "dev")
+        return BundledDaemon(executable: exe, version: v.version, build: v.build ?? "dev", builtAt: v.builtAt)
     }
 
     /// A running daemon is this one (the upgrade rule in docs/api-changes-2026-12.md §5).
     func matches(_ health: HealthInfo) -> Bool {
         health.version == version && (health.build ?? "dev") == build
+    }
+
+    /// A running daemon is newer than this one: a higher version, or the same version built later. Build ids have no
+    /// order, so a build whose time is not known (an older daemon, one run from source) counts as older.
+    func isOlder(than health: HealthInfo) -> Bool {
+        switch DaemonVersion.compare(health.version, version) {
+        case .orderedDescending: return true
+        case .orderedAscending: return false
+        case .orderedSame:
+            guard let theirs = health.builtAt, let ours = builtAt else { return false }
+            return theirs > ours
+        }
     }
 }
 

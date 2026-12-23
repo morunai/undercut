@@ -29,8 +29,9 @@ enum HomeFeed {
     static func kind(_ t: CcxThread) -> HomeSection.Kind {
         if ThreadSections.needsYou(t) { return .waiting }
         if t.status == .working { return .working }
-        // Its turn ended and nobody read it yet; opening it moves it on to where it belongs.
-        if t.unread != nil { return .finished }
+        // Its turn ended and nobody read it yet; opening it moves it on to where it belongs. One that an error or a
+        // usage limit ended is not finished: it waits to be sent on.
+        if let unread = t.unread { return unread.failed == true ? .waiting : .finished }
         switch t.status {
         case .done: return .done
         default: return .recent

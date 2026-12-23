@@ -37,6 +37,8 @@ export interface PtyWsData {
   role: PtyRole;
   /** `?lineScroll=true`: one line per wheel report. */
   lineScroll?: boolean;
+  /** `?open=false`: attach only, never start what ended in the window. */
+  noOpen?: boolean;
   /** Connected over the Tailscale listener. */
   remote?: boolean;
   /** Set when the client authenticated with a paired device's token (revocation closes it). */
@@ -97,6 +99,7 @@ export function parsePtyRole(url: URL, fallback: PtyRole): PtyRole {
 export function ptyUpgradeData(threadId: string, url: URL, defaultRole: PtyRole = "primary"): PtyWsData {
   const data: PtyWsData = { kind: "pty", threadId, size: parsePtySize(url), role: parsePtyRole(url, defaultRole) };
   if (url.searchParams.get(PTY_PARAMS.lineScroll) === "true") data.lineScroll = true;
+  if (url.searchParams.get(PTY_PARAMS.open) === "false") data.noOpen = true;
   return data;
 }
 
@@ -173,7 +176,7 @@ export class PtyWsHandler {
           ws.sendBinary(chunk);
           if (!data.held && ws.getBufferedAmount() > HOLD_BYTES) this.hold(ws, true);
         },
-        { role: data.role, lineScroll: data.lineScroll },
+        { role: data.role, lineScroll: data.lineScroll, noOpen: data.noOpen },
       )
       .then(
         async (session) => {

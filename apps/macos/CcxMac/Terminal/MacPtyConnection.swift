@@ -24,7 +24,7 @@ final class MacPtyConnection: @unchecked Sendable {
     /// Main thread: this connection's id and role (from `ready`, and `role` when size control moves).
     var onRole: @MainActor (_ clientId: String?, _ role: PtyRole?) -> Void = { _, _ in }
 
-    private let request: URLRequest
+    let request: URLRequest
     private let session: URLSession
     private let lock = NSLock()
     private var buffer: [UInt8] = []

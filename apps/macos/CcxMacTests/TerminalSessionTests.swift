@@ -24,6 +24,24 @@ final class TerminalSessionTests: XCTestCase {
         XCTAssertEqual(running.phase, .connecting)
     }
 
+    /// Opening the tab of an ended thread only attaches: the daemon is asked not to start it again.
+    func testAnEndedThreadIsShownWithoutStartingIt() {
+        let api = FakeAPI()
+        api.ptyURL = URL(string: "ws://127.0.0.1:9/v1/threads/t/pty?cols=80")!
+        let pool = TerminalPool(api: api)
+        let (ended, running, child) = (pool.session(for: .thread("ended")), pool.session(for: .thread("running")),
+                                       pool.session(for: .terminal("trm_1")))
+        defer { for s in pool.all { pool.close(s.target) } }
+        ended.shouldReattach = { false }
+        running.shouldReattach = { true }
+        // A child terminal has no other way to start again than attaching.
+        child.shouldReattach = { false }
+        for s in [ended, running, child] { s.viewDidLayout() }
+        XCTAssertEqual(ended.pty?.request.url?.query, "cols=80&open=false")
+        XCTAssertEqual(running.pty?.request.url?.query, "cols=80")
+        XCTAssertEqual(child.pty?.request.url?.query, "cols=80")
+    }
+
     /// Nothing listens on port 9: connections fail fast and are never ready.
     let deadEnd = URL(string: "ws://127.0.0.1:9/v1/threads/t/pty")!
 

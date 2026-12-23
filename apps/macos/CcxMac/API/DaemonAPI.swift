@@ -213,6 +213,8 @@ struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
     var ok: Bool
     var version: String
     var build: String?
+    /// When that build was made (epoch ms); nil from an older daemon, or one run from source.
+    var builtAt: Int?
     var pid: Int?
     var startedAt: Int?
     var executable: String?
@@ -230,7 +232,7 @@ struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
     var shells: Int?
 
     enum CodingKeys: String, CodingKey {
-        case ok, version, build, pid, startedAt, executable, capabilities, folderAccess, fullDiskAccess, ready, prerequisites, fingerprint, shells
+        case ok, version, build, builtAt, pid, startedAt, executable, capabilities, folderAccess, fullDiskAccess, ready, prerequisites, fingerprint, shells
     }
 
     init(ok: Bool = true, version: String, build: String? = nil, pid: Int? = nil, capabilities: [String] = []) {
@@ -246,6 +248,7 @@ struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
         ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true
         version = (try? c.decode(String.self, forKey: .version)) ?? "0.0.0"
         build = try? c.decode(String.self, forKey: .build)
+        builtAt = try? c.decode(Int.self, forKey: .builtAt)
         pid = try? c.decode(Int.self, forKey: .pid)
         startedAt = try? c.decode(Int.self, forKey: .startedAt)
         executable = try? c.decode(String.self, forKey: .executable)

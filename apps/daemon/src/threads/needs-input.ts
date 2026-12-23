@@ -23,7 +23,7 @@
  *
  * Cheap: nothing runs while no thread needs input; one tmux invocation per tick for all watched threads.
  */
-import type { PendingInput, Thread, ThreadStatus } from "@ccx/protocol";
+import type { PendingInput, Thread, ThreadStatus, TranscriptMessage } from "@ccx/protocol";
 import type { BusEvent, CaptureOptions, Clock, EventBus, Store, ThreadService, Unsubscribe } from "../interfaces";
 import { BUSY, classifyScreen, stripAnsi } from "../tmux/screen";
 import { parseActivity, showsTurnEnd } from "./activity";
@@ -34,7 +34,7 @@ export interface NeedsInputWatcherDeps {
   bus: Pick<EventBus, "publish" | "subscribe">;
   threads: Pick<ThreadService, "setStatus"> & {
     /** A turn ended and no hook told (DaemonThreadService.turnFinished). */
-    turnFinished?(threadId: string, reply: string, at: number): void;
+    turnFinished?(threadId: string, reply: string, at: number, failed?: boolean): void;
   };
   tmux: {
     capturePane(paneId: string, opts?: CaptureOptions): Promise<string>;
@@ -112,6 +112,10 @@ export class NeedsInputWatcher {
   private readonly rechecked = new Set<string>();
   /** Rechecked after a Stop: `idle` if the screen never gives an answer. */
   private readonly ended = new Set<string>();
+  /** The API error a working thread's transcript ends with: told once its screen shows that the turn is over. */
+  private readonly failures = new Map<string, string>();
+  /** Threads the screen just made idle with no word of an error: threadId → when (the transcript may be a moment late). */
+  private readonly settled = new Map<string, number>();
   /** Samples to come of each recheck under way. */
   private readonly rechecks = new Map<string, ReturnType<typeof setTimeout>[]>();
   /** Consecutive identical samples per thread. */
@@ -260,12 +264,38 @@ export class NeedsInputWatcher {
         const since = this.deps.clock.now() - INTERRUPTED_FRESH_MS;
         const stopped = messages.some((m) => m.kind === "user" && m.ts >= since && INTERRUPTED.test(m.text));
         if (stopped && !agentId && this.deps.store.getThread(threadId)?.status === "working") this.recheck(threadId);
+        if (!agentId) this.noteFailure(threadId, messages, since);
         break;
       }
       case "thread.deleted":
+        this.failures.delete(e.payload.threadId);
+        this.settled.delete(e.payload.threadId);
         this.calls.forget(e.payload.threadId);
         this.forget(e.payload.threadId);
         break;
+    }
+  }
+
+  /**
+   * Claude Code sends no Stop for a turn that an API error or a usage limit ended. The error may also be one it tries
+   * again after, so the screen has the last word; anything said after it (also the user's own interrupt) takes it back.
+   */
+  private noteFailure(threadId: string, messages: readonly TranscriptMessage[], since: number): void {
+    for (const m of messages) {
+      if (m.kind !== "system") this.failures.delete(threadId);
+      else if (m.subtype === "api_error" && m.ts >= since && m.text) this.failures.set(threadId, m.text);
+    }
+    const failure = this.failures.get(threadId);
+    if (failure === undefined) return;
+    const status = this.deps.store.getThread(threadId)?.status;
+    if (status === "working") {
+      this.recheck(threadId);
+      return;
+    }
+    this.failures.delete(threadId);
+    const now = this.deps.clock.now();
+    if (status === "idle" && now - (this.settled.get(threadId) ?? 0) < RECHECK_MS) {
+      this.deps.threads.turnFinished?.(threadId, failure, now, true);
     }
   }
 
@@ -285,6 +315,7 @@ export class NeedsInputWatcher {
 
   private statusChanged(threadId: string, status: ThreadStatus): void {
     this.streak.delete(threadId);
+    this.settled.delete(threadId);
     if (status === "needs_input") {
       this.watched.add(threadId);
       this.arm();
@@ -367,11 +398,20 @@ export class NeedsInputWatcher {
       for (const p of pending) this.deps.permissions?.cancel(p.id, "answered_in_terminal");
       // After a Stop its reply has been noted already.
       const unseen = current.status === "working" && !this.ended.has(threadId);
+      const failure = this.failures.get(threadId);
+      this.failures.delete(threadId);
       this.leave(threadId, "idle");
-      if (unseen && parseActivity(capture)?.state === "done") {
-        this.deps.threads.turnFinished?.(threadId, "", this.deps.clock.now());
+      if (unseen && failure !== undefined) {
+        this.deps.threads.turnFinished?.(threadId, failure, this.deps.clock.now(), true);
+      } else if (unseen) {
+        this.settled.set(threadId, this.deps.clock.now());
+        if (parseActivity(capture)?.state === "done") {
+          this.deps.threads.turnFinished?.(threadId, "", this.deps.clock.now());
+        }
       }
     } else if (seen === "busy" && pending.length === 0) {
+      // Claude went on: it tried again, or took a queued prompt.
+      this.failures.delete(threadId);
       this.leave(threadId, "working");
     }
   }

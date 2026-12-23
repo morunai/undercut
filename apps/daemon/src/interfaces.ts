@@ -702,7 +702,7 @@ export interface PtyBridge {
     threadId: string,
     size: PtySize,
     onData: (chunk: Uint8Array) => void,
-    opts?: { role?: PtyRole; lineScroll?: boolean },
+    opts?: { role?: PtyRole; lineScroll?: boolean; noOpen?: boolean },
   ): Promise<PtySession>;
   /** Daemon shutdown: close every session (tmux and claude keep running). */
   closeAll(): Promise<void>;
