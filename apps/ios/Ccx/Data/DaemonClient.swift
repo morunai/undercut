@@ -20,6 +20,9 @@ protocol DaemonClient: Sendable {
     /// Whether the Mac answers within `timeout`. It also leaves an open connection for the request that follows.
     func isReachable(within timeout: TimeInterval) async -> Bool
 
+    /// Whether the open events socket answers a ping within `timeout`. False when there is none.
+    func eventsAnswer(within timeout: Duration) async -> Bool
+
     /// The transcripts on screen: of the others the Mac sends only that something came. It holds for every later stream too.
     func watch(_ shown: Set<TranscriptKey>)
 
@@ -199,6 +202,7 @@ extension DaemonClient {
     func watch(_ shown: Set<TranscriptKey>) {}
     var heardLately: Bool { true }
     func isReachable(within timeout: TimeInterval) async -> Bool { true }
+    func eventsAnswer(within timeout: Duration) async -> Bool { false }
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
         TranscriptPage(agentID: agentId, messages: cursor == nil ? try await fetchTranscript(threadId: threadId, agentId: agentId) : [],
                        nextCursor: nil, sessionID: "", threadID: threadId)

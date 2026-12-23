@@ -70,6 +70,13 @@ final class LiveDaemonClient: DaemonClient {
         }
     }
 
+    func eventsAnswer(within timeout: Duration) async -> Bool {
+        guard let socket = link.withLock({ $0.socket }), socket.state == .running,
+              await SocketPing.ping(socket, timeout: timeout) else { return false }
+        heard()
+        return true
+    }
+
     static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15

@@ -256,6 +256,22 @@ final class AppStore {
     /// it missed is not known: connect afresh now, over what is shown.
     func wake() {
         wakes += 1
+        reconnect()
+    }
+
+    /// The app is back on screen. A socket that still answers has missed nothing (the Mac closes one that falls
+    /// behind), so the connection and what is shown stay; only a silent one is made again.
+    func resume() {
+        guard started, !stopped, let current = session, !isLoading, isConnected else { return wake() }
+        wakes += 1
+        Task {
+            if await client.eventsAnswer(within: .seconds(3)) { return }
+            // The stream may have ended and been made again meanwhile.
+            if session == current { reconnect() }
+        }
+    }
+
+    private func reconnect() {
         guard started, !stopped else { return }
         attempt = 0
         if let backoff {
