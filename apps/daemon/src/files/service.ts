@@ -24,7 +24,7 @@ import { CcxError } from "../errors";
 const THREAD_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** An upload's own folder: `<ms>-<8 hex>` (see upload). */
-const UPLOAD_DIR_RE = /^(\d{13})-[0-9a-f]{8}$/;
+export const UPLOAD_DIR_RE = /^(\d{13})-[0-9a-f]{8}$/;
 
 /** Run `fn` over `items`, at most `limit` at a time. */
 async function eachLimited<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {

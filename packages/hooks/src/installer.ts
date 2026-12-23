@@ -191,20 +191,26 @@ function envPrefix(opts: Options): string {
   return opts.ccxHome === resolve(defaultCcxHome({ HOME: process.env.HOME })) ? "" : `CCX_HOME=${shq(opts.ccxHome)} `;
 }
 
-function scriptRun(opts: Pick<Options, "binDir" | "shell">, name: string): string {
+/**
+ * A script that is gone (an uninstall, a deleted checkout) exits 0, as the scripts themselves do: Claude Code reads
+ * exit 2 as "block", and a claude keeps the commands it started with. `exec`: no extra process. `guard: false` is
+ * the form older versions wrote, still recognised as current.
+ */
+function scriptRun(opts: Pick<Options, "binDir" | "shell">, name: string, env = "", guard = true): string {
   const script = shq(join(opts.binDir, name));
-  return opts.shell ? `${shq(opts.shell)} ${script}` : script;
+  const run = opts.shell ? `${shq(opts.shell)} ${script}` : script;
+  return guard ? `[ ! -r ${script} ] || ${env}exec ${run}` : `${env}${run}`;
 }
 
-export function hookCommand(opts: Options, event: string): string {
+export function hookCommand(opts: Options, event: string, guard = true): string {
   const spec = HOOK_EVENTS.find((s) => s.event === event);
   if (spec?.script === "ccx-permission-hook")
-    return `${envPrefix(opts)}${scriptRun(opts, spec.script)} ${MANAGED_MARKER}`;
-  return `${envPrefix(opts)}${scriptRun(opts, "ccx-hook")} ${event} ${MANAGED_MARKER}`;
+    return `${scriptRun(opts, spec.script, envPrefix(opts), guard)} ${MANAGED_MARKER}`;
+  return `${scriptRun(opts, "ccx-hook", envPrefix(opts), guard)} ${event} ${MANAGED_MARKER}`;
 }
 
 export function statuslineCommand(opts: Options): string {
-  return `${envPrefix(opts)}${scriptRun(opts, "ccx-statusline")} ${MANAGED_MARKER}`;
+  return `${scriptRun(opts, "ccx-statusline", envPrefix(opts))} ${MANAGED_MARKER}`;
 }
 
 /**
@@ -372,8 +378,8 @@ function stripManaged(groups: Json[]): Json[] {
   return out;
 }
 
-function desiredGroup(opts: Options, spec: HookEventSpec): Obj {
-  const hook: Obj = { type: "command", command: hookCommand(opts, spec.event), timeout: spec.timeout };
+function desiredGroup(opts: Options, spec: HookEventSpec, guard = true): Obj {
+  const hook: Obj = { type: "command", command: hookCommand(opts, spec.event, guard), timeout: spec.timeout };
   return spec.matcher !== undefined ? { matcher: spec.matcher, hooks: [hook] } : { hooks: [hook] };
 }
 
@@ -645,8 +651,9 @@ export function planUninstall(opts: Options): Plan {
     const after = deepEqual(next, settings) ? before : serialize(next, before);
     changes.push(change(opts.settingsPath, before, after, true));
   }
+  // Without `mcp` (the Outside Sessions switch) the file stays: the daemon passes it to every claude it starts.
   const mcpPath = mcpConfigPath(opts.ccxHome);
-  const mcpText = readText(mcpPath);
+  const mcpText = opts.mcp ? readText(mcpPath) : null;
   if (mcpText !== null) {
     if (isOurMcpConfig(mcpText)) changes.push(change(mcpPath, mcpText, null, false));
     else notes.push(`${mcpPath} holds more than the ccx server; leaving it alone`);
@@ -705,7 +712,9 @@ export function getStatus(opts: Options): Status {
     return {
       event: spec.event,
       installed: managed.length > 0,
-      current: managed.length === 1 && deepEqual(managed[0], desiredGroup(opts, spec)),
+      current:
+        managed.length === 1 &&
+        (deepEqual(managed[0], desiredGroup(opts, spec)) || deepEqual(managed[0], desiredGroup(opts, spec, false))),
     };
   });
   const { stash } = readStash(opts);

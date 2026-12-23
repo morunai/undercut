@@ -573,8 +573,10 @@ export class DaemonHookIngest implements HookIngest {
     const current = store.getThread(thread.id);
     if (current && (!current.activeSessionId || current.activeSessionId === sid)) {
       // What ended: claude (a terminal tab's shell stays). The pane monitor adds the exit code if the pane dies.
+      // Its status note ends with it.
       const ended = store.updateThread(thread.id, {
         lastExit: { what: "claude", at: now, ...(reason ? { reason } : {}) },
+        statusNote: null,
       });
       bus.publish("thread.updated", { thread: ended }, thread.id);
       if (current.kind === "terminal") {

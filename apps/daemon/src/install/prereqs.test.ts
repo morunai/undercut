@@ -1,6 +1,6 @@
 /** Prerequisites (QA P1 #9): tools on the daemon's PATH, versions, signed in; never the real claude. Temp HOME. */
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing";
 import type { ExecLike } from "./doctor";
@@ -44,6 +44,29 @@ describe("checkPrerequisites", () => {
     expect(p.claude.path).toEndWith("/claude");
     expect(p.checkedAt).toBe(7);
     expect(readiness(p)).toEqual({ service: true, claude: true });
+  });
+
+  test("Apple's git stub without the developer tools is never run (it would ask to install them)", async () => {
+    if (process.platform !== "darwin" || !existsSync("/usr/bin/git")) return;
+    const ran: string[] = [];
+    const exec: ExecLike = async (argv, opts) => {
+      ran.push(argv.join(" "));
+      if (argv[0] === "/usr/bin/xcode-select")
+        return { code: 2, stdout: "", stderr: "unable to get active developer directory" };
+      return versions(good)(argv, opts);
+    };
+    const p = await checkPrerequisites({
+      path: `${bin(["tmux", "claude"])}:/usr/bin`,
+      claudeBin: "claude",
+      home: tempDir("prereq-home-stub-"),
+      env: {},
+      exec,
+      now: () => 1,
+    });
+    expect(ran).toContain("/usr/bin/xcode-select -p");
+    expect(ran).not.toContain("/usr/bin/git --version");
+    expect(p.git).toMatchObject({ ok: false, fix: "xcode-select --install" });
+    expect(p.git.problem).toContain("developer tools");
   });
 
   test("missing, too old, not signed in: each named with a fix; not ready", async () => {

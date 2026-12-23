@@ -14,7 +14,7 @@ import type {
   TmuxWindowInfo,
 } from "../interfaces";
 import { type PaneInspector, systemPaneInspector, terminalClaudes } from "../threads/foreground";
-import { forkSourceSession, type LaunchContext, threadCwd } from "../threads/launch";
+import { forkSourceSession, historyRemoved, type LaunchContext, threadCwd } from "../threads/launch";
 import { claudeGone, paneExit } from "../threads/monitor";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
@@ -247,7 +247,10 @@ async function launchMode(deps: RecoveryDeps, thread: Thread, report: RecoveryRe
     }
   }
   // Claude Code writes the file with the first message: before that there is nothing to resume, and it would fail.
-  if (exists && !(await exists(active).catch(() => true))) return { kind: "new" };
+  if (exists && !(await exists(active).catch(() => true))) {
+    historyRemoved(deps, thread);
+    return { kind: "new" };
+  }
   return { kind: "resume", sessionId: active };
 }
 

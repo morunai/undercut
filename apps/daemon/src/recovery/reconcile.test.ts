@@ -9,7 +9,7 @@ import type { ThreadStatus } from "@ccx/protocol";
 import { systemClock } from "../clock";
 import { type BusEvent, InMemoryEventBus } from "../events";
 import { createStore, type SqliteStore } from "../store";
-import { makeAgent, makeProject, makeThread } from "../store/fixtures";
+import { makeAgent, makeProject, makeSession, makeThread } from "../store/fixtures";
 import { tempDir } from "../testing";
 import type { LaunchContext } from "../threads/launch";
 import { terminalPaths } from "../threads/terminal";
@@ -272,6 +272,10 @@ describe("lazy recovery (D29)", () => {
     const tab = { kind: "terminal", claudeRunning: true, status: "working" } as const;
     add("thr_tab", { ...tab, activeSessionId: "empty-tab" });
     add("thr_tab_used", { ...tab, activeSessionId: "used-tab" });
+    // Had messages, but Claude Code removed its transcript since.
+    add("thr_gone", { activeSessionId: "gone" });
+    store.upsertSession(makeSession({ id: "gone", threadId: "thr_gone" }));
+    store.markSessionHasMessages("gone");
     ctx = { ...ctx, shell: "/bin/sh", terminal: terminalPaths(tempDir("n-home-")) };
     await createRecovery(deps({ sessionExists: async (sid) => sid.startsWith("used") })).reconcile();
     await tmux.release("thr_empty");
@@ -279,6 +283,9 @@ describe("lazy recovery (D29)", () => {
     await waitUntil(() => launches("thr_empty").length === 1 && launches("thr_used").length === 1);
     expect(launches("thr_empty")).toEqual([""]);
     expect(launches("thr_used")).toEqual(["--resume used"]);
+    expect(store.getThread("thr_gone")).toMatchObject({ resumable: false });
+    expect(store.getThread("thr_gone")?.statusNote).toContain("history");
+    expect(store.getThread("thr_empty")?.statusNote).toBeUndefined();
     expect(store.getThread("thr_tab")).toMatchObject({ status: "dormant" });
     expect(store.getThread("thr_tab")?.claudeRunning).toBeFalsy();
     expect(store.getThread("thr_tab_used")?.claudeRunning).toBe(true);

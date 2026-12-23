@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing";
+import { daemonUrl } from "./client";
 import { EXIT } from "./errors";
 import { type FakeDaemon, makeProject, makeThread, startFakeDaemon, statusEvent } from "./fake-daemon";
 import { type CliDeps, runCli } from "./run";
@@ -412,9 +413,22 @@ describe("auth and connectivity", () => {
     expect(err.at(-1)).toContain(`daemon not reachable at ${daemon.url}`);
   });
 
-  test("CCX_DAEMON_URL must be http(s); default is loopback on CCX_PORT", async () => {
-    expect(await cli(["thread", "list"], { env: { ...daemon.env, CCX_DAEMON_URL: "file:///etc" } })).toBe(EXIT.usage);
+  test("CCX_DAEMON_URL must be loopback http, so the token never leaves the Mac; default is CCX_PORT", async () => {
     const seen: string[] = [];
+    for (const url of ["file:///etc", "https://example.com", "http://10.0.0.1:47800", "http://u:p@127.0.0.1:1"]) {
+      const spy = async (input: string) => {
+        seen.push(input);
+        return Response.json({});
+      };
+      expect(await cli(["thread", "list"], { env: { ...daemon.env, CCX_DAEMON_URL: url }, fetch: spy })).toBe(
+        EXIT.usage,
+      );
+    }
+    expect(seen).toEqual([]);
+    expect(err.at(-1)).toContain("loopback");
+    for (const url of ["http://127.0.0.1:47800", "http://localhost:47800", "http://[::1]:47800"]) {
+      expect(daemonUrl({ CCX_DAEMON_URL: url })).toBe(url);
+    }
     const fetch = async (input: string) => {
       seen.push(input);
       return Response.json({

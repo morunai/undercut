@@ -41,6 +41,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { ensureHookScripts, HOOK_SCRIPTS, isCompiledBinary } from "@ccx/hooks";
 import type { HealthResponse, Prerequisites } from "@ccx/protocol";
 import { ensureCcxHome, HOME_MARKER } from "../config";
+import { UPLOAD_DIR_RE } from "../files/service";
 import { isShimFile } from "../threads/terminal";
 import { type ExecLike, LAUNCHD_LABEL } from "./doctor";
 import { helperDir, installHelper, removeHelper } from "./helper";
@@ -157,6 +158,12 @@ export function plistEnvironment(plist: string): Record<string, string> {
     out[unxml(m[1] as string)] = unxml(m[2] as string);
   }
   return out;
+}
+
+/** The plist's AssociatedBundleIdentifiers (valid ids only). */
+function plistBundleIds(plist: string): string[] {
+  const block = /<key>AssociatedBundleIdentifiers<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(plist)?.[1] ?? "";
+  return [...block.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1] as string).filter(isBundleId);
 }
 
 function plistLabel(plist: string): string | undefined {
@@ -580,6 +587,8 @@ async function runSetupSteps(o: SetupOptions, deps: SetupDeps): Promise<SetupRep
     const value = o.settings?.[key] !== undefined ? o.settings[key] : kept[key];
     if (value) settings[key] = value;
   }
+  // No id given or found (setup run from a terminal): keep the app the installed agent names.
+  const bundleIds = bundleId !== undefined ? [bundleId] : before ? plistBundleIds(before) : [];
   let helper: SetupReport["helper"];
   if (o.source.kind === "binary" && o.platform === "darwin" && (o.helper ?? label === LAUNCH_AGENT_LABEL)) {
     try {
@@ -598,7 +607,7 @@ async function runSetupSteps(o: SetupOptions, deps: SetupDeps): Promise<SetupRep
     label,
     settings,
     ...(o.port !== 47800 ? { port: o.port } : {}),
-    ...(bundleId ? { associatedBundleIds: [bundleId] } : {}),
+    ...(bundleIds.length ? { associatedBundleIds: bundleIds } : {}),
   });
   let plistStatus: StepStatus = "unchanged";
   if (before !== plist) {
@@ -748,7 +757,7 @@ export interface UninstallOptions extends Pick<SetupOptions, "home" | "ccxHome" 
   label?: string;
   /** Its plist (default ~/Library/LaunchAgents/<label>.plist). */
   plistPath?: string;
-  /** Also delete ccx's data in $CCX_HOME (database, token, logs, exports), only when ccx provably owns it. */
+  /** Also delete ccx's data in $CCX_HOME (database, token, logs, exports, uploads), only when ccx provably owns it. */
   purge?: boolean;
 }
 
@@ -822,7 +831,8 @@ const BOOTOUT_WAIT_MS = 5000;
  * manifest (plus the daemon's generated terminal files, recognised by their header) are removed; directories
  * only when empty. The service must be confirmed gone (launchd drops it asynchronously after bootout, so this
  * polls); a failed bootout or a service state launchctl cannot report stops here (the executable and plist stay).
- * Hook scripts stay while Claude Code's settings may still reference them. A file that cannot be removed makes the
+ * Hook scripts stay while Claude Code's settings may still reference them, and without `purge` (running claudes
+ * keep the hook commands they started with). A file that cannot be removed makes the
  * result `ok: false` with a note, and the install manifest is kept so a later run can finish.
  */
 export async function runUninstall(
@@ -928,9 +938,10 @@ export async function runUninstall(
 
   const hooks = hookScriptsDir(o.ccxHome);
   const scripts = Object.keys(HOOK_SCRIPTS).map((n) => join(hooks, n));
+  // Claudes still running keep the hook commands they started with; the scripts do nothing without the daemon.
   if (report.globalHooks === "failed") {
     notes.push(`kept ${hooks}: Claude Code's settings may still run them`);
-  } else {
+  } else if (o.purge) {
     for (const f of scripts) if ((manifest === undefined || installed.has(f)) && rm(f)) report.hooksDir = "removed";
   }
   // The daemon's terminal-tab files.
@@ -943,7 +954,7 @@ export async function runUninstall(
     ...[".zshenv", ".zprofile", ".zshrc", ".zlogin"].map((n) => join(zsh, n)),
   ];
   for (const f of generated) if (isGeneratedTerminalFile(f) && rm(f)) report.hooksDir = "removed";
-  for (const d of [...(report.globalHooks === "failed" ? [] : [hooks]), zsh, shell, shim, dirname(exe)]) {
+  for (const d of [...(report.globalHooks === "failed" || !o.purge ? [] : [hooks]), zsh, shell, shim, dirname(exe)]) {
     rmEmptyDir(d, notes);
   }
   for (const d of manifest?.dirs ?? []) if (d.startsWith(`${o.ccxHome}/`)) rmEmptyDir(d, notes);
@@ -953,7 +964,10 @@ export async function runUninstall(
   } else rm(manifestPath(o.ccxHome));
 
   if (o.purge) report.data = purgeData(o.ccxHome, o.home, notes);
-  else notes.push(`kept ${o.ccxHome} data (ccx.db, token, logs); tmux and running claude sessions are untouched`);
+  else
+    notes.push(
+      `kept ${o.ccxHome} data (ccx.db, token, logs, hook scripts); tmux and running claude sessions are untouched`,
+    );
   if (report.data === "conflict" || report.data === "failed") report.ok = false;
   return report;
 }
@@ -966,6 +980,8 @@ const DATA_FILES = [
   "token",
   "audit.jsonl",
   "launch-settings.json",
+  "launch-statusline.cmd",
+  "claude-launch.json",
   "mcp.json",
   "lineage-searched.json",
   HOME_MARKER,
@@ -1002,7 +1018,8 @@ function isRegularFile(path: string): boolean {
 /**
  * Delete ccx's data, only in a $CCX_HOME ccx provably owns (its marker file, or its database and token) and never
  * a protected root ($HOME, /, a top-level folder). Only files in the exact layout ccx writes: known top-level
- * files, `logs/<name>.log`, `exports/<prj_id>/<thr_id>/<timestamp>.md`, and zsh's state in ccx's own ZDOTDIR.
+ * files, `logs/<name>.log`, `exports/<prj_id>/<thr_id>/<timestamp>.md`, `uploads/<group>/<ms>-<hex>/<name>`, and
+ * zsh's state in ccx's own ZDOTDIR.
  * A symlink is never followed (a symlinked `logs` or `exports` is left alone); directories only when empty,
  * $CCX_HOME last.
  */
@@ -1044,6 +1061,22 @@ function purgeData(ccxHome: string, home: string, notes: string[]): StepStatus {
     }
     rmEmptyDir(exports, notes);
   }
+  // Files sent from a phone or a Mac: `uploads/<thread id or "drops">/<ms>-<hex>/<name>` (files/service.ts).
+  const uploads = join(dir, "uploads");
+  if (isRealDir(uploads)) {
+    for (const group of readdirSafe(uploads)) {
+      const gdir = join(uploads, group);
+      if (!isRealDir(gdir)) continue;
+      for (const upload of readdirSafe(gdir)) {
+        const udir = join(gdir, upload);
+        if (!UPLOAD_DIR_RE.test(upload) || !isRealDir(udir)) continue;
+        for (const name of readdirSafe(udir)) rm(join(udir, name));
+        rmEmptyDir(udir, notes);
+      }
+      rmEmptyDir(gdir, notes);
+    }
+    rmEmptyDir(uploads, notes);
+  }
   // Terminal tabs: zsh state in ccx's ZDOTDIR (the generated wrapper files went with uninstall).
   const shell = join(dir, "shell");
   const zsh = join(shell, "zsh");
@@ -1062,7 +1095,7 @@ function purgeData(ccxHome: string, home: string, notes: string[]): StepStatus {
   }
   if (failed) return "failed";
   if (rmEmptyDir(dir, notes)) return "removed";
-  notes.push(`${dir} still holds files ccx did not create: left in place (${readdirSafe(dir).join(", ")})`);
+  notes.push(`${dir} still holds files ccx does not recognise: left in place (${readdirSafe(dir).join(", ")})`);
   return "updated";
 }
 

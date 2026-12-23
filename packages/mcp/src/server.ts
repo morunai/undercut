@@ -143,10 +143,10 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
     {
       title: "Set the tab's status note",
       description:
-        "Show a short one-line note under this thread's tab title in the ccx app, so the user can see at a glance " +
-        'what you are doing or waiting on, e.g. "running e2e tests", "waiting for your review of the plan". ' +
-        `Max ${STATUS_NOTE_MAX} characters. Pass an empty string to clear the note. Update it at meaningful ` +
-        "milestones, not on every step.",
+        "Show a short one-line note with this thread in the ccx app (the iPhone shows it in the thread list), so the " +
+        'user can see at a glance what you are doing or waiting on, e.g. "running e2e tests", "waiting for your ' +
+        `review of the plan". Max ${STATUS_NOTE_MAX} characters. Pass an empty string to clear the note; the next ` +
+        "prompt the user sends clears it too. Update it at meaningful milestones, not on every step.",
       inputSchema: {
         note: z
           .string()

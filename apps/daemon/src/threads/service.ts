@@ -123,7 +123,14 @@ import {
   terminalClaudes,
 } from "./foreground";
 import { ThreadGroups } from "./groups";
-import { dropPromptFile, forkSourceSession, type LaunchContext, threadCwd } from "./launch";
+import {
+  dropPromptFile,
+  forkSourceSession,
+  HISTORY_REMOVED_NOTE,
+  historyRemoved,
+  type LaunchContext,
+  threadCwd,
+} from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
 import { claudeGone } from "./monitor";
@@ -1360,6 +1367,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       // cannot be resumed ("No conversation found with session ID"), so the thread starts a new one.
       const resumable = !exists || (await exists(thread.activeSessionId).catch(() => true));
       if (resumable) return { kind: "resume", sessionId: thread.activeSessionId };
+      historyRemoved(this.deps, thread);
     }
     return { kind: "new" };
   }
@@ -2153,8 +2161,16 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
   }
 
-  /** UserPromptSubmit (a real prompt): the first one titles a thread that still has its placeholder. */
+  /**
+   * UserPromptSubmit (a real prompt): the first one titles a thread that still has its placeholder. A status note
+   * belongs to the work before it; the one that says the history is gone stays until this claude ends.
+   */
   promptSubmitted(threadId: string, prompt: string): void {
+    const note = this.deps.store.getThread(threadId)?.statusNote;
+    if (note && note !== HISTORY_REMOVED_NOTE) {
+      const updated = this.deps.store.updateThread(threadId, { statusNote: null });
+      this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+    }
     const title = promptTitle(prompt);
     if (title) this.autoTitle(threadId, title, "prompt");
   }

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
 import { tempDir } from "../testing";
 import { EXIT, runCli } from "./run";
+import { TOKEN_USAGE } from "./token";
 
 function capture() {
   const out: string[] = [];
@@ -19,6 +20,9 @@ describe("ccx cli", () => {
     expect(c.out.at(-1)).toContain("usage: ccx thread");
     expect(await runCli(["thread", "fork", "--help"], c.io)).toBe(0);
     expect(c.out.at(-1)).toContain("usage: ccx thread");
+    expect(await runCli(["help", "token"], c.io)).toBe(0);
+    expect(c.out.at(-1)).toBe(TOKEN_USAGE);
+    expect(c.out.join("\n")).not.toContain("print the token file path");
   });
 
   test("version", async () => {
