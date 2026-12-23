@@ -84,7 +84,12 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var exitTag: String?
     var ports: [Int]
     var lanes: [SidebarLane]
+    /// Subagents and background commands that run right now, and what each is called.
     var runningAgents: Int
+    var runningShells: Int
+    var background: [String] = []
+    /// Epoch ms the oldest of them started.
+    var backgroundSince: Int?
     /// Claude's own turn is over; what still works are the agents it started.
     var awaitsAgents = false
     var pinned: Bool
@@ -204,7 +209,7 @@ struct SidebarModel: Equatable, Sendable {
             let activity = state.activities[t.id]
             let plainShell = t.kind == .terminal && t.claudeRunning != true
             let activelyWorking = t.isWorking(activity)
-            // Background shells don't keep a row working; they keep the ◇ count.
+            // Background shells don't keep a row working; they have their own count.
             let subagents = (agentsByThread[t.id] ?? []).filter(\.keepsThreadWorking).sorted { $0.startedAt < $1.startedAt }
             let awaitingAgents = !activelyWorking && t.status == .idle && !subagents.isEmpty
             let glyph: SidebarGlyph
@@ -259,12 +264,19 @@ struct SidebarModel: Equatable, Sendable {
             }
             let since: Int? = awaitingAgents ? subagents[0].startedAt
                 : glyph == .working && activity?.state == .working ? activity?.startedAt : nil
+            // An agent stopped with Esc can stay open in the records of a thread that rests; nothing of an ended one runs.
+            let background = (t.status == .exited || t.status == .failed ? [] : agentsByThread[t.id] ?? [])
+                .filter { $0.kind == .shell || activelyWorking || $0.keepsThreadWorking }
+                .sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+            let shells = background.count { $0.kind == .shell }
             let lanes = (lanesByThread[t.id] ?? []).sorted { $0.repoName < $1.repoName }.map(SidebarLane.init)
             return SidebarRow(id: t.id, projectId: t.projectID, groupId: groupId, rootId: rootId, title: t.title,
                               status: t.status, glyph: glyph, icon: state.icons[t.id] ?? .of(t), pickedIcon: t.pickedIconLabel, place: place,
                               depth: depth, isTerminal: t.kind == .terminal,
                               workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
-                              lanes: lanes, runningAgents: agentsByThread[t.id]?.count ?? 0, awaitsAgents: awaitingAgents, pinned: t.pinned,
+                              lanes: lanes, runningAgents: background.count - shells, runningShells: shells,
+                              background: background.map { firstLine($0.label) }, backgroundSince: background.first?.startedAt,
+                              awaitsAgents: awaitingAgents, pinned: t.pinned,
                               unread: t.unread != nil && [.idle, .shell, .exited, .failed].contains(glyph),
                               unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
                               branch: t.branch, pullRequests: state.pullRequests[t.id] ?? [])

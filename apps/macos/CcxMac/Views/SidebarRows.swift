@@ -6,7 +6,8 @@ import SwiftUI
 // own value changes.
 
 /// A thread: its icon with the status around it (`ThreadIconTile`), title, "Working 3m" / ago / port / Review. A second
-/// line only for what waits ("Bash · pnpm db:migrate") and for a working thread's own branch. Hover: "…" for the time.
+/// line only for what waits ("Bash · pnpm db:migrate") and for a working thread's own branch, and one for what runs in the
+/// background ("2 agents · 1 shell", unless Settings has the small count). Hover: "…" for the time.
 struct ThreadRow: View {
     @Environment(AppModel.self) private var model
     var row: SidebarRow
@@ -17,7 +18,10 @@ struct ThreadRow: View {
     var now: Date
     @State private var hover = false
     @State private var dropTarget = false
+    /// The background line is out: it waits a moment, so a quick command does not push the rows below down and up again.
+    @State private var backgroundOut = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let live = model.store.isConnected
@@ -61,18 +65,10 @@ struct ThreadRow: View {
             .padding(.leading, 4)
             .padding(.trailing, 6)
             .frame(height: row.isFork && !preview ? 24 : SB.rowHeight)
-            if let below {
-                belowLine(below)
-                    .font(.system(size: 11))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 4 + tileSize + 6)
-                    .padding(.trailing, 10)
-                    .frame(height: 18)
-                    .padding(.top, -3)
-                    .padding(.bottom, 2)
-            }
+            if let below { line(belowLine(below)) }
+            if hasBackgroundLine, backgroundOut { line(BackgroundCount(row: row, spelled: true)) }
         }
+        .task(id: hasBackgroundLine) { await unfoldBackground() }
         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(rowFill))
         // A waiting row shown under its collapsed group (direction C): amber accent so it reads as "needs you".
         .overlay {
@@ -139,7 +135,36 @@ struct ThreadRow: View {
     private var below: Below? {
         if row.isWaiting { return .waiting }
         guard row.isWorking else { return nil }
-        return row.awaitsAgents ? .agents : row.ownBranch != nil ? .branch : nil
+        if row.awaitsAgents && model.compactBackground { return .agents }
+        return row.ownBranch != nil ? .branch : nil
+    }
+
+    private var hasBackgroundLine: Bool {
+        !preview && !model.compactBackground && row.runningAgents + row.runningShells > 0
+    }
+
+    private func unfoldBackground() async {
+        guard hasBackgroundLine else { return backgroundOut = false }
+        let age = row.backgroundSince.map { Date().timeIntervalSince1970 - Double($0) / 1000 } ?? 0
+        if age < 3 {
+            try? await Task.sleep(for: .seconds(3 - max(0, age)))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { backgroundOut = true }
+        } else {
+            backgroundOut = true
+        }
+    }
+
+    private func line(_ content: some View) -> some View {
+        content
+            .font(.system(size: 11))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 4 + tileSize + 6)
+            .padding(.trailing, 10)
+            .frame(height: 18)
+            .padding(.top, -3)
+            .padding(.bottom, 2)
     }
 
     @ViewBuilder private func belowLine(_ kind: Below) -> some View {
@@ -184,10 +209,7 @@ struct ThreadRow: View {
                     .background(RoundedRectangle(cornerRadius: 4).fill(SB.failed.opacity(0.16)))
             }
             if !preview, !row.ports.isEmpty { PortChip(ports: row.ports) }
-            if row.runningAgents > 0, !row.awaitsAgents {
-                Text("◇\(row.runningAgents)").font(SB.mono).foregroundStyle(SB.workingFg)
-                    .help("\(row.runningAgents) running in the background")
-            }
+            if model.compactBackground || preview { BackgroundCount(row: row, spelled: false) }
             if !preview {
                 ZStack(alignment: .trailing) {
                     time.opacity(hover ? 0 : 1)
@@ -696,8 +718,50 @@ func confirmAlert(title: String, message: String, button: String) -> Bool {
     return alert.runModal() == .alertFirstButtonReturn
 }
 
+/// What a thread runs besides its own turn: its subagents, and its background commands (often a dev server that runs all
+/// day, so quieter). Spelled out on its own line, or as two small numbers beside the title. Beside a row that waits for its
+/// agents only the shells: the line below already tells the agents.
+private struct BackgroundCount: View {
+    let row: SidebarRow
+    let spelled: Bool
+
+    var body: some View {
+        let agents = row.awaitsAgents && !spelled ? 0 : row.runningAgents
+        if agents + row.runningShells > 0 {
+            HStack(spacing: spelled ? 9 : 6) {
+                if agents > 0 { count(agents, "agent", "person.2.fill", SB.workingFg) }
+                if row.runningShells > 0 { count(row.runningShells, "shell", "apple.terminal", SB.muted) }
+            }
+            .contentShape(Rectangle())
+            .help(help)
+        }
+    }
+
+    private func count(_ n: Int, _ word: String, _ symbol: String, _ color: Color) -> some View {
+        HStack(spacing: spelled ? 4 : 2.5) {
+            Image(systemName: symbol).font(.system(size: 9, weight: .medium))
+            if spelled { Text("\(n) \(word)\(n == 1 ? "" : "s")") } else { Text("\(n)").font(SB.mono) }
+        }
+        .foregroundStyle(color)
+    }
+
+    private var help: String {
+        let names = row.background.prefix(8).map { "• " + ($0.count > 70 ? $0.prefix(69) + "…" : $0) }
+        let more = row.background.count - names.count
+        return (["\(SidebarA11y.backgroundText(row) ?? "") running in the background"] + names + (more > 0 ? ["and \(more) more"] : []))
+            .joined(separator: "\n")
+    }
+}
+
 /// VoiceOver text of sidebar rows.
 enum SidebarA11y {
+    /// "2 agents, 1 shell", or nil when nothing runs.
+    static func backgroundText(_ row: SidebarRow) -> String? {
+        let parts = [(row.runningAgents, "agent"), (row.runningShells, "shell")].filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
     static func rowLabel(_ row: SidebarRow, preview: Bool) -> String {
         var parts = [row.title]
         if row.isFork && !preview { parts.append("fork") }
@@ -706,7 +770,7 @@ enum SidebarA11y {
             parts.append(live.detail.isEmpty ? live.verb : "\(live.verb) \(live.detail)")
         }
         if !row.ports.isEmpty { parts.append("port\(row.ports.count == 1 ? "" : "s") \(row.ports.map(String.init).joined(separator: ", "))") }
-        if row.runningAgents > 0 { parts.append("\(row.runningAgents) running in the background") }
+        if let background = backgroundText(row) { parts.append("\(background) running in the background") }
         if let pr = row.pullRequests.first { parts.append(pr.spoken) }
         if row.unread { parts.append("not read yet") }
         if row.pinned { parts.append("pinned") }

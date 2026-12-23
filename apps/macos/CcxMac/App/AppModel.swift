@@ -139,6 +139,10 @@ final class AppModel {
         didSet { defaults.set(Double(drawerWidth), forKey: "ccx.drawerWidth") }
     }
     /// Settings → "Show terminals on the right" (beside the main terminal instead of under it).
+    /// Settings: running agents and shells as a small count beside a thread's title, not on a line of their own under it.
+    var compactBackground: Bool {
+        didSet { defaults.set(compactBackground, forKey: "ccx.compactBackground") }
+    }
     var drawerOnRight: Bool {
         didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") }
     }
@@ -186,6 +190,7 @@ final class AppModel {
         let w = defaults.double(forKey: "ccx.drawerWidth")
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        compactBackground = defaults.bool(forKey: "ccx.compactBackground")
         let pw = defaults.double(forKey: "ccx.peekWidth")
         peekWidth = pw >= 320 && pw <= 1400 ? pw : 560
         chatThreads = Set(defaults.stringArray(forKey: Self.stateKey("ccx.chatThreads", remote)) ?? [])
