@@ -204,8 +204,6 @@ extension AppModel {
         }
         if MarkdownLink.extensions.contains(file.pathExtension.lowercased()) { return peek(file.path) }
         // A click on Claude's words must not run a program.
-        let isFolder = file.hasDirectoryPath || (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-        let runs = isFolder ? NSWorkspace.shared.isFilePackage(atPath: file.path) : FileManager.default.isExecutableFile(atPath: file.path)
-        if runs { NSWorkspace.shared.activateFileViewerSelecting([file]) } else { NSWorkspace.shared.open(file) }
+        LinkRule.show(file)
     }
 }
