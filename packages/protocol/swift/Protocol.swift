@@ -775,11 +775,12 @@ public struct ErrorBody: Codable {
     }
 }
 
-/// HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict
-/// 409, branch_unmerged 409, worktree_dirty 409, writers_unknown 409 (ccx could not check
-/// which claude processes write a session: nothing was started), gone 410, payload_too_large
-/// 413, misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable
-/// 503 (ADR 0002 §9).
+/// HTTP status: bad_request 400, unauthorized 401, forbidden 403, peer_forbidden 403 (the
+/// Tailscale login of this device is not the Mac's own, nor one in CCX_TAILSCALE_LOGINS;
+/// older daemons send forbidden), not_found 404, conflict 409, branch_unmerged 409,
+/// worktree_dirty 409, writers_unknown 409 (ccx could not check which claude processes write
+/// a session: nothing was started), gone 410, payload_too_large 413, misdirected 421,
+/// rate_limited 429, internal 500, not_implemented 501, unavailable 503 (ADR 0002 §9).
 public enum ErrorCode: String, Codable {
     case badRequest = "bad_request"
     case branchUnmerged = "branch_unmerged"
@@ -791,6 +792,7 @@ public enum ErrorCode: String, Codable {
     case notFound = "not_found"
     case notImplemented = "not_implemented"
     case payloadTooLarge = "payload_too_large"
+    case peerForbidden = "peer_forbidden"
     case rateLimited = "rate_limited"
     case unauthorized = "unauthorized"
     case unavailable = "unavailable"

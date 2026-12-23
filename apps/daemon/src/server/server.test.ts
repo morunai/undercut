@@ -864,7 +864,10 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
     const get = (address: string) =>
       gated(new Request(`http://100.64.0.5:47800${ROUTES.state.path}`, { headers: AUTH }), from(address));
     expect((await get("100.64.0.20"))?.status).toBe(200);
-    expect((await get("100.64.0.21"))?.status).toBe(403);
+    const refused = (await get("100.64.0.21")) as Response;
+    expect(refused.status).toBe(403);
+    // Its own code, so a phone can tell "another Tailscale account" from a wrong pairing code.
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("peer_forbidden");
     expect((await get("100.64.0.22"))?.status).toBe(503);
   });
 

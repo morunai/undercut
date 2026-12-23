@@ -858,7 +858,7 @@ export function createFetchHandler(deps: HttpDeps) {
     if (!local && deps.peerCheck) {
       const verdict = await deps.peerCheck(addr).catch((): PeerVerdict => "unavailable");
       if (verdict === "forbidden")
-        return errorResponse(new CcxError("forbidden", "this Tailscale peer is not allowed"));
+        return errorResponse(new CcxError("peer_forbidden", "this Tailscale peer is not allowed"));
       if (verdict === "unavailable") {
         return errorResponse(new CcxError("unavailable", "cannot verify the Tailscale peer"), { "retry-after": "5" });
       }

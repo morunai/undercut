@@ -2473,13 +2473,14 @@ export type ErrorBody = {
 }
 
 /**
- * HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict
- * 409, branch_unmerged 409, worktree_dirty 409, writers_unknown 409 (ccx could not check
- * which claude processes write a session: nothing was started), gone 410, payload_too_large
- * 413, misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable
- * 503 (ADR 0002 §9).
+ * HTTP status: bad_request 400, unauthorized 401, forbidden 403, peer_forbidden 403 (the
+ * Tailscale login of this device is not the Mac's own, nor one in CCX_TAILSCALE_LOGINS;
+ * older daemons send forbidden), not_found 404, conflict 409, branch_unmerged 409,
+ * worktree_dirty 409, writers_unknown 409 (ccx could not check which claude processes write
+ * a session: nothing was started), gone 410, payload_too_large 413, misdirected 421,
+ * rate_limited 429, internal 500, not_implemented 501, unavailable 503 (ADR 0002 §9).
  */
-export type ErrorCode = "bad_request" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "branch_unmerged" | "worktree_dirty" | "writers_unknown" | "gone" | "payload_too_large" | "misdirected" | "rate_limited" | "not_implemented" | "unavailable" | "internal";
+export type ErrorCode = "bad_request" | "unauthorized" | "forbidden" | "peer_forbidden" | "not_found" | "conflict" | "branch_unmerged" | "worktree_dirty" | "writers_unknown" | "gone" | "payload_too_large" | "misdirected" | "rate_limited" | "not_implemented" | "unavailable" | "internal";
 
 export type JobProgress = {
     /**
