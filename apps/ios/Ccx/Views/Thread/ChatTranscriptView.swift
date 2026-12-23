@@ -15,9 +15,9 @@ struct ChatTranscriptView: View {
     /// Counts the prompts sent from here: each one brings the end, with the user's message, into view.
     var sends = 0
 
-    /// The reader's finger moved the chat away from its end.
-    @State private var touched = false
-    @State private var landing = false
+    @State private var position = SwiftUI.ScrollPosition(edge: .bottom)
+    @State private var follower = EndFollower()
+    /// The end is in sight, or on its way there.
     @State private var atBottom = true
     /// Only the latest rows are built at first (a 2k-message transcript opens instantly); reaching the top of
     /// what is shown adds an earlier page.
@@ -43,9 +43,9 @@ struct ChatTranscriptView: View {
                             .onAppear { window += ChatTranscriptView.page * 2 }
                     } else if feed.hasOlder {
                         // Everything held is shown: fetch the page before it from the daemon.
-                        EarlierMessages(feed: feed, threadId: threadId, agentId: agentId, isAtEnd: { atBottom || landing }) { wasAtEnd in
+                        EarlierMessages(feed: feed, threadId: threadId, agentId: agentId, isAtEnd: { follower.follows }) { wasAtEnd in
                             window += ChatTranscriptView.page * 2
-                            if wasAtEnd, !touched, !router.chatStartsAtTop { stayAtEnd(proxy) }
+                            if wasAtEnd, !router.chatStartsAtTop { goToEnd(animated: false) }
                         }
                     }
                     let lastId = rows.last?.id
@@ -62,7 +62,6 @@ struct ChatTranscriptView: View {
                         TranscriptTail(threadId: threadId)
                         QueuedPrompts(feed: feed, threadId: threadId)
                     }
-                    Color.clear.frame(height: 1).id(BottomAnchor.id)
                 }
                 .padding(.horizontal, ChatStyle.margin)
                 .padding(.top, CCXSpace.s12)
@@ -73,34 +72,28 @@ struct ChatTranscriptView: View {
             .simultaneousGesture(TapGesture().onEnded {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             })
+            .scrollPosition($position)
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                geo.visibleRect.maxY >= geo.contentSize.height - 120
-            } action: { _, isAtBottom in
-                guard isAtBottom != atBottom else { return }
-                if !isAtBottom { lastSeen = feed.rows.last?.id }
-                atBottom = isAtBottom
+            .onScrollGeometryChange(for: CGFloat.self) { EndFollower.distance($0) } action: { _, distance in
+                follower.distance = distance
+                let near = follower.follows || distance <= EndFollower.near
+                guard near != atBottom else { return }
+                if !near { lastSeen = feed.rows.last?.id }
+                atBottom = near
+            }
+            // Rows came, grew or were folded away, or the keyboard took some of the room.
+            .onScrollGeometryChange(for: EndFollower.Shape.self) { EndFollower.Shape($0) } action: { old, new in
+                if follower.follows { goToEnd(animated: old.content > 0 && new.content > old.content && new.box == old.box) }
             }
             .onScrollPhaseChange { _, phase in
-                if phase == .interacting { touched = true } else if phase == .idle, atBottom { touched = false }
+                follower.changed(phase)
+                atBottom = follower.follows || follower.distance <= EndFollower.near
             }
-            .onChange(of: feed.rows.last?.id) { old, _ in
-                // Follow new messages only when already at the bottom (never yank the reader back down). The first ones
-                // are not followed but jumped to (below): an animation over rows not measured yet can stop halfway.
-                if atBottom, old != nil { withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) } }
-            }
-            .onChange(of: sends) {
-                // The message itself can arrive after this: it is followed like any other from the bottom.
-                atBottom = true
-                withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
-            }
-            // Re-entering a long transcript: LazyVStack + defaultScrollAnchor(.bottom) can restore to the bottom
-            // before any row is laid out and render blank until the next message arrives. Jump explicitly once
-            // the view is on screen (and again on the next run loop, after lazy rows have measured).
+            // The message itself can arrive after this: it is followed like any other from the bottom.
+            .onChange(of: sends) { goToEnd(animated: true) }
             .onAppear {
-                if router.chatStartsAtTop { return }
-                jumpToEnd(proxy)
+                if router.chatStartsAtTop { follower.follows = false } else { goToEnd(animated: false) }
             }
             .task(id: feed.rows.count > 0) {
                 // `-ccxAutoScroll YES` (perf checks): scroll to the top and back in steps, like a fast flick.
@@ -121,8 +114,8 @@ struct ChatTranscriptView: View {
                 if empty { return }
                 if router.chatStartsAtTop {
                     proxy.scrollTo(feed.rows.first?.id, anchor: .top)
-                } else {
-                    jumpToEnd(proxy)
+                } else if follower.follows {
+                    goToEnd(animated: false)
                 }
                 openDeepLinkedSheet(feed)
             }
@@ -130,7 +123,7 @@ struct ChatTranscriptView: View {
                 if !atBottom && !feed.rows.isEmpty {
                     JumpButton(threadId: agentId == nil ? threadId : nil, hasNew: feed.rows.last?.id != lastSeen,
                                queued: feed.queued.count) {
-                        withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
+                        goToEnd(animated: true)
                     }
                     .padding(.bottom, CCXSpace.s12)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -168,23 +161,26 @@ struct ChatTranscriptView: View {
         .showsTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
     }
 
-    private func jumpToEnd(_ proxy: ScrollViewProxy) {
-        proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
-        Task { @MainActor in
-            await Task.yield()
-            proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
+    /// To the very end, and there again once the rows on the way are measured: until then a `LazyVStack` only guesses its
+    /// height, and a scroll can stop short of the end or in the empty room behind it.
+    private func goToEnd(animated: Bool) {
+        follower.follows = true
+        atBottom = true
+        if animated, follower.distance > 0 {
+            follower.isMoving = true
+            withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
+        } else {
+            position.scrollTo(edge: .bottom)
         }
-    }
-
-    /// A newest page that hardly fills the screen (a long turn folds into one line) brings the one before it at once,
-    /// which must not push the end out of sight, or page after page would follow up to the first message.
-    private func stayAtEnd(_ proxy: ScrollViewProxy) {
-        landing = true
-        jumpToEnd(proxy)
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120))
-            if !touched { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
-            landing = false
+        follower.settle?.cancel()
+        follower.settle = Task { @MainActor in
+            for wait in [16, 120, 300, 400] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard !Task.isCancelled, follower.follows else { return }
+                if follower.isMoving, follower.distance > 0, wait < 300 { continue }
+                follower.isMoving = false
+                if abs(follower.distance) > 1 { position.scrollTo(edge: .bottom) }
+            }
         }
     }
 
@@ -229,7 +225,57 @@ struct ChatTranscriptView: View {
         if skip >= 0 { openSheet(candidates[skip]) }
     }
 
-    private enum BottomAnchor { static let id = "chat-bottom" }
+}
+
+/// Keeps a chat at its end. Only the reader leaves it: a finger, or a tap on the status bar. What Claude writes never does,
+/// however long it is. An object: it changes with every frame of a scroll, and no view depends on it.
+@MainActor
+final class EndFollower {
+    var follows = true
+    /// From the end of what is in sight to the end of the chat; negative behind the end.
+    var distance: CGFloat = 0
+    /// An animated way to the end that the chat began itself.
+    var isMoving = false
+    var settle: Task<Void, Never>?
+
+    /// Closer than this counts as being at the end.
+    static let near: CGFloat = 60
+
+    struct Shape: Equatable {
+        var content: CGFloat
+        var box: CGFloat
+
+        init(_ g: ScrollGeometry) {
+            content = g.contentSize.height.rounded()
+            box = (g.containerSize.height + g.contentInsets.bottom).rounded()
+        }
+    }
+
+    nonisolated static func distance(_ g: ScrollGeometry) -> CGFloat {
+        // A chat shorter than the screen is always at its end.
+        guard g.contentSize.height > g.containerSize.height else { return 0 }
+        return (g.contentSize.height + g.contentInsets.bottom - g.visibleRect.maxY).rounded()
+    }
+
+    func changed(_ phase: ScrollPhase) {
+        switch phase {
+        case .tracking, .interacting:
+            leave()
+        case .animating:
+            if !isMoving { leave() }
+        case .idle:
+            isMoving = false
+            if !follows, distance <= Self.near { follows = true }
+        case .decelerating: break
+        @unknown default: break
+        }
+    }
+
+    private func leave() {
+        settle?.cancel()
+        isMoving = false
+        follows = false
+    }
 }
 
 /// A chat to load, and again after a reconnect.

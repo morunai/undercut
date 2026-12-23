@@ -31,6 +31,8 @@ import Foundation
 ///     -ccxMockChat rows|working|question|edit|command|plan|expired|trust  a thread `thr_rows` with every kind of row in its
 ///                               chat, and what it waits for (anything but `rows`)
 ///     -ccxMockNew slow|refused  a new thread or fork takes the mock 3 s, or it refuses new threads
+///     -ccxMockTranscriptDelay <s>  the mock takes this long to serve a page of a transcript
+///     -ccxMockLongTurns YES     a prompt starts a long turn: many steps, screens of text
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
 /// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the
@@ -64,6 +66,8 @@ struct LaunchOptions: Sendable {
     var mockMacs: [DaemonEndpoint] = []
     var uploadDelay: Double = 0
     var mockNew: String?
+    var transcriptDelay: Double = 0
+    var longTurns = false
     var mockChat: String?
     var phoneOffline = false
     var notificationsDenied = false
@@ -101,6 +105,8 @@ struct LaunchOptions: Sendable {
         o.phoneOffline = defaults.bool(forKey: "ccxPhoneOffline")
         o.notificationsDenied = defaults.bool(forKey: "ccxNotificationsDenied")
         o.mockNew = defaults.string(forKey: "ccxMockNew")
+        o.transcriptDelay = defaults.double(forKey: "ccxMockTranscriptDelay")
+        o.longTurns = defaults.bool(forKey: "ccxMockLongTurns")
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
         return o
@@ -117,7 +123,9 @@ struct LaunchOptions: Sendable {
                                         transcriptPageSize: transcriptPage,
                                         uploadDelay: .seconds(uploadDelay),
                                         createDelay: mockNew == "slow" ? .seconds(3) : .zero,
-                                        refusesNew: mockNew == "refused"))
+                                        refusesNew: mockNew == "refused",
+                                        transcriptDelay: .seconds(transcriptDelay),
+                                        longTurns: longTurns))
     }
 
     /// The project the home list starts narrowed to.

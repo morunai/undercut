@@ -840,18 +840,58 @@ final class SizedTerminalView: TerminalView {
     }
 
     @objc private func wheel(_ pan: UIPanGestureRecognizer) {
-        guard pan.state == .changed else { return steps = WheelSteps() }
+        switch pan.state {
+        case .began:
+            coast?.invalidate()
+            steps = WheelSteps()
+        case .changed:
+            turnWheel(by: pan.translation(in: self).y, at: pan.location(in: self))
+            pan.setTranslation(.zero, in: self)
+        case .ended:
+            glide = WheelGlide(velocity: pan.velocity(in: self).y)
+            glideAt = pan.location(in: self)
+            let link = CADisplayLink(target: self, selector: #selector(coasting))
+            link.preferredFrameRateRange = .init(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            coast = link
+        default:
+            coast?.invalidate()
+        }
+    }
+
+    private func turnWheel(by distance: CGFloat, at: CGPoint) {
         let cell = TerminalSizing.cellSize(font: font)
-        let n = steps.take(pan.translation(in: self).y, step: cell.height * CGFloat(linesPerReport))
-        pan.setTranslation(.zero, in: self)
+        let n = steps.take(distance, step: cell.height * CGFloat(linesPerReport))
         let t = getTerminal()
         guard n != 0, t.mouseMode != .off else { return }
-        let at = pan.location(in: self)
         let flags = t.encodeButton(button: n > 0 ? 4 : 5, release: false, shift: false, meta: false, control: false)
         for _ in 0..<min(abs(n), 50) {
             t.sendEvent(buttonFlags: flags, x: min(max(Int(at.x / cell.width), 0), t.cols - 1),
                         y: min(max(Int(at.y / cell.height), 0), t.rows - 1))
         }
+    }
+
+    // MARK: Going on after the finger has left, as everywhere on the iPhone
+
+    private var coast: CADisplayLink?
+    private var glide = WheelGlide(velocity: 0)
+    private var glideAt = CGPoint.zero
+
+    @objc private func coasting(_ link: CADisplayLink) {
+        guard window != nil, let distance = glide.advance(link.targetTimestamp - link.timestamp) else { return link.invalidate() }
+        turnWheel(by: distance, at: glideAt)
+    }
+
+    /// A finger on the screen holds it.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if event?.type == .touches { coast?.invalidate() }
+        return super.hitTest(point, with: event)
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        // The display link holds on to this view.
+        if newWindow == nil { coast?.invalidate() }
     }
 
     /// SwiftTerm would add its own drag here.

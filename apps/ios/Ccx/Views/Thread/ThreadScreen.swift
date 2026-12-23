@@ -365,6 +365,7 @@ private struct ChatTab: View {
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ComposerArea(thread: thread, selection: .main, showTerminal: showTerminal, sent: { sends += 1 })
+                    .clearsKeyboard()
             }
     }
 }

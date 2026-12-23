@@ -22,6 +22,10 @@ actor MockDaemonClient: DaemonClient {
         var createDelay: Duration = .zero
         /// New threads are refused.
         var refusesNew = false
+        /// Before a page of a transcript is there.
+        var transcriptDelay: Duration = .zero
+        /// Each prompt starts a long turn: many steps with screens of text between them, quickly.
+        var longTurns = false
     }
 
     nonisolated let label = "Mock daemon"
@@ -71,6 +75,7 @@ actor MockDaemonClient: DaemonClient {
     /// Pages like the daemon when `options.transcriptPageSize` is set (the cursor is the index of the page's
     /// first message); otherwise the whole transcript in one page.
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+        if options.transcriptDelay > .zero { try await Task.sleep(for: options.transcriptDelay) }
         let all = try await fetchTranscript(threadId: threadId, agentId: agentId)
         let session = state.thread(threadId)?.activeSessionID ?? ""
         guard let size = options.transcriptPageSize, size > 0 else {
@@ -738,6 +743,8 @@ actor MockDaemonClient: DaemonClient {
         emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [
             message(thread, .thinking, "The user sent a prompt from the phone. Acknowledge it and continue the current plan."),
         ]))
+        if options.longTurns { await work(thread, turn: turn) }
+        guard turns[threadId, default: 0] == turn else { return }
         let lines = ["On it — \"\(prompt.prefix(80))\". I'll report back here when it's done.\n", "\n", "What happens next:\n", "\n",
                      "- Read the failing test\n", "- Fix the **smallest** thing that makes it pass\n", "- Run the whole suite"]
         let id = UUID().uuidString
@@ -762,6 +769,26 @@ actor MockDaemonClient: DaemonClient {
                                                                "text": .string("Run the whole suite")])])))
         }
         try? await readQueue(threadId)
+    }
+
+    private func work(_ thread: CcxThread, turn: Int) async {
+        for step in 1...12 {
+            guard turns[thread.id, default: 0] == turn else { return }
+            let id = "mock_step_\(UUID().uuidString)"
+            emit(.transcriptAppended(threadId: thread.id, agentId: nil, messages: [
+                Make.message(.toolUse, uuid: nextUuid(thread), session: thread.activeSessionID ?? "ses_\(thread.id)", agentId: nil,
+                             ts: Date.now.epochMs, name: "Bash", toolUseId: id,
+                             input: ["command": .string("bun test --filter step\(step)"), "description": .string("Ran the tests for step \(step)")]),
+                toolResult(thread, "42 pass\n0 fail", toolUseId: id, isError: false),
+            ]))
+            try? await Task.sleep(for: options.lineDelay)
+            guard step.isMultiple(of: 3) else { continue }
+            let paragraph = "Step \(step) is done: the socket is reused, the token is cached, and the health check is skipped while the last answer is fresh."
+            emit(.transcriptAppended(threadId: thread.id, agentId: nil, messages: [
+                message(thread, .assistantText, Array(repeating: paragraph, count: 7).joined(separator: "\n\n")),
+            ]))
+            try? await Task.sleep(for: options.lineDelay)
+        }
     }
 
     private func finishApprovedTool(threadId: String, toolUseId: String?) {

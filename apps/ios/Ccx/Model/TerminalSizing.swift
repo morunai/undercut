@@ -79,3 +79,24 @@ struct WheelSteps {
         return n
     }
 }
+
+/// The way a drag goes on after the finger has left, slowing down like a scroll view.
+struct WheelGlide {
+    /// Points per second.
+    private(set) var velocity: CGFloat
+
+    /// A finger that stopped before it left throws nothing; a hard throw does not run through the whole history.
+    init(velocity: CGFloat) {
+        self.velocity = abs(velocity) < 150 ? 0 : min(max(velocity, -4000), 4000)
+    }
+
+    /// How far it goes in the next `time`; nil once it stands.
+    mutating func advance(_ time: TimeInterval) -> CGFloat? {
+        guard abs(velocity) > 40, time > 0 else { return nil }
+        // A late frame does not leap.
+        let time = min(time, 0.05)
+        let start = velocity
+        velocity *= pow(UIScrollView.DecelerationRate.normal.rawValue, time * 1000)
+        return (start + velocity) / 2 * time
+    }
+}
