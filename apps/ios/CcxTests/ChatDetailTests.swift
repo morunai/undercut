@@ -50,6 +50,22 @@ struct ChatDetailTests {
         #expect(Array(diff.preview(3)) == [.context("c"), .removed("d"), .added("D")])
     }
 
+    // MARK: Permissions
+
+    /// The card shows every input of a request, not only the command.
+    @Test func aPermissionCardShowsAllThatIsAsked() {
+        func ask(_ tool: String, _ input: [String: JSONValue]) -> PermissionDetail {
+            PermissionDetail(Make.permission(id: "p", thread: "t", tool: tool, input: input, summary: tool, createdAt: 0))
+        }
+        let unsafe: [String: JSONValue] = ["command": .string("rm -rf build"), "dangerouslyDisableSandbox": .bool(true)]
+        #expect(ask("Bash", unsafe).full == "rm -rf build")
+        #expect(ask("Bash", unsafe).rest == "dangerouslyDisableSandbox: true")
+        #expect(PermissionCard.howItRuns(.object(unsafe)) == "Runs outside the sandbox.")
+        #expect(PermissionCard.howItRuns(.object(["command": .string("ls"), "run_in_background": .bool(false)])) == nil)
+        #expect(ask("mcp__db__query", ["sql": .string("drop table a"), "db": .string("prod")]).full == "db: prod\nsql: drop table a")
+        #expect(ask("Bash", ["command": .string("echo \u{202E}fdp.exe")]).full == "echo ‹U+202E›fdp.exe")
+    }
+
     // MARK: Output
 
     @Test func longOutputStartsWithThePartThatMatters() {

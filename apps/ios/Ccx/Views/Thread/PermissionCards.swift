@@ -44,8 +44,8 @@ struct PermissionCard: View {
         let diff = LineDiff(toolName: request.toolName, input: input)
         return SlotCard(status: .needsInput, symbol: isPlan ? "list.bullet.clipboard" : "shield.lefthalf.filled",
                         title: isPlan ? "Approve this plan?" : "Allow \(request.toolName)?") {
-            if let description = input["description"]?.stringValue {
-                Text(description)
+            if let note = PermissionDetail(request).note {
+                Text(note)
                     .font(CCXFont.row)
                     .foregroundStyle(Color.ccxTextSecondary)
                     .lineLimit(2)
@@ -62,24 +62,61 @@ struct PermissionCard: View {
 
     private var isPlan: Bool { request.toolName == "ExitPlanMode" }
 
-    /// The whole command, address or plan: what does not fit is said, and a tap away.
+    /// The whole command, address or plan, and every other input with it: what does not fit is said, and a tap away.
+    /// Characters that would hide part of a command are spelled out.
     @ViewBuilder private func detail(_ input: JSONValue) -> some View {
-        let text = ToolSummary.approvalDetail(toolName: request.toolName, input: input)
-            ?? request.summary ?? ToolSummary.summary(toolName: request.toolName, input: input)
+        let detail = PermissionDetail(request)
+        let text = detail.full.isEmpty ? request.summary ?? "" : detail.full
         if isPlan {
-            ScrollView { MarkdownText(text: text) }
-                .frame(maxHeight: 280)
-                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: CCXSpace.s12) {
+                    MarkdownText(text: text)
+                    if let rest = detail.rest {
+                        Text(rest)
+                            .font(ChatStyle.code)
+                            .foregroundStyle(Color.ccxTextSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("permission.inputs")
+                    }
+                }
+            }
+            .frame(maxHeight: 280)
+            .fixedSize(horizontal: false, vertical: true)
         } else {
-            let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
+            let lines = (text + (detail.rest.map { "\n" + $0 } ?? "")).split(separator: "\n", omittingEmptySubsequences: false).count
             SelfClamped(height: 6 * line, isLong: lines > 6, more: lines > 6 ? "Show All \(lines) Lines" : "Show All", scrollsFrom: 18 * line) {
-                Text(text)
-                    .font(ChatStyle.code)
-                    .foregroundStyle(Color.ccxTextPrimary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: CCXSpace.s4) {
+                    Text(text)
+                        .foregroundStyle(Color.ccxTextPrimary)
+                    if let rest = detail.rest {
+                        Text(rest)
+                            .foregroundStyle(Color.ccxTextSecondary)
+                            .accessibilityIdentifier("permission.inputs")
+                    }
+                }
+                .font(ChatStyle.code)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .accessibilityIdentifier("permission.detail")
+        }
+        if request.toolName == "Bash", let how = Self.howItRuns(input) {
+            Label(how, systemImage: "exclamationmark.triangle")
+                .font(CCXFont.row)
+                .foregroundStyle(Color.ccxTextPrimary)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("permission.howItRuns")
+        }
+    }
+
+    /// What a command's text alone does not say about how it runs.
+    static func howItRuns(_ input: JSONValue) -> String? {
+        let outside = input["dangerouslyDisableSandbox"] == .bool(true), background = input["run_in_background"] == .bool(true)
+        return switch (outside, background) {
+        case (true, true): "Runs outside the sandbox, in the background."
+        case (true, false): "Runs outside the sandbox."
+        case (false, true): "Runs in the background."
+        case (false, false): nil
         }
     }
 

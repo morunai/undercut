@@ -177,8 +177,9 @@ final class ChatRowsUITests: XCTestCase {
     @MainActor
     func testALongCommandSaysHowMuchThereIs() {
         let app = launch("command")
-        let all = app.buttons["Show All 24 Lines"]
+        let all = app.buttons["Show All 25 Lines"]
         XCTAssertTrue(all.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.element("permission.howItRuns").label.contains("Runs outside the sandbox."))
         screenshot(app, "ask-4-command")
         all.tap()
         XCTAssertTrue(app.buttons["Show Less"].waitForExistence(timeout: 5))
