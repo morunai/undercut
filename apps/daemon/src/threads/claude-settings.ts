@@ -4,7 +4,6 @@
  */
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MANAGED_MARKER } from "@ccx/hooks";
 import type { ClaudeLaunchSettings } from "@ccx/protocol";
 
 const OFF: ClaudeLaunchSettings = { skipPermissions: false, skipLastChecks: false };
@@ -45,8 +44,9 @@ export class ClaudeSettings {
 /**
  * `skipLastChecks` for a request Claude Code makes although prompts are skipped: a dangerous `rm`. Its own variable for
  * that has no effect beside a PermissionRequest hook (2.1.357), so ccx's hook says yes instead. Only `rm`: questions,
- * plans, what a rule of the user's own asks about, and commands their own PreToolUse hooks look at still wait for them.
- * Also for a claude typed in a terminal, when the user started that one without prompts too.
+ * plans and what a rule of the user's own asks about still wait for them. Also for a claude typed in a terminal, when
+ * the user started that one without prompts too. A PreToolUse hook of the user's own does not count: many tools install
+ * one for every command just to watch, and the request does not say that a hook asked.
  */
 export function allowsUnasked(
   settings: ClaudeLaunchSettings,
@@ -60,10 +60,7 @@ export function allowsUnasked(
   return !settingsFiles.some(asksAboutCommands);
 }
 
-/**
- * The file has an `ask` rule for commands, or a PreToolUse hook of the user's own for Bash (which one asked is not
- * told); true when it cannot be read.
- */
+/** The file has an `ask` rule for commands (which one asked is not told); true when it cannot be read. */
 function asksAboutCommands(path: string): boolean {
   let text: string;
   try {
@@ -72,35 +69,12 @@ function asksAboutCommands(path: string): boolean {
     return (err as NodeJS.ErrnoException).code !== "ENOENT" && (err as NodeJS.ErrnoException).code !== "ENOTDIR";
   }
   try {
-    const file = JSON.parse(text) as { permissions?: { ask?: unknown }; hooks?: { PreToolUse?: unknown } } | null;
-    if (hooksBash(file?.hooks?.PreToolUse)) return true;
-    const ask = file?.permissions?.ask;
+    const ask = (JSON.parse(text) as { permissions?: { ask?: unknown } } | null)?.permissions?.ask;
     if (ask === undefined) return false;
     return !Array.isArray(ask) || ask.some((rule) => typeof rule !== "string" || /^(?:Bash\b|\*)/.test(rule));
   } catch {
     return true;
   }
-}
-
-/** A PreToolUse group that is not ccx's own and may match Bash; true for one that cannot be read. */
-function hooksBash(groups: unknown): boolean {
-  if (groups === undefined) return false;
-  if (!Array.isArray(groups)) return true;
-  return groups.some((group: { matcher?: unknown; hooks?: unknown } | null) => {
-    const hooks = group?.hooks;
-    if (!Array.isArray(hooks)) return true;
-    const ours = (h: { command?: unknown } | null) =>
-      typeof h?.command === "string" && h.command.includes(MANAGED_MARKER);
-    if (hooks.every(ours)) return false;
-    const matcher = group?.matcher;
-    if (matcher === undefined || matcher === "" || matcher === "*") return true;
-    if (typeof matcher !== "string") return true;
-    try {
-      return new RegExp(matcher).test("Bash");
-    } catch {
-      return true;
-    }
-  });
 }
 
 /** The second one means nothing without the first, and must not come back with it later. */

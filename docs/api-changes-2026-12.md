@@ -1829,8 +1829,8 @@ question to its answer, which is the label of the chosen option, several joined 
 - Claude Code ignores that variable for `rm` where a PermissionRequest hook is installed. With `skipLastChecks` the daemon
   answers `allow` itself, at once and without a card, for a `Bash` command that runs `rm` or `rmdir` (not one that only
   names it, as `git rm` or `docker run --rm`) in a thread whose mode is `bypassPermissions`, also one that runs already
-  or was typed in a terminal. Not when a settings file has an `ask` rule for commands, or a PreToolUse hook of its own
-  whose matcher can match `Bash`.
+  or was typed in a terminal. Not when a settings file has an `ask` rule for commands. That a PreToolUse hook of
+  the user's own answered "ask" cannot be told from the request, so such a hook has to deny.
 - `PUT` works only on the Mac itself with the main token (403 for a paired device and on the Tailscale listener).
 - Used from the next start of a thread's claude on: new threads, forks, resumes. Terminal threads are not changed.
 

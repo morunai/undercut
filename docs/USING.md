@@ -196,8 +196,8 @@ ccx thread list
   `--dangerously-skip-permissions`. **Also skip the last safety checks** sets
   `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` as well, and says yes to the dangerous `rm` commands Claude Code
   still asks about (it prints that the variable "has no effect in this session", because Undercut answers in its place).
-  Questions, plans, rules of your own that ask about commands, and commands your own PreToolUse hooks look at still
-  wait for you. Both are off by default, apply to threads Undercut starts on this Mac from then on (also from the
+  Questions, plans, and rules of your own that ask about commands still wait for you. A PreToolUse hook of your own that
+  should stop an `rm` has to deny it, not ask. Both are off by default, apply to threads Undercut starts on this Mac from then on (also from the
   iPhone), and can only be changed on the Mac itself. A
   `claude` you type in a terminal starts as you type it; with the second switch on, one you started with
   `--dangerously-skip-permissions` is not stopped by `rm` either.
