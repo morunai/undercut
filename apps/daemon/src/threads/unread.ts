@@ -16,13 +16,22 @@ export function lastLine(reply: string): string {
 }
 
 /**
- * What a status change does to it: working again clears it (null); claude that stopped by itself, with an exit code and
- * no SessionEnd, sets it. undefined: unchanged. A finished turn is DaemonThreadService.turnFinished.
+ * Signals of a fault, by macOS name and number. Hang-up, interrupt, term and kill are how quitting, a shutdown or a
+ * take-over end claude: never a crash.
+ */
+const CRASH_SIGNALS = new Set("ill trap abrt emt fpe bus segv sys 4 5 6 7 8 10 11 12".split(" "));
+/** 128 + hang-up, interrupt, kill, term: claude ended by one of those signals itself. */
+const ASKED_CODES = new Set([129, 130, 137, 143]);
+
+/**
+ * What a status change does to it: working again clears it (null); claude that crashed (an exit code, or a fault
+ * signal) with no SessionEnd sets it. undefined: unchanged. A finished turn is DaemonThreadService.turnFinished.
  */
 export function unreadAfter(before: Thread, status: ThreadStatus, now: number): ThreadUnread | null | undefined {
   if (status === "working") return before.unread ? null : undefined;
   if (before.unmanaged) return undefined;
   const exit = before.lastExit;
-  const crashed = status === "exited" && exit?.what === "claude" && !!exit.code && !exit.reason;
+  const fault = (!!exit?.code && !ASKED_CODES.has(exit.code)) || (!!exit?.signal && CRASH_SIGNALS.has(exit.signal));
+  const crashed = status === "exited" && exit?.what === "claude" && fault && !exit.reason;
   return status === "failed" || crashed ? { at: now } : undefined;
 }

@@ -476,6 +476,10 @@
           "type": "integer",
           "description": "Exit status when known (the pane's process); claude inside a shell reports none."
         },
+        "signal": {
+          "type": "string",
+          "description": "The signal that ended the pane's process, by tmux's name for it (`segv`, `abrt`, `term`, `kill`, …). Absent when it exited by itself or nothing says."
+        },
         "reason": {
           "type": "string",
           "description": "Claude Code's SessionEnd reason when given (`exit`, `logout`, `prompt_input_exit`, …)."

@@ -144,11 +144,13 @@ async function reconcileLazy(
           setStatus(deps, thread, "dormant");
         } else if (win.paneDead) {
           notRunning.push(thread.id);
+          // Before the status: it tells whether claude crashed (Thread.unread).
+          if (!thread.lastExit) {
+            const lastExit = paneExit(thread, win.paneDeadStatus, deps.clock.now(), win.paneDeadSignal);
+            updateThread(deps, thread.id, { lastExit });
+          }
           if (thread.status !== "done") {
             setStatus(deps, thread, "exited", win.paneDeadStatus);
-          }
-          if (!thread.lastExit) {
-            updateThread(deps, thread.id, { lastExit: paneExit(thread, win.paneDeadStatus, deps.clock.now()) });
           }
         } else if (thread.kind === "terminal" && thread.claudeRunning && win.panePid !== undefined) {
           // A terminal's claude that died with the old daemon (or crashed: no SessionEnd) leaves the flag set; the

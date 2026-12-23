@@ -790,6 +790,11 @@ export type LastExit = {
      */
     reason?: string;
     /**
+     * The signal that ended the pane's process, by tmux's name for it (`segv`, `abrt`, `term`,
+     * `kill`, …). Absent when it exited by itself or nothing says.
+     */
+    signal?: string;
+    /**
      * `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
      * terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
      */

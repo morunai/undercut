@@ -488,6 +488,8 @@ export interface TmuxWindowInfo {
   paneId?: string;
   /** `#{pane_dead_status}` when paneDead. */
   paneDeadStatus?: number;
+  /** `#{pane_dead_signal}` when paneDead and a signal ended the process (`segv`, `term`; a number on some systems). */
+  paneDeadSignal?: string;
 }
 
 export interface CaptureOptions {

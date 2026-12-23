@@ -2128,6 +2128,9 @@ public struct LastExit: Codable {
     public let code: Int?
     /// Claude Code's SessionEnd reason when given (`exit`, `logout`, `prompt_input_exit`, …).
     public let reason: String?
+    /// The signal that ended the pane's process, by tmux's name for it (`segv`, `abrt`, `term`,
+    /// `kill`, …). Absent when it exited by itself or nothing says.
+    public let signal: String?
     /// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
     /// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
     public let what: RecoveryProcess
@@ -2136,13 +2139,15 @@ public struct LastExit: Codable {
         case at = "at"
         case code = "code"
         case reason = "reason"
+        case signal = "signal"
         case what = "what"
     }
 
-    public init(at: Int, code: Int?, reason: String?, what: RecoveryProcess) {
+    public init(at: Int, code: Int?, reason: String?, signal: String?, what: RecoveryProcess) {
         self.at = at
         self.code = code
         self.reason = reason
+        self.signal = signal
         self.what = what
     }
 }
