@@ -198,6 +198,11 @@ final class InstallerTests: XCTestCase {
         XCTAssertTrue(r.ok)
         XCTAssertEqual(r.launchAgent?.action, "bootstrap")
         XCTAssertNil(r.foreignDaemon)
+        XCTAssertEqual(r.cli?.line, "/l")
+        let offPath = #"{"ok":true,"cli":{"path":"/Users/me/.local/bin/ccx","target":"/x","status":"created","onPath":false},"notes":["~/.local/bin is not on PATH"]}"#
+        XCTAssertEqual(DaemonInstaller.parseReport(offPath)?.cli?.line, "~/.local/bin/ccx · its folder is not on your PATH")
+        let none = #"{"ok":true,"cli":{"target":"/x","status":"conflict","onPath":false},"notes":[]}"#
+        XCTAssertNil(try XCTUnwrap(DaemonInstaller.parseReport(none)).cli?.line, "no command was linked")
         let foreign = #"{"ok":false,"version":"0.2.0","build":"b1","launchAgent":{"path":"/p","status":"unchanged","action":"none"},"daemon":{"url":"http://127.0.0.1:47800","healthy":true,"version":"0.0.0","pid":4242},"notes":["a daemon not started by launchd is serving http://127.0.0.1:47800 (pid 4242); stop it, then run setup again"]}"#
         let f = try XCTUnwrap(DaemonInstaller.parseReport(foreign))
         XCTAssertEqual(f.foreignDaemon?.pid, 4242)

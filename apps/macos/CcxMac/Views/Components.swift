@@ -122,11 +122,29 @@ struct WindowDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DragView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
 
+    /// What a double click on a title bar does (System Settings › Desktop & Dock).
+    enum DoubleClick: Equatable {
+        case zoom, minimize, nothing
+
+        /// `setting` is the `AppleActionOnDoubleClick` default; not set, it zooms.
+        init(setting: String?) {
+            switch setting {
+            case "Minimize": self = .minimize
+            case "None": self = .nothing
+            default: self = .zoom
+            }
+        }
+    }
+
     final class DragView: NSView {
         override var mouseDownCanMoveWindow: Bool { true }
         override func mouseDown(with event: NSEvent) {
             if event.clickCount == 2 {
-                window?.performZoom(nil)
+                switch DoubleClick(setting: UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")) {
+                case .zoom: window?.performZoom(nil)
+                case .minimize: window?.performMiniaturize(nil)
+                case .nothing: break
+                }
             } else {
                 window?.performDrag(with: event)
             }

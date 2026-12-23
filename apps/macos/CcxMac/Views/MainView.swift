@@ -342,6 +342,13 @@ private struct ToastView: View {
                         if let path = toast.revealPath {
                             Button("Reveal in Finder") { model.revealInFinder(path) }.disabled(!model.canRevealInFinder).buttonStyle(.link).font(.system(size: 11.5))
                         }
+                        if let link = toast.link {
+                            Button("Open Link") {
+                                NSWorkspace.shared.open(link)
+                                model.store.toast = nil
+                            }
+                            .buttonStyle(.link).font(.system(size: 11.5))
+                        }
                         if toast.kind == .error {
                             Button("Copy") { copy([toast.message, toast.details].compactMap { $0 }.joined(separator: "\n")) }
                                 .buttonStyle(.link).font(.system(size: 11.5))

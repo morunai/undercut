@@ -249,6 +249,8 @@ private struct ServicePane: View {
                     }
                 }
                 LabeledContent("Data folder", value: Format.shortPath(model.config.home.path))
+                // Known once setup has run (an install, an update, Reinstall).
+                if let cli = daemon.lastReport?.cli?.line { LabeledContent("ccx command", value: cli) }
                 LabeledContent("Port", value: "127.0.0.1:\(model.config.port)")
             } footer: {
                 Text("The background service keeps your Claude sessions running in a private tmux server, even when this window is closed. Restarting or removing it never stops a running claude.")
@@ -316,8 +318,8 @@ struct ShortcutsPane: View {
         ]),
         ("View", [
             ("Command Palette", .keys(["⌘K"])), ("Chat or Terminal", .keys(["⌥⌘T"])), ("Inbox", .keys(["⌘I"])),
-            ("Usage", .keys(["⌘U"])), ("Toggle Sidebar", .keys(["⌃⌘S"])), ("Focus Sidebar", .keys(["⇧⌘E"])),
-            ("Info Panel", .keys(["⌘B"])), ("Bigger / Smaller Text", .keys(["⌘+", "⌘−"])), ("Actual Size", .keys(["⌘0"])),
+            ("Usage", .keys(["⌘U"])), ("Show or Hide Sidebar", .keys(["⌃⌘S"])), ("Focus Sidebar", .keys(["⇧⌘E"])),
+            ("Show or Hide Info Panel", .keys(["⌘B"])), ("Bigger / Smaller Text", .keys(["⌘+", "⌘−"])), ("Actual Size", .keys(["⌘0"])),
         ]),
     ]
 

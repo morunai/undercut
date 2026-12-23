@@ -25,6 +25,30 @@ final class MarkdownLinkTests: XCTestCase {
     private var repo: String { root.appendingPathComponent("repo").path }
     private var plan: URL { root.appendingPathComponent("repo/docs/PLAN.md").standardizedFileURL }
 
+    func testALinkedFileThatWouldRunIsShownNotOpened() throws {
+        let fm = FileManager.default
+        func file(_ name: String, mode: Int = 0o644) throws -> URL {
+            let url = root.appendingPathComponent(name)
+            try "echo hi\n".write(to: url, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+            return url
+        }
+        let app = root.appendingPathComponent("Setup.app")
+        try fm.createDirectory(at: app, withIntermediateDirectories: true)
+        XCTAssertTrue(LinkRule.runs(app), "a package")
+        XCTAssertTrue(LinkRule.runs(try file("run.sh", mode: 0o755)), "a program")
+        for name in ["x.terminal", "install.command", "Notes.WEBLOC", "a.inetloc", "b.fileloc", "c.tool", "d.workflow"] {
+            XCTAssertTrue(LinkRule.runs(try file(name)), "\(name) runs without being executable")
+        }
+        let alias = root.appendingPathComponent("guide.txt")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: app)
+        XCTAssertTrue(LinkRule.runs(alias), "whatever the link to it is called")
+
+        XCTAssertFalse(LinkRule.runs(root.appendingPathComponent("repo/main.ts")))
+        XCTAssertFalse(LinkRule.runs(root.appendingPathComponent("repo/docs")), "a plain folder opens in Finder anyway")
+        XCTAssertFalse(LinkRule.runs(try file("notes.txt")))
+    }
+
     func testResolvesMarkdownPathsOnly() {
         XCTAssertEqual(MarkdownLink.file(for: "docs/PLAN.md", in: [repo]), plan)
         XCTAssertEqual(MarkdownLink.file(for: "docs/PLAN.md:12", in: [repo]), plan, "a source location names the file")

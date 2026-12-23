@@ -307,6 +307,21 @@ final class ThreadHistoryTests: XCTestCase {
         h.close()
     }
 
+    func testATabScrolledBackElsewhereShowsItWhenItIsSeenAgain() async throws {
+        let api = FakeAPI()
+        let h = ThreadHistory(threadId: "thr_1", api: api)
+        await h.refreshPosition()
+        XCTAssertFalse(h.isScrolledBack)
+        h.isShown = false
+        api.scrollResult = Fixtures.position(live: false, offset: 40)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(polls(api), 1, "not read while nobody sees it")
+        h.isShown = true
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(h.isScrolledBack, "Jump to Live is offered")
+        h.isShown = false
+    }
+
     /// Hidden and shown again while a read was under way: the stopped poll must not make room for a second one.
     func testStoppingAndStartingLeavesOnePoll() async throws {
         let api = FakeAPI()
@@ -564,5 +579,26 @@ final class NotifierTests: XCTestCase {
         ask("prm_3", "ExitPlanMode", ["plan": "# Move the cart"])
         XCTAssertEqual(n.posted.last?.title, "Claude proposes a plan")
         XCTAssertEqual(n.posted.last?.body, "Fix login")
+    }
+
+    func testAnAnsweredPermissionIsWithdrawnOnceNotAtEveryReload() {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        let n = Notifier()
+        n.isWindowKey = { false }
+        func permission(_ id: String, _ status: String) -> PermissionRequest {
+            Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": "thr_1", "toolName": "Bash", "toolInput": [:],
+                                                     "inputDigest": "d", "status": status, "createdAt": 1, "expiresAt": 2])
+        }
+        for id in ["prm_1", "prm_2", "prm_3"] { n.handle(.daemon(.permission(permission(id, "pending"))), statusBefore: nil, store: store) }
+        XCTAssertEqual(n.posted.count, 3)
+        // Answered while the Mac slept: the new state has none of them.
+        n.reloaded(from: store.state.current, store: store)
+        XCTAssertEqual(Set(n.withdrawn.filter { $0.hasPrefix("perm-") }), ["perm-prm_1", "perm-prm_2", "perm-prm_3"])
+        let once = n.withdrawn.count
+        n.reloaded(from: store.state.current, store: store)
+        n.reloaded(from: store.state.current, store: store)
+        XCTAssertEqual(n.withdrawn.count, once, "not again at every reconnect")
     }
 }

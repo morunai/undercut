@@ -193,7 +193,17 @@ struct BundledDaemon: Equatable, Sendable {
 /// `ccxd setup --json` (docs/api-changes-2026-12.md §5). Decoded leniently: only what the app shows.
 struct SetupReport: Decodable, Equatable, Sendable {
     struct Step: Decodable, Equatable, Sendable { var path: String?; var status: String; var action: String? }
-    struct Cli: Decodable, Equatable, Sendable { var path: String?; var status: String; var onPath: Bool? }
+    struct Cli: Decodable, Equatable, Sendable {
+        var path: String?
+        var status: String
+        var onPath: Bool?
+
+        /// For Settings: where the `ccx` command is, and whether Terminal finds it there. nil: there is none.
+        var line: String? {
+            guard let path else { return nil }
+            return Format.shortPath(path) + (onPath == false ? " · its folder is not on your PATH" : "")
+        }
+    }
     struct Daemon: Decodable, Equatable, Sendable {
         var url: String
         var healthy: Bool

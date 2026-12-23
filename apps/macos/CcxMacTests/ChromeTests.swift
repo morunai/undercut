@@ -6,6 +6,37 @@ import XCTest
 /// The window around the terminal and the chat: menu commands, notifications, notices, header, tabs, palette, sheets.
 @MainActor
 final class ChromeTests: XCTestCase {
+    func testADoubleClickOnTheTabBarDoesWhatTheSystemSettingSays() {
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "Minimize"), .minimize)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "None"), .nothing)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "Maximize"), .zoom)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "Fill"), .zoom)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: nil), .zoom, "never set")
+    }
+
+    func testTabsScrollWhereTheyDoNotFit() {
+        XCTAssertFalse(TabBarView.scrolls(tabs: 6, width: 956), "the default window")
+        XCTAssertTrue(TabBarView.scrolls(tabs: 6, width: 636), "with the Info panel open")
+        XCTAssertFalse(TabBarView.scrolls(tabs: 4, width: 636))
+        XCTAssertTrue(TabBarView.scrolls(tabs: 5, width: 600), "the smallest window")
+        XCTAssertTrue(TabBarView.scrolls(tabs: 5, width: 700, sidebarHidden: true))
+        XCTAssertTrue(TabBarView.scrolls(tabs: 7, width: 3000), "past a handful, as before")
+        XCTAssertFalse(TabBarView.scrolls(tabs: 6, width: 0), "not measured yet")
+        XCTAssertFalse(TabBarView.scrolls(tabs: 0, width: 100))
+        // Before the tabs' own least width (about 103 pt each) could push the window wider.
+        for n in 1...6 { XCTAssertTrue(TabBarView.scrolls(tabs: n, width: CGFloat(n) * 103 + 138)) }
+    }
+
+    func testTheTerminalDrawerLeavesRoomForTheMainTerminal() {
+        // A split pane of the default window, the drawer on the right at its 420 pt.
+        XCTAssertEqual(min(420, ThreadTerminalArea.mostDrawer(of: 477, main: 240, upTo: 1200)), 238.5)
+        XCTAssertEqual(min(420, ThreadTerminalArea.mostDrawer(of: 1400, main: 240, upTo: 1200)), 420, "as dragged where it fits")
+        // Sized on a large display, then shown in a 700 pt high window.
+        XCTAssertEqual(min(900, ThreadTerminalArea.mostDrawer(of: 700, main: 160, upTo: 900)), 540)
+        XCTAssertEqual(ThreadTerminalArea.mostDrawer(of: 200, main: 160, upTo: 900), 100, "half of a pane too small for both")
+        XCTAssertEqual(ThreadTerminalArea.mostDrawer(of: 0, main: 160, upTo: 900), 900, "not measured yet")
+    }
+
     private let base = Int(Date.now.timeIntervalSince1970 * 1000)
 
     private func model(_ api: FakeAPI) -> AppModel {

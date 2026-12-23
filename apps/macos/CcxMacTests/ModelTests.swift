@@ -168,6 +168,17 @@ final class PaletteSearchTests: XCTestCase {
         PaletteItem(id: title, kind: .action(title), title: title, subtitle: sub, symbol: "x")
     }
 
+    func testTheHighlightFollowsItsItemWhenTheListMoves() {
+        let items = [item("New Terminal"), item("New Claude Thread"), item("Inbox")]
+        XCTAssertEqual(PaletteSearch.index(of: nil, in: items), 0)
+        XCTAssertEqual(PaletteSearch.index(of: "New Claude Thread", in: items), 1)
+        XCTAssertEqual(PaletteSearch.index(of: "New Claude Thread", in: [item("Go to Next Waiting Thread")] + items), 2,
+                       "an item came in ahead of it")
+        XCTAssertEqual(PaletteSearch.index(of: "New Claude Thread", in: items.reversed()), 1)
+        XCTAssertEqual(PaletteSearch.index(of: "Gone", in: items), 0)
+        XCTAssertEqual(PaletteSearch.index(of: "Gone", in: []), 0)
+    }
+
     func testRanking() {
         let items = [item("Fix login redirect", "web"), item("Add rate limiting", "api"), item("Login page polish", "web")]
         XCTAssertEqual(PaletteSearch.rank(items, query: "login").map(\.title), ["Login page polish", "Fix login redirect"])

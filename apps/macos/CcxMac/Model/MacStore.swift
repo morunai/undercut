@@ -28,8 +28,10 @@ struct Toast: Identifiable, Equatable {
     var kind: Kind = .error
     /// Kept work the user may want to see: the toast offers "Reveal in Finder".
     var revealPath: String?
+    /// An address that is opened only once the user has read it: the toast offers "Open Link".
+    var link: URL?
     /// How long it stays: long enough to read an error, or to reach its buttons.
-    var seconds: Double { kind == .error || revealPath != nil || details != nil ? 12 : 6 }
+    var seconds: Double { kind == .error || revealPath != nil || details != nil || link != nil ? 12 : 6 }
 
     init(message: String, details: String? = nil, kind: Kind = .error, revealPath: String? = nil) {
         self.message = message

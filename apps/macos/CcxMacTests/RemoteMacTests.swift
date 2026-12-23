@@ -206,7 +206,8 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertEqual(TerminalSession.linkToOpen("https://example.com/x", remoteHost: host)?.absoluteString, "https://example.com/x")
         XCTAssertNil(TerminalSession.linkToOpen("file:///Applications/Calculator.app", remoteHost: host), "never a local file")
         XCTAssertEqual(TerminalSession.linkToOpen("http://localhost:3000", remoteHost: nil)?.host(), "localhost", "this Mac: as is")
-        XCTAssertNotNil(TerminalSession.linkToOpen("file:///tmp/x.txt", remoteHost: nil))
+        XCTAssertNil(TerminalSession.linkToOpen("file:///tmp/x.txt", remoteHost: nil), "a file is shown, not opened")
+        XCTAssertNil(TerminalSession.linkToOpen("file:///tmp/Evil.app%20", remoteHost: nil))
         XCTAssertNil(TerminalSession.linkToOpen("javascript:alert(1)", remoteHost: nil))
     }
 

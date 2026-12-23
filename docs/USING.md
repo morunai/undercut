@@ -181,8 +181,9 @@ ccx thread list
   **Open as Tab** (or its tab) shows it full size. It follows the file as it changes, so a plan Claude is writing
   stays current.
 - **Inbox** (⌘I, or **Inbox** at the top of the sidebar) lists every project's threads that wait for an answer or a
-  permission, that stopped by themselves, or that finished since you last looked, newest first, with what is asked or
-  the last line of the reply. Click one to open it (or ↑ ↓ and Return; Escape goes back). Permission requests can be
+  permission, that stopped by themselves, or that finished since you last looked, with what is asked or
+  the last line of the reply. What needs you is listed longest waiting first, so a new request never moves the buttons
+  of the others; what finished is newest first. Click one to open it (or ↑ ↓ and Return; Escape goes back). Permission requests can be
   allowed or denied right there. Below them is what runs now and for how long, with the threads Claude started under the
   one that started them. The chips narrow it to one project. A thread is read once you have it in front of you, or with
   **Mark as Read** / **Mark All as Read**; reading it on one Mac or phone reads it on all.

@@ -68,6 +68,11 @@ enum PaletteSearch {
         let exact = ranked(loose: false)
         return exact.isEmpty ? ranked(loose: true) : exact
     }
+
+    /// Where the highlight is: on the item it was put on, wherever the list has moved it; else on the first.
+    static func index(of selected: String?, in items: [PaletteItem]) -> Int {
+        selected.flatMap { id in items.firstIndex { $0.id == id } } ?? 0
+    }
 }
 
 /// ⌘K: jump to any thread across projects, or run an action.
@@ -75,17 +80,15 @@ struct CommandPalette: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
     @State private var query = ""
-    @State private var index = 0
+    /// The highlighted item, by id: the list reorders while it is open (a thread starts waiting, another gets a reply).
+    @State private var selected: String?
     /// The second step of "Color Group": the group whose color is picked.
     @State private var coloring: String?
 
     var body: some View {
-        let typed = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        let start = typed || coloring != nil ? nil : PaletteSearch.start(allItems, excluding: model.activeThread?.id)
-        // The keyboard moves through these and Return runs one of them: only what is drawn.
-        let items = start.map { $0.actions + $0.threads }
-            ?? Array(PaletteSearch.rank(coloring.map(colorItems) ?? allItems, query: query).prefix(60))
+        let (start, items) = shown
         let headers = start.map { [0: "Actions", $0.actions.count: "Recent Threads"].filter { $0.key < items.count } } ?? [:]
+        let index = PaletteSearch.index(of: selected, in: items)
         ZStack(alignment: .top) {
             Color.black.opacity(0.25)
                 .ignoresSafeArea()
@@ -97,10 +100,15 @@ struct CommandPalette: View {
                     CaptureField(captureId: "palette", placeholder: coloring == nil ? "Search threads and commands" : "Color for the group", text: $query,
                                  font: .systemFont(ofSize: 15), textColor: NSColor(Chrome.textPrimary),
                                  accessibilityId: "palette-field",
-                                 onSubmit: { _ in run(items) },
+                                 onSubmit: { _ in
+                                     let index = PaletteSearch.index(of: selected, in: items)
+                                     if index < items.count { run(items[index]) }
+                                 },
                                  onEscape: { if coloring == nil { model.paletteOpen = false } else { step(nil) } },
                                  onMove: { delta in
-                                     index = delta > 0 ? min(index + 1, max(items.count - 1, 0)) : max(index - 1, 0)
+                                     let index = PaletteSearch.index(of: selected, in: items)
+                                     let next = delta > 0 ? min(index + 1, max(items.count - 1, 0)) : max(index - 1, 0)
+                                     selected = next < items.count ? items[next].id : nil
                                      return true
                                  })
                         .frame(height: 22)
@@ -118,10 +126,10 @@ struct CommandPalette: View {
                                         .frame(maxWidth: .infinity, alignment: .leading).frame(height: 24)
                                         .accessibilityAddTraits(.isHeader)
                                 }
-                                PaletteRow(item: item, selected: i == index) { index = i; run(items) }
+                                PaletteRow(item: item, selected: i == index) { run(item) }
                                     .id(item.id)
                                     // Only when the pointer moves: rows scrolling under it by keyboard keep the highlight.
-                                    .onContinuousHover { if case .active = $0, NSApp.currentEvent?.type == .mouseMoved { index = i } }
+                                    .onContinuousHover { if case .active = $0, NSApp.currentEvent?.type == .mouseMoved { selected = item.id } }
                             }
                             if items.isEmpty {
                                 Text("No matches for “\(query)”").lineLimit(1).font(.system(size: 12.5)).foregroundStyle(Chrome.textTertiary)
@@ -142,8 +150,19 @@ struct CommandPalette: View {
             .shadow(color: .black.opacity(0.4), radius: 30, y: 10)
             .padding(.top, 80)
         }
-        .onAppear { index = 0 }
-        .onChange(of: query) { index = 0 }
+        // On the first item, by id: it stays there when another item comes before it.
+        .onAppear { selected = shown.items.first?.id }
+        .onChange(of: query) { selected = shown.items.first?.id }
+    }
+
+    /// What is drawn: the start lists until something is typed, else the matches. The keyboard moves through
+    /// `items` and Return runs one of them.
+    private var shown: (start: (actions: [PaletteItem], threads: [PaletteItem])?, items: [PaletteItem]) {
+        let typed = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        let start = typed || coloring != nil ? nil : PaletteSearch.start(allItems, excluding: model.activeThread?.id)
+        let items = start.map { $0.actions + $0.threads }
+            ?? Array(PaletteSearch.rank(coloring.map(colorItems) ?? allItems, query: query).prefix(60))
+        return (start, items)
     }
 
     private var allItems: [PaletteItem] {
@@ -167,7 +186,7 @@ struct CommandPalette: View {
         let actions: [(id: String, title: String, symbol: String, keys: String?, can: Bool)] = [
             ("new-terminal", "New Terminal", "terminal", "⌘T", project != nil),
             ("new-claude", "New Claude Thread", "sparkle", "⌘N", project != nil),
-            ("new-worktree", "New Worktree Thread", "arrow.triangle.branch", "⇧⌘N", project != nil),
+            ("new-worktree", "New Worktree Thread…", "arrow.triangle.branch", "⇧⌘N", project != nil),
             ("inbox", "Inbox", "tray", "⌘I", !model.inboxOpen),
             ("add-project", "Add Project…", "folder.badge.plus", "⌘O", true),
             ("settings", "Settings…", "gearshape", "⌘,", true),
@@ -175,7 +194,7 @@ struct CommandPalette: View {
              current.map { !$0.isUnmanaged && $0.canFork != false } ?? false),
             ("rename", "Rename Current Thread…", "pencil", "⌘R", current != nil),
             ("usage", "Usage", "gauge.with.dots.needle.33percent", "⌘U", true),
-            ("panel", "Toggle Info Panel", "sidebar.right", "⌘B", true),
+            ("panel", "Show or Hide Info Panel", "sidebar.right", "⌘B", true),
         ]
         let waiting = model.waitingCount
         if waiting > 0 {
@@ -190,9 +209,7 @@ struct CommandPalette: View {
         return out + groupItems
     }
 
-    private func run(_ items: [PaletteItem]) {
-        guard index < items.count else { return }
-        let item = items[index]
+    private func run(_ item: PaletteItem) {
         if case .action(let a) = item.kind, a.hasPrefix("g:colors:") { return step(String(a.dropFirst("g:colors:".count))) }
         model.paletteOpen = false
         switch item.kind {
@@ -223,7 +240,7 @@ struct CommandPalette: View {
     private func step(_ group: String?) {
         coloring = group
         query = ""
-        index = 0
+        selected = shown.items.first?.id
     }
 
     private func colorItems(_ groupId: String) -> [PaletteItem] {
@@ -268,7 +285,7 @@ struct CommandPalette: View {
             out.append(item("delete", "Delete Group “\(g.name)”…", "trash"))
         }
         if let t = model.activeThread, !t.isUnmanaged {
-            out.append(PaletteItem(id: "a-drawer", kind: .action("drawer"), title: "Toggle Terminals", subtitle: t.title,
+            out.append(PaletteItem(id: "a-drawer", kind: .action("drawer"), title: "Show or Hide Terminals", subtitle: t.title,
                                    symbol: "rectangle.bottomthird.inset.filled", shortcut: "⌃`"))
             out.append(PaletteItem(id: "a-drawer-new", kind: .action("drawer-new"), title: "New Terminal in Drawer",
                                    subtitle: t.title, symbol: "plus.rectangle", shortcut: "⌃⇧`"))

@@ -152,8 +152,11 @@ struct FileChips: View {
 extension AppModel {
     /// A link in the chat: Claude often names files by their path in the project.
     func openChatLink(_ link: URL, threadId: String) -> OpenURLAction.Result {
-        if ["http", "https", "mailto"].contains(link.scheme?.lowercased()) || link.absoluteString.contains("://") && !link.isFileURL {
-            return .systemAction
+        if LinkRule.opens(link) { return .systemAction }
+        // Another app's or a server's address: not a path, and not opened unseen.
+        if link.absoluteString.contains("://") && !link.isFileURL {
+            store.toast = LinkRule.asks(link)
+            return .handled
         }
         let address = link.absoluteString
         if isRemote {
@@ -204,8 +207,6 @@ extension AppModel {
         }
         if MarkdownLink.extensions.contains(file.pathExtension.lowercased()) { return peek(file.path) }
         // A click on Claude's words must not run a program.
-        let isFolder = file.hasDirectoryPath || (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-        let runs = isFolder ? NSWorkspace.shared.isFilePackage(atPath: file.path) : FileManager.default.isExecutableFile(atPath: file.path)
-        if runs { NSWorkspace.shared.activateFileViewerSelecting([file]) } else { NSWorkspace.shared.open(file) }
+        LinkRule.show(file)
     }
 }

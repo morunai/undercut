@@ -656,6 +656,44 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertFalse(editor.hasMarkedText())
     }
 
+    func testASentMessageLeavesTheEditorOnceTheWordTypedAfterItIsDone() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        draft.text = ""
+        let editor = ChatEditor()
+        editor.edit = { draft.text = $0 }
+        editor.insertText("sửa lỗi này", replacementRange: editor.selectedRange())
+        let task = draft.send(in: model)
+        // Telex holds the next word while the send is on its way.
+        editor.setMarkedText("và", selectedRange: NSRange(location: 2, length: 0), replacementRange: editor.selectedRange())
+        await task?.value
+        XCTAssertEqual(draft.text, "và")
+        editor.show(draft.text)
+        XCTAssertEqual(editor.string, "sửa lỗi nàyvà", "the word is not broken off")
+        XCTAssertTrue(editor.hasMarkedText())
+        editor.setMarkedText("vào", selectedRange: NSRange(location: 3, length: 0), replacementRange: editor.markedRange())
+        XCTAssertEqual(draft.text, "vào", "the sent message does not come back into the draft")
+        editor.show(draft.text)
+        editor.insertText("vào ", replacementRange: editor.markedRange())
+        XCTAssertEqual(editor.string, "vào ")
+        XCTAssertEqual(draft.text, "vào ")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 4, length: 0))
+        XCTAssertEqual(api.calls, ["prompt thr_1 sửa lỗi này"])
+    }
+
+    func testReturnWhileTheWordAfterASentMessageIsComposedSendsOnlyTheWord() {
+        let editor = ChatEditor()
+        var draft = "", prompts: [String] = []
+        editor.edit = { draft = $0 }
+        editor.send = { _ in prompts.append(draft) }
+        editor.insertText("sửa lỗi này", replacementRange: editor.selectedRange())
+        editor.setMarkedText("và", selectedRange: NSRange(location: 2, length: 0), replacementRange: editor.selectedRange())
+        editor.show("và")
+        editor.submit()
+        XCTAssertEqual(prompts, ["và"])
+        XCTAssertEqual(editor.string, "và")
+    }
+
     func testAFileOnItsWayToAnotherMacHoldsTheMessage() async {
         let editor = ChatEditor(), draft = ChatDraft(threadId: "thr_1")
         var arrive: CheckedContinuation<[String]?, Never>?

@@ -58,9 +58,18 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(i.items[1].at, base + 200)
         XCTAssertEqual(i.items[2].project, "website")
         XCTAssertEqual(i.items.map(\.canMarkRead), [true, false, true, false, true])
-        XCTAssertEqual(i.needsYou.map(\.id), ["crashed", "asks", "trust"])
+        XCTAssertEqual(i.needsYou.map(\.id), ["trust", "asks", "crashed"], "longest waiting first")
         XCTAssertEqual(i.finished.map(\.id), ["replied", "replied-then-quit"])
         XCTAssertTrue(i.running.isEmpty)
+    }
+
+    func testANewRequestGoesBelowTheOnesThatWait() {
+        let two = inbox([t("a", "needs_input"), t("b", "needs_input")],
+                        extra: ["permissions": [permission("b", at: 2), permission("a", at: 1)]])
+        XCTAssertEqual(two.needsYou.map(\.id), ["a", "b"])
+        let three = inbox([t("c", "needs_input"), t("a", "needs_input"), t("b", "needs_input")],
+                          extra: ["permissions": [permission("c", at: 3), permission("b", at: 2), permission("a", at: 1)]])
+        XCTAssertEqual(three.needsYou.map(\.id), ["a", "b", "c"], "the first two stay where they are")
     }
 
     func testAQuestionAndAPlanSayWhatTheyAre() {

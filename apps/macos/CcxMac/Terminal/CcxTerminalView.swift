@@ -96,7 +96,7 @@ final class CcxTerminalView: TerminalView {
         let folders = fileFolders?()
         if let file = folders.flatMap({ self.file(at: point, folders: $0) }) {
             add("Open “\(file.lastPathComponent)”") { [weak self] in
-                if let open = self?.openFile { open(file) } else { NSWorkspace.shared.open(file) }
+                if let open = self?.openFile { open(file) } else { LinkRule.show(file) }
             }
             add("Show in Finder") { [weak self] in self?.showInFinder(file) }
             add("Copy Path") { [weak self] in self?.setClipboard(file.path) }
@@ -308,8 +308,16 @@ final class CcxTerminalView: TerminalView {
     func pasteText(_ text: String) {
         let bracketed = getTerminal().bracketedPasteMode
         if bracketed { send(txt: "\u{1b}[200~") }
-        send(txt: text)
+        send(txt: Self.pasteable(text))
         if bracketed { send(txt: "\u{1b}[201~") }
+    }
+
+    /// Without control characters: an Esc in a clipboard or a dropped text could end the paste early, and what
+    /// follows it would be typed as keys.
+    static func pasteable(_ text: String) -> String {
+        var clean = String.UnicodeScalarView()
+        clean.append(contentsOf: text.unicodeScalars.filter { $0.properties.generalCategory != .control || "\t\r\n".unicodeScalars.contains($0) })
+        return String(clean)
     }
 
     /// tmux owns the history (the attached view is an alternate screen), so SwiftTerm's own scroller would only
@@ -528,8 +536,8 @@ final class CcxTerminalView: TerminalView {
             _ = InputCapture.shared.interceptText(pasteboard.string(forType: .string) ?? "", from: self)
             return
         }
-        if pasteUploadsIfRemote() { return }
-        super.paste(sender)
+        if pasteUploadsIfRemote(pasteboard) { return }
+        paste(text: Self.pasteable(pasteboard.string(forType: .string) ?? ""))
     }
 }
 
