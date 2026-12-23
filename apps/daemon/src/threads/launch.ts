@@ -245,6 +245,8 @@ export function forkSourceSession(
   return thread.forkedFromThreadId ? store.getThread(thread.forkedFromThreadId)?.activeSessionId : undefined;
 }
 
+export const HISTORY_REMOVED_NOTE = "Claude Code no longer has this conversation's history; it starts over";
+
 /**
  * The thread's conversation had messages but its transcript is gone (Claude Code deletes old ones): it starts a new
  * conversation. It is no longer offered as resumable, and its note says why.
@@ -255,8 +257,6 @@ export function historyRemoved(
 ): void {
   if (!thread.resumable || !thread.activeSessionId) return;
   deps.store.clearSessionHasMessages(thread.activeSessionId);
-  const updated = deps.store.updateThread(thread.id, {
-    statusNote: "Claude Code no longer has this conversation's history; it starts over",
-  });
+  const updated = deps.store.updateThread(thread.id, { statusNote: HISTORY_REMOVED_NOTE });
   deps.bus.publish("thread.updated", { thread: updated }, thread.id);
 }

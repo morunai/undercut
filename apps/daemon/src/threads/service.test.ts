@@ -1435,6 +1435,9 @@ describe("recovery (D29 lazy placeholders)", () => {
       | undefined;
     expect(updated?.payload.thread).toMatchObject({ resumable: false });
     expect(updated?.payload.thread.statusNote).toContain("history");
+    // The prompt that starts the new conversation does not take the note away.
+    svc.promptSubmitted(thread.id, "start again");
+    expect(store.getThread(thread.id)?.statusNote).toContain("history");
   });
 
   test("orphan windows are reported, never killed", async () => {
