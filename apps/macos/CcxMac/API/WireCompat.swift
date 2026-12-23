@@ -2,20 +2,25 @@ import Foundation
 
 /// JSON-level shim between the wire and the generated Codable types (packages/protocol/swift/Protocol.swift).
 ///
-/// The generated enums are closed: a daemon newer than this app (a new thread kind, status, activity state or event
-/// type) would otherwise make a whole snapshot fail to decode. Unknown enum values are mapped to the closest known
-/// one, unknown events are skipped, so the app keeps working against a newer daemon until it is updated too.
+/// The generated decoders map most unknown enum values to a known one (SWIFT_ENUM_FALLBACKS), so a snapshot from a
+/// newer daemon decodes as it is. What still throws (a strict enum, a field of a shape this app does not know) would
+/// make a whole snapshot fail: it is normalized here, to what those decoders give where they have a fallback. Unknown
+/// events are skipped, so the app keeps working against a newer daemon until it is updated too.
 enum WireCompat {
     static func normalizeThread(_ obj: inout [String: Any]) {
         if let kind = obj["kind"] as? String, ThreadKind(rawValue: kind) == nil { obj["kind"] = ThreadKind.task.rawValue }
         if let status = obj["status"] as? String, ThreadStatus(rawValue: status) == nil { obj["status"] = ThreadStatus.idle.rawValue }
         if let oe = obj["openElsewhere"], !(oe is [String: Any]) { obj["openElsewhere"] = nil }
-        if let icon = obj["icon"], ((icon as? [String: Any])?["setBy"] as? String).flatMap(ThreadIconSetBy.init) == nil { obj["icon"] = nil }
+        if var icon = obj["icon"] as? [String: Any], let setBy = icon["setBy"] as? String {
+            if ThreadIconSetBy(rawValue: setBy) == nil { icon["setBy"] = ThreadIconSetBy.claude.rawValue }
+            obj["icon"] = icon
+        } else if obj["icon"] != nil { obj["icon"] = nil }
     }
 
+    /// A state this app does not know shows as done (what the generated decoder does).
     static func normalizeActivity(_ obj: Any?) -> [String: Any]? {
-        guard let a = obj as? [String: Any], let state = a["state"] as? String,
-              ThreadActivityState(rawValue: state) != nil else { return nil }
+        guard var a = obj as? [String: Any], let state = a["state"] as? String else { return nil }
+        if ThreadActivityState(rawValue: state) == nil { a["state"] = ThreadActivityState.done.rawValue }
         return a
     }
 
@@ -38,7 +43,7 @@ enum WireCompat {
         }
         if var projects = state["projects"] as? [[String: Any]] {
             for i in projects.indices {
-                if let kind = projects[i]["kind"] as? String, ProjectKind(rawValue: kind) == nil { projects[i]["kind"] = nil }
+                if let kind = projects[i]["kind"] as? String, ProjectKind(rawValue: kind) == nil { projects[i]["kind"] = ProjectKind.repo.rawValue }
             }
             state["projects"] = projects
         }
@@ -58,8 +63,7 @@ enum WireCompat {
         }
     }
 
-    /// Decoded as it is when it holds nothing unknown; else normalized first. An unknown value makes the closed enums
-    /// throw, so what decodes needs no shim.
+    /// Decoded as it is when it can be; else normalized first, which gives the same values for what decodes.
     static func decodeSnapshot(_ data: Data) throws -> StateSnapshot {
         if let s = try? JSONDecoder().decode(StateSnapshot.self, from: data) { return s }
         return try decodeSnapshotNormalized(data)
