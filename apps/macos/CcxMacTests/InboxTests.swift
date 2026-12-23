@@ -192,6 +192,33 @@ final class InboxTests: XCTestCase {
         XCTAssertNotNil(m.store.thread("a")?.unread, "the tab that was left is not read by leaving it")
     }
 
+    /// In front is not enough: with nobody at the Mac a finished turn stays unread, for the phone to show.
+    func testTheThreadOnScreenStaysUnreadWhileNobodyIsAtTheMac() async throws {
+        let api = FakeAPI()
+        api.snapshot = snapshot([t("a", "idle")])
+        let (stream, feed) = AsyncStream.makeStream(of: MacEvent.self)
+        api.liveEvents = stream
+        let m = model(api)
+        var present = false
+        m.notifier.isWindowKey = { true }
+        m.isUserPresent = { present }
+        m.store.onEvent = { [weak m] in m?.handle($0, statusBefore: $1) }
+        let run = Task { await m.store.run() }
+        defer { run.cancel(); m.store.stop(); m.stop(); feed.finish() }
+        for _ in 0..<200 where !m.store.isConnected { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(m.store.isConnected)
+        m.open(.thread("a"))
+        feed.yield(.daemon(.threadUpserted(Fixtures.thread(t("a", "idle", extra: unread(5))))))
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(patches(api), [])
+        XCTAssertNotNil(m.store.thread("a")?.unread)
+        present = true
+        m.readShown()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(patches(api).count, 1)
+        XCTAssertTrue(patches(api)[0].hasPrefix("updateThread a "), "\(patches(api))")
+    }
+
     func testTheInboxGivesWayToWhatIsOpened() {
         let m = model(FakeAPI())
         m.store.load(snapshot([t("a", "needs_input"), t("b", "idle", extra: unread(1))]))

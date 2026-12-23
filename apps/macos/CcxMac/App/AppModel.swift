@@ -340,6 +340,7 @@ final class AppModel {
         latencyTask?.cancel()
         store.stop()
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+        stopWaitingForInput()
         notifier.uninstall()
         daemon.stopRemote()
         for s in terminals.all { terminals.close(s.target) }
@@ -687,7 +688,32 @@ final class AppModel {
             return id
         }
         guard !shown.isEmpty else { return }
+        // The window is only in front and nobody is there: the phone still has to show the thread as unread.
+        guard isUserPresent() else { return readShownOnNextInput() }
         Task { await store.markRead(shown, quiet: true) }
+    }
+
+    /// Someone is at this Mac: a key, a click or the mouse within the last minute. Tests replace it.
+    @ObservationIgnored var isUserPresent: @MainActor () -> Bool = {
+        isUnitTestHost || CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 60
+    }
+    @ObservationIgnored private var inputMonitor: Any?
+
+    /// Back at the Mac: the first key, click or scroll in the app reads what is on screen.
+    private func readShownOnNextInput() {
+        guard inputMonitor == nil else { return }
+        inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .scrollWheel, .mouseMoved]) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.stopWaitingForInput()
+                self?.readShown()
+            }
+            return event
+        }
+    }
+
+    private func stopWaitingForInput() {
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+        inputMonitor = nil
     }
 
     // MARK: Chat
