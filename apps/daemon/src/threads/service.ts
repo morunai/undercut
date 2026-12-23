@@ -123,7 +123,7 @@ import {
   terminalClaudes,
 } from "./foreground";
 import { ThreadGroups } from "./groups";
-import { dropPromptFile, forkSourceSession, type LaunchContext, threadCwd } from "./launch";
+import { dropPromptFile, forkSourceSession, historyRemoved, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
 import { claudeGone } from "./monitor";
@@ -1360,6 +1360,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       // cannot be resumed ("No conversation found with session ID"), so the thread starts a new one.
       const resumable = !exists || (await exists(thread.activeSessionId).catch(() => true));
       if (resumable) return { kind: "resume", sessionId: thread.activeSessionId };
+      historyRemoved(this.deps, thread);
     }
     return { kind: "new" };
   }

@@ -495,6 +495,10 @@ class SqliteStoreImpl implements SqliteStore {
     return this.db.query("UPDATE sessions SET has_messages = 1 WHERE id = ? AND has_messages = 0").run(id).changes > 0;
   }
 
+  clearSessionHasMessages(id: string): boolean {
+    return this.db.query("UPDATE sessions SET has_messages = 0 WHERE id = ? AND has_messages = 1").run(id).changes > 0;
+  }
+
   listThreads(filter: ThreadFilter = {}): Thread[] {
     if (Object.keys(filter).length > 0) return this.selectThreads(filter, "t.created_at, t.id");
     // Every periodic job asks for all threads, about twice a second, and mostly nothing was written since. Not in a

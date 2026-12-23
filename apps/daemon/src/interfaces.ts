@@ -350,6 +350,8 @@ export interface Store {
   updateSession(id: string, patch: SessionPatch): Session;
   /** The session's transcript has a user/assistant message (Thread.resumable); true when this call set it. */
   markSessionHasMessages(id: string): boolean;
+  /** Its transcript is gone (Claude Code's cleanup): nothing left to resume; true when this call cleared it. */
+  clearSessionHasMessages(id: string): boolean;
 
   /** The user deleted these sessions (with their thread): remembered durably, apart from transcripts. */
   dismissSessions(ids: readonly string[], at: number): void;

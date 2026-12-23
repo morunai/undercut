@@ -14,7 +14,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ClaudeLaunchSettings, LAUNCH_HOOKS_ENV, type Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
-import type { LaunchMode, LaunchSpec, Store } from "../interfaces";
+import type { EventBus, LaunchMode, LaunchSpec, Store } from "../interfaces";
 import { singleLine } from "../text";
 import { scrubbedNames, TRUECOLOR_ENV } from "../tmux/env";
 import { promptText, sanitizePaste } from "../tmux/text";
@@ -243,4 +243,20 @@ export function forkSourceSession(
   const own = ownSessionId ? store.getSession(ownSessionId) : undefined;
   if (own?.parentSessionId) return own.parentSessionId;
   return thread.forkedFromThreadId ? store.getThread(thread.forkedFromThreadId)?.activeSessionId : undefined;
+}
+
+/**
+ * The thread's conversation had messages but its transcript is gone (Claude Code deletes old ones): it starts a new
+ * conversation. It is no longer offered as resumable, and its note says why.
+ */
+export function historyRemoved(
+  deps: { store: Pick<Store, "clearSessionHasMessages" | "updateThread">; bus: Pick<EventBus, "publish"> },
+  thread: Pick<Thread, "id" | "activeSessionId" | "resumable">,
+): void {
+  if (!thread.resumable || !thread.activeSessionId) return;
+  deps.store.clearSessionHasMessages(thread.activeSessionId);
+  const updated = deps.store.updateThread(thread.id, {
+    statusNote: "Claude Code no longer has this conversation's history; it starts over",
+  });
+  deps.bus.publish("thread.updated", { thread: updated }, thread.id);
 }

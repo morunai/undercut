@@ -1404,6 +1404,35 @@ describe("recovery (D29 lazy placeholders)", () => {
     expect(await screen(thread.id)).not.toContain("--resume empty-1");
   });
 
+  test("a conversation whose transcript Claude Code removed starts over, is no longer resumable, and says why", async () => {
+    svc = makeService({ sessionExists: async (id) => id !== "gone-1" });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
+    await until(thread.id, "fake-claude args:");
+    svc.sessionStarted({
+      id: "gone-1",
+      threadId: thread.id,
+      transcriptPath: "",
+      cwd: "",
+      startedAt: 1,
+      source: "startup",
+    });
+    store.markSessionHasMessages("gone-1");
+    expect(store.getThread(thread.id)?.resumable).toBe(true);
+    const paneId = store.getThread(thread.id)?.tmuxPaneId as string;
+    await tmux.sendKeysToPane(paneId, ["C-d"]);
+    await waitFor(async () => (await tmux.listWindows()).find((w) => w.name === thread.id)?.paneDead);
+    events.length = 0;
+    await svc.openThread(thread.id);
+    await waitFor(async () => ((await screen(thread.id)).match(/fake-claude args:/g)?.length ?? 0) >= 2);
+    expect(await screen(thread.id)).not.toContain("--resume gone-1");
+    expect(store.getThread(thread.id)).toMatchObject({ resumable: false, canFork: false });
+    const updated = events.find((e) => e.type === "thread.updated" && e.threadId === thread.id) as
+      | { payload: { thread: { statusNote?: string; resumable?: boolean } } }
+      | undefined;
+    expect(updated?.payload.thread).toMatchObject({ resumable: false });
+    expect(updated?.payload.thread.statusNote).toContain("history");
+  });
+
   test("orphan windows are reported, never killed", async () => {
     await tmux.ensureSession();
     await tmux.newWindow("stray", repo, {}, ["sleep", "60"]);
