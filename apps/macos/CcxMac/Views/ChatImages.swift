@@ -152,8 +152,11 @@ struct FileChips: View {
 extension AppModel {
     /// A link in the chat: Claude often names files by their path in the project.
     func openChatLink(_ link: URL, threadId: String) -> OpenURLAction.Result {
-        if ["http", "https", "mailto"].contains(link.scheme?.lowercased()) || link.absoluteString.contains("://") && !link.isFileURL {
-            return .systemAction
+        if LinkRule.opens(link) { return .systemAction }
+        // Another app's or a server's address: not a path, and not opened unseen.
+        if link.absoluteString.contains("://") && !link.isFileURL {
+            store.toast = LinkRule.asks(link)
+            return .handled
         }
         let address = link.absoluteString
         if isRemote {

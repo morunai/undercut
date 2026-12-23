@@ -323,6 +323,26 @@ final class ChatLookTests: XCTestCase {
         XCTAssertEqual(model.store.toast?.message, "File not found: src/gone.swift")
     }
 
+    func testALinkToAnotherAppSaysItsAddressFirst() throws {
+        let model = AppModel(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"]), api: FakeAPI(), defaults: scratchDefaults())
+        model.store.load(FakeAPI().snapshot)
+        for link in ["https://example.com/a", "HTTP://example.com", "mailto:me@example.com"] {
+            XCTAssertTrue(LinkRule.opens(try XCTUnwrap(URL(string: link))), link)
+            _ = model.openChatLink(try XCTUnwrap(URL(string: link)), threadId: "thr_1")
+            XCTAssertNil(model.store.toast, link)
+        }
+        for link in ["smb://example/share", "shortcuts://run-shortcut?name=x", "ssh://example"] {
+            let url = try XCTUnwrap(URL(string: link))
+            XCTAssertFalse(LinkRule.opens(url), link)
+            _ = model.openChatLink(url, threadId: "thr_1")
+            XCTAssertEqual(model.store.toast?.message, link, "not opened, and not taken for a file")
+            XCTAssertEqual(model.store.toast?.link, url)
+            model.store.toast = nil
+        }
+        XCTAssertFalse(LinkRule.opens(try XCTUnwrap(URL(string: "x-apple.systempreferences:com.apple.preference"))))
+        XCTAssertFalse(LinkRule.opens(try XCTUnwrap(URL(string: "docs/plan.md"))))
+    }
+
     func testAFileOfTheOtherMacIsFetchedAndShown() async throws {
         let api = FakeAPI()
         api.files = ["/srv/shop/out/clip.mp4": Data([0, 1, 2])]

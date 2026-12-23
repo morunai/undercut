@@ -95,9 +95,14 @@ struct MarkdownFileView: View {
     }
 
     /// A link in the document: another Markdown file (relative to this one) opens in the card, or in its own tab from a
-    /// tab; web links go to the browser; other files to their app, or to Finder when opening one would run it.
+    /// tab; web and mail links open; another app's address is shown first; other files go to their app, or to Finder
+    /// when opening one would run it.
     private func open(_ link: URL) -> OpenURLAction.Result {
-        guard link.scheme == nil || link.isFileURL else { return .systemAction }
+        guard link.scheme == nil || link.isFileURL else {
+            if LinkRule.opens(link) { return .systemAction }
+            model.store.toast = LinkRule.asks(link)
+            return .handled
+        }
         let path = link.isFileURL ? link.path : link.path.removingPercentEncoding ?? link.path
         guard !path.isEmpty else { return .discarded }
         if let file = MarkdownLink.file(for: path, in: [url.deletingLastPathComponent().path]) {
