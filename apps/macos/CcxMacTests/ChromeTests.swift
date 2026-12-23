@@ -328,6 +328,13 @@ final class ChromeTests: XCTestCase {
         let m = busyModel()
         try await render("sidebar-284", SidebarView(), m, 284, 560)
         try await render("sidebar-220", SidebarView(), m, 220, 560)
+        // With terminals of no project: their section comes first.
+        let h = busyModel()
+        h.store.apply(.projectUpserted(Fixtures.project(["id": "prj_home", "name": "Terminals", "repoPath": "/tmp", "kind": "workspace",
+                                                         "createdAt": 1, "pinned": false, "home": true])))
+        h.store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(id: "home", project: "prj_home", title: "~", kind: "terminal"))))
+        h.store.refreshSidebar()
+        try await render("sidebar-terminals", SidebarView(), h, 284, 560)
         for id in ["w1", "i2", "sh", "ask"] { m.open(.thread(id)) }
         try await render("tabs", TabBarView(), m, 900, 40)
         for i in 0..<9 { m.open(.file("/tmp/notes-\(i).md")) }

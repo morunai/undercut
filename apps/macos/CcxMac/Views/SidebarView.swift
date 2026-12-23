@@ -412,7 +412,7 @@ private struct ProjectHeader: View {
         HStack(spacing: 8) {
             if project.isHome {
                 Image(systemName: "terminal").font(.system(size: 11, weight: .semibold)).foregroundStyle(SB.muted)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 18, height: 18)
             } else {
                 Monogram(text: project.monogram, seed: project.name)
             }
