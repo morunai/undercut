@@ -580,4 +580,25 @@ final class NotifierTests: XCTestCase {
         XCTAssertEqual(n.posted.last?.title, "Claude proposes a plan")
         XCTAssertEqual(n.posted.last?.body, "Fix login")
     }
+
+    func testAnAnsweredPermissionIsWithdrawnOnceNotAtEveryReload() {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        let n = Notifier()
+        n.isWindowKey = { false }
+        func permission(_ id: String, _ status: String) -> PermissionRequest {
+            Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": "thr_1", "toolName": "Bash", "toolInput": [:],
+                                                     "inputDigest": "d", "status": status, "createdAt": 1, "expiresAt": 2])
+        }
+        for id in ["prm_1", "prm_2", "prm_3"] { n.handle(.daemon(.permission(permission(id, "pending"))), statusBefore: nil, store: store) }
+        XCTAssertEqual(n.posted.count, 3)
+        // Answered while the Mac slept: the new state has none of them.
+        n.reloaded(from: store.state.current, store: store)
+        XCTAssertEqual(Set(n.withdrawn.filter { $0.hasPrefix("perm-") }), ["perm-prm_1", "perm-prm_2", "perm-prm_3"])
+        let once = n.withdrawn.count
+        n.reloaded(from: store.state.current, store: store)
+        n.reloaded(from: store.state.current, store: store)
+        XCTAssertEqual(n.withdrawn.count, once, "not again at every reconnect")
+    }
 }

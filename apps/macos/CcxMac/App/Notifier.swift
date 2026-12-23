@@ -46,7 +46,7 @@ final class Notifier {
         #endif
         return AppModel.isUnitTestHost ? nil : UNUserNotificationCenter.current()
     }
-    /// Notifications that would have been posted (tests, and a record for the debug automation).
+    /// Notifications that would have been posted, kept only where none is (tests, the debug automation).
     private(set) var posted: [(kind: Kind, title: String, body: String)] = []
     private(set) var withdrawn: [String] = []
 
@@ -79,6 +79,7 @@ final class Notifier {
                 post(.permission, id: "perm-\(p.id)", title: title, body: [thread, said].compactMap { $0 }.joined(separator: " — "),
                      info: ["threadId": p.threadID, "permissionId": p.id, "digest": p.inputDigest], category: category)
             } else {
+                notifiedPermissions.remove(p.id)
                 withdraw("perm-\(p.id)")
             }
         case .daemon(.threadStatus(let id, let status)):
@@ -104,6 +105,8 @@ final class Notifier {
         let now = store.state.current
         let pending = now.permissions.filter { $0.status == .pending }
         for id in notifiedPermissions.subtracting(pending.map(\.id)) { withdraw("perm-\(id)") }
+        // Answered: forgotten, so the next reload does not withdraw it again.
+        notifiedPermissions.formIntersection(pending.map(\.id))
         guard let before else {
             notifiedPermissions.formUnion(pending.map(\.id))
             for t in now.threads { finishes[t.id] = t.unread?.at }
@@ -153,8 +156,7 @@ final class Notifier {
             guard kind == .permission || kind == .needsInput, let thread = info["threadId"], !isOnScreen(thread) else { return }
         }
         let title = titlePrefix.map { "\($0): \(title)" } ?? title
-        posted.append((kind, title, body))
-        guard let center else { return }
+        guard let center else { return posted.append((kind, title, body)) }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -166,8 +168,8 @@ final class Notifier {
     }
 
     private func withdraw(_ id: String) {
-        withdrawn.append(id)
-        center?.removeDeliveredNotifications(withIdentifiers: [id])
+        guard let center else { return withdrawn.append(id) }
+        center.removeDeliveredNotifications(withIdentifiers: [id])
     }
 
     /// The window closed: its notifications go (an answer could no longer reach that Mac).
