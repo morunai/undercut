@@ -4,7 +4,13 @@
  *   do:long   thirty of them                        do:fail   an error that Claude Code does not try again
  *   do:sleep  the Bash tool, `sleep 4`              do:ask    a Bash command that needs permission
  *   do:nap    the same, `sleep 9`                   do:write  the Write tool, `notes.md` in Claude's folder
+ *   do:choose the AskUserQuestion tool, one question with one answer, one with several;
+ *             the answer SQLite makes the reply a slow one
+ *   do:plan   the ExitPlanMode tool, with a plan in the file Claude Code names in plan mode
  */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
 export interface FakeModel {
   url: string;
   /** What Claude Code sent since the last reply, per request. */
@@ -28,6 +34,27 @@ const COMMANDS: Record<string, string> = {
   nap: "sleep 9",
   ask: "mkdir -p asked && rmdir asked",
 };
+const QUESTIONS = [
+  {
+    question: "Which database?",
+    header: "Database",
+    multiSelect: false,
+    options: [
+      { label: "Postgres", description: "A server of its own" },
+      { label: "SQLite", description: "One file" },
+    ],
+  },
+  {
+    question: "Which checks should run?",
+    header: "Checks",
+    multiSelect: true,
+    options: [
+      { label: "Lint", description: "Fast" },
+      { label: "Tests", description: "Slow" },
+      { label: "Types", description: "In between" },
+    ],
+  },
+];
 const LINES: Record<string, number> = { slow: 12, long: 30 };
 
 export function startFakeModel(): FakeModel {
@@ -54,18 +81,29 @@ export function startFakeModel(): FakeModel {
         .map((m) => textOf(m.content))
         .join("\n");
       const n = asked.push(last);
-      const what = [...last.matchAll(/do:(slow|long|hang|sleep|nap|ask|write|fail)/g)].at(-1)?.[1] ?? "";
+      const what =
+        [...last.matchAll(/do:(slow|long|hang|sleep|nap|ask|write|fail|choose|plan)/g)].at(-1)?.[1] ??
+        (last.includes('"SQLite"') ? "slow" : "");
       if (what === "fail") {
         const error = { type: "invalid_request_error", message: "The test says no." };
         return Response.json({ type: "error", error }, { status: 400 });
       }
       const command = COMMANDS[what];
+      const planFile = what === "plan" && /\/[^\s"'\\]+\/plans\/[\w-]+\.md/.exec(JSON.stringify(body))?.[0];
+      if (planFile) {
+        mkdirSync(dirname(planFile), { recursive: true });
+        writeFileSync(planFile, "# The plan\n\nOne step.\n");
+      }
       const cwd = /Primary working directory: (.+)/.exec(JSON.stringify(body).replaceAll("\\n", "\n"))?.[1];
       const tool = command
         ? { name: "Bash", input: { command, description: "test" } }
         : what === "write"
           ? { name: "Write", input: { file_path: `${cwd}/notes.md`, content: "one\ntwo\nthree\n" } }
-          : undefined;
+          : what === "choose"
+            ? { name: "AskUserQuestion", input: { questions: QUESTIONS } }
+            : what === "plan"
+              ? { name: "ExitPlanMode", input: {} }
+              : undefined;
       const encoder = new TextEncoder();
       const stream = new ReadableStream({
         async start(out) {

@@ -75,6 +75,12 @@ extension MockFixture {
                 "options": .array([
                     .object(["label": .string("Remove it"), "description": .string("The total changes, with a note")]),
                     .object(["label": .string("Keep it until checkout"), "description": .string("The server says no at the end")]),
+                ])]), .object([
+                "question": .string("Which carts should be fixed now?"), "header": .string("Carts"), "multiSelect": .bool(true),
+                "options": .array([
+                    .object(["label": .string("Open carts"), "description": .string("Changed in the last 30 days")]),
+                    .object(["label": .string("Guest carts")]),
+                    .object(["label": .string("Archived carts"), "description": .string("Slow, about 2 million rows")]),
                 ])])])]),
             "edit": ("Edit", edit),
             "command": ("Bash", ["command": .string((1...24).map { "psql shop -c 'update carts_\($0) set total = null'" }.joined(separator: "\n")),

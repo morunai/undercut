@@ -2,7 +2,6 @@ import Foundation
 
 /// What a pending request is about: a question and a plan are not "Allow <tool>?".
 enum PermissionAsk: Equatable {
-    /// Only the terminal can answer it.
     case question([ClaudeQuestion])
     case plan
     case tool(String)

@@ -158,6 +158,8 @@ final class AppModel {
     var automationBranchCreate = 0
     /// Same for the permission banner: open its popover.
     var automationReview = 0
+    /// What was picked for a question that is still open, by request: it is there again after a look at another thread.
+    var answering: [String: QuestionAnswers] = [:]
     let pairing: PairingModel
     @ObservationIgnored let notifier = Notifier()
     @ObservationIgnored private var histories: [String: ThreadHistory] = [:]

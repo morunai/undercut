@@ -1794,3 +1794,24 @@ then it is closed. A draft in the terminal's input box and an open panel are no 
   hidden unless `canFork` (§Q6), a recovery notice from the `recovery` event (§Q7), onboarding checks from
   `health.ready` / `prerequisites` with Recheck (§Q9).
 
+
+## Answers to a question (capability `permission.answers`)
+
+`POST /v1/permissions/:id` takes `answers` when it allows an `AskUserQuestion` request: an object from the text of each
+question to its answer, which is the label of the chosen option, several joined with `, `, or words of one's own (up to
+4000 characters each).
+
+```json
+{ "decision": "allow", "threadId": "thr_…", "inputDigest": "…", "answers": { "Which database?": "Postgres" } }
+```
+
+- Every question of the request needs an answer. A missing one, one for a question that was not asked, `answers` for any
+  other tool or with `deny`, and an input too long for the hook (60 KiB with the answers) are a 400, and the request stays
+  open.
+- Allowing `AskUserQuestion` **without** `answers` is now a 400: it settled the request while Claude went on waiting in
+  the terminal.
+- A daemon without the capability refuses the field (`unknown property "answers"`), and nothing changes there.
+- Fixed with it: allowing `ExitPlanMode` had no effect in Claude Code. The plan is now approved.
+- A request answered in the terminal is now `cancelled` as soon as the transcript has the result of its call, for every
+  tool. Before, only Bash and agents had that; an edit or a question stayed `pending` until Claude's next command or the
+  end of its turn.

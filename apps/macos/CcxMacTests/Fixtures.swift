@@ -222,6 +222,9 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws {
         try record("permission \(id) \(allow ? "allow" : "deny")" + (message.map { ": \($0)" } ?? ""))
     }
+    func answerQuestion(id: String, threadId: String, inputDigest: String, answers: [String: String]) async throws {
+        try record("answer \(id) " + answers.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; "))
+    }
     func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
         try record("createThread \(projectId) \(kind.rawValue)" + (groupId.map { " group=\($0)" } ?? ""))
         return createdThread

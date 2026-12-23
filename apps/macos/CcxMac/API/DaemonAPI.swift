@@ -128,6 +128,8 @@ protocol DaemonAPI: Sendable {
     func setOutsideSessions(enabled: Bool) async throws -> OutsideSessionsSettings
     /// `POST /v1/permissions/:id`: answer a permission request (allow / deny).
     func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws
+    /// The answers to what `AskUserQuestion` asks, by the text of the question (capability `permission.answers`).
+    func answerQuestion(id: String, threadId: String, inputDigest: String, answers: [String: String]) async throws
 
     // MARK: Groups (§10)
 

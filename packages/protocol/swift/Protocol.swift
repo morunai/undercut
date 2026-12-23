@@ -4875,6 +4875,11 @@ public struct LaneShellResponse: Codable {
 /// decided, 410 if expired or cancelled); one-shot compare-and-swap, audited (ADR 0002 D15).
 // MARK: - PermissionDecisionRequest
 public struct PermissionDecisionRequest: Codable {
+    /// The answers to an AskUserQuestion request, by the text of the question: the label of the
+    /// chosen option, several joined with `, `, or words of one's own. Allowing such a request
+    /// needs one for each of its questions (400 otherwise, and for any other tool). Capability
+    /// `permission.answers`.
+    public let answers: [String: String]?
     public let decision: PermissionDecision
     public let inputDigest: String
     /// Deny reason shown to Claude (ignored for allow).
@@ -4882,13 +4887,15 @@ public struct PermissionDecisionRequest: Codable {
     public let threadID: String
 
     public enum CodingKeys: String, CodingKey {
+        case answers = "answers"
         case decision = "decision"
         case inputDigest = "inputDigest"
         case message = "message"
         case threadID = "threadId"
     }
 
-    public init(decision: PermissionDecision, inputDigest: String, message: String?, threadID: String) {
+    public init(answers: [String: String]?, decision: PermissionDecision, inputDigest: String, message: String?, threadID: String) {
+        self.answers = answers
         self.decision = decision
         self.inputDigest = inputDigest
         self.message = message
@@ -4990,8 +4997,8 @@ public struct HookIngestResponse: Codable {
 }
 
 /// What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no
-/// decision: Claude Code keeps its TUI prompt. Never `updatedInput`/`updatedPermissions`
-/// (ADR 0002 D15).
+/// decision: Claude Code keeps its TUI prompt. Never `updatedPermissions`; `updatedInput`
+/// only for a question or a plan (ADR 0002 D15).
 // MARK: - PermissionHookOutput
 public struct PermissionHookOutput: Codable {
     public let hookSpecificOutput: PermissionHookSpecificOutput?
@@ -5026,17 +5033,23 @@ public struct PermissionHookDecision: Codable {
     public let behavior: PermissionDecision
     public let interrupt: Bool?
     public let message: String?
+    /// Only with `allow`, for the two tools Claude Code goes on asking about without it:
+    /// AskUserQuestion (the input of the call with the `answers` of a person) and ExitPlanMode
+    /// (the input of the call, unchanged).
+    public let updatedInput: [String: JSONAny]?
 
     public enum CodingKeys: String, CodingKey {
         case behavior = "behavior"
         case interrupt = "interrupt"
         case message = "message"
+        case updatedInput = "updatedInput"
     }
 
-    public init(behavior: PermissionDecision, interrupt: Bool?, message: String?) {
+    public init(behavior: PermissionDecision, interrupt: Bool?, message: String?, updatedInput: [String: JSONAny]?) {
         self.behavior = behavior
         self.interrupt = interrupt
         self.message = message
+        self.updatedInput = updatedInput
     }
 }
 

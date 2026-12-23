@@ -2331,6 +2331,16 @@
           "type": "string",
           "maxLength": 2000,
           "description": "Deny reason shown to Claude (ignored for allow)."
+        },
+        "answers": {
+          "type": "object",
+          "maxProperties": 16,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "description": "The answers to an AskUserQuestion request, by the text of the question: the label of the chosen option, several joined with `, `, or words of one's own. Allowing such a request needs one for each of its questions (400 otherwise, and for any other tool). Capability `permission.answers`."
         }
       }
     },
@@ -2446,6 +2456,11 @@
         },
         "interrupt": {
           "type": "boolean"
+        },
+        "updatedInput": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Only with `allow`, for the two tools Claude Code goes on asking about without it: AskUserQuestion (the input of the call with the `answers` of a person) and ExitPlanMode (the input of the call, unchanged)."
         }
       }
     },
@@ -2465,7 +2480,7 @@
     },
     "PermissionHookOutput": {
       "title": "PermissionHookOutput",
-      "description": "What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no decision: Claude Code keeps its TUI prompt. Never `updatedInput`/`updatedPermissions` (ADR 0002 D15).",
+      "description": "What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no decision: Claude Code keeps its TUI prompt. Never `updatedPermissions`; `updatedInput` only for a question or a plan (ADR 0002 D15).",
       "type": "object",
       "additionalProperties": false,
       "properties": {

@@ -254,6 +254,10 @@ actor MockDaemonClient: DaemonClient {
         return PromptResponse(delivery: launched ? .launched : .submitted, ok: true)
     }
 
+    func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws {
+        try await decide(request, decision: .allow)
+    }
+
     func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {
         guard let current = state.permissions.first(where: { $0.id == request.id }),
               let thread = state.thread(current.threadID) else { throw MockError.unknownPermission(request.id) }

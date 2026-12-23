@@ -13,6 +13,8 @@ struct ComposerArea: View {
     var sent: () -> Void = {}
     /// Felt once the Mac has the answer, not on the tap. Here, because the card can be gone by then.
     @State private var answer: GivenAnswer?
+    /// Words of one's own are typed for a question: the keyboard leaves no room for a second field.
+    @State private var writesAnswer = false
 
     var body: some View {
         let permission = store.state.pendingPermission(forThread: thread.id)
@@ -23,7 +25,7 @@ struct ComposerArea: View {
                     TrustCard(thread: thread, showTerminal: showTerminal) { answer = $0 }
                         .transition(.blurReplace)
                 } else if let permission, !thread.isUnmanaged {
-                    PermissionCard(request: permission, showTerminal: showTerminal) { answer = $0 }
+                    PermissionCard(request: permission, writes: $writesAnswer, showTerminal: showTerminal) { answer = $0 }
                         .id(permission.id)
                         .transition(.blurReplace)
                 } else if let question = thread.terminalQuestion(hasPermission: false) {
@@ -47,7 +49,7 @@ struct ComposerArea: View {
                         .transition(.opacity)
                 }
                 // A plain shell has nothing to chat with: the card above offers Start Claude instead of a dead field.
-                if !(isShellOnly && selection == .main) {
+                if !(isShellOnly && selection == .main), !(writesAnswer && permission != nil) {
                     Composer(thread: thread, readOnlyReason: readOnlyReason, blocked: blocked(permission: permission),
                              showTerminal: showTerminal, sent: sent)
                         .id(thread.id)

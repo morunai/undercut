@@ -6,7 +6,8 @@ import UserNotifications
 struct Attention: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case permission(tool: String, summary: String)
-        case question
+        /// `text`: what Claude asks, when it is known.
+        case question(text: String? = nil)
         /// `text`: the last line of the reply.
         case finished(text: String)
         /// Claude could not start, or stopped by itself.
@@ -23,6 +24,7 @@ struct Attention: Equatable, Sendable {
 
     var title: String {
         switch kind {
+        case .permission("ExitPlanMode", _): "\(threadTitle): approve the plan?"
         case .permission(let tool, _): "\(threadTitle): allow \(tool)?"
         case .question: "\(threadTitle) needs you"
         case .finished: "\(threadTitle) finished"
@@ -32,8 +34,9 @@ struct Attention: Equatable, Sendable {
 
     var body: String {
         switch kind {
+        case .permission("ExitPlanMode", _): "Claude is waiting for your answer."
         case .permission(_, let summary): summary
-        case .question: "Claude is waiting for your answer."
+        case .question(let text): text ?? "Claude is waiting for your answer."
         case .finished(let text): text
         case .stopped: "Claude stopped by itself."
         }
@@ -60,13 +63,16 @@ struct Attention: Equatable, Sendable {
         case .permission(let p):
             guard p.status == .pending, !state.permissions.contains(where: { $0.id == p.id }),
                   let t = state.thread(p.threadID) else { return nil }
+            if let question = ClaudeQuestion.all(toolName: p.toolName, input: p.input).first {
+                return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question(text: question.text))
+            }
             let summary = p.summary ?? ToolSummary.summary(toolName: p.toolName, input: p.input)
             return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title,
                              kind: .permission(tool: p.toolName, summary: summary))
         case .threadStatus(let id, let status):
             guard status == .needsInput, let t = state.thread(id), t.status != .needsInput,
                   state.pendingPermission(forThread: id) == nil else { return nil }
-            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question)
+            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question())
         case .threadUpserted(let t):
             if let unread = t.unread, let before = state.thread(t.id), before.unread?.at != unread.at {
                 // Its background agents still run: it goes on when they report.
@@ -77,7 +83,7 @@ struct Attention: Equatable, Sendable {
             }
             guard t.status == .needsInput, let before = state.thread(t.id), before.status != .needsInput,
                   state.pendingPermission(forThread: t.id) == nil else { return nil }
-            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question)
+            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question())
         default:
             return nil
         }

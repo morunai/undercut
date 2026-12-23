@@ -172,6 +172,64 @@ struct ChatDetailTests {
         #expect(ClaudeQuestion.all(toolName: "Bash", input: input).isEmpty)
     }
 
+    @Test func answersAreGivenPerQuestion() {
+        let one = ClaudeQuestion(text: "Which one?", options: [.init(label: "A", detail: nil), .init(label: "B", detail: nil)])
+        let any = ClaudeQuestion(text: "Which ones?", options: [.init(label: "C", detail: nil), .init(label: "D", detail: nil)], multiple: true)
+        let questions = [one, any]
+        var answers = QuestionAnswers()
+        #expect(answers.all(questions) == nil)
+        answers.choose(0, of: 0, in: questions)
+        answers.choose(1, of: 0, in: questions)
+        #expect(answers.answer(to: 0, in: questions) == "B", "one takes the place of the other")
+        answers.write("  neither ", for: 0, in: questions)
+        #expect(answers.answer(to: 0, in: questions) == "neither")
+        #expect(!answers.isChosen(1, of: 0))
+        answers.choose(0, of: 0, in: questions)
+        #expect(answers.words(for: 0).isEmpty)
+        #expect(answers.all(questions) == nil, "the second is open")
+        answers.choose(1, of: 1, in: questions)
+        answers.choose(0, of: 1, in: questions)
+        answers.write("and E", for: 1, in: questions)
+        #expect(answers.all(questions) == ["Which one?": "A", "Which ones?": "C, D, and E"])
+        answers.choose(0, of: 1, in: questions)
+        #expect(answers.answer(to: 1, in: questions) == "D, and E")
+        answers.write(" ", for: 1, in: questions)
+        answers.choose(1, of: 1, in: questions)
+        #expect(answers.answer(to: 1, in: questions) == nil)
+    }
+
+    /// Answers a question with the error it is given.
+    private struct AnswerClient: DaemonClient {
+        let label = "Answer"
+        let inner: MockDaemonClient
+        let error: DaemonClientError?
+        func fetchState() async throws -> StateSnapshot { try await inner.fetchState() }
+        func events() async -> AsyncStream<DaemonEvent> { await inner.events() }
+        func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
+        func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data { Data() }
+        func sendPrompt(threadId: String, text: String) async throws -> PromptResponse { PromptResponse(delivery: .submitted, ok: true) }
+        func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {}
+        func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws { if let error { throw error } }
+        func openThread(threadId: String) async throws {}
+        func trustThread(threadId: String) async throws {}
+        func adoptThread(threadId: String, force: Bool) async throws {}
+        func openLaneShell(laneId: String) async throws {}
+        nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { nil }
+    }
+
+    @MainActor @Test func whatWasPickedStaysUntilItArrived() async throws {
+        let old = DaemonClientError.http(status: 400, code: "bad_request", message: "body: unknown property \"answers\"")
+        for error in [old, nil] {
+            let store = AppStore(client: AnswerClient(inner: MockDaemonClient(options: .init(script: .none)), error: error))
+            store.apply(.snapshot(try await store.client.fetchState()))
+            let id = try #require(store.state.permissions.first?.id)
+            store.answering[id] = QuestionAnswers()
+            #expect(await store.answer(id, ["Which one?": "A"]) == (error == nil))
+            #expect((store.answering[id] == nil) == (error == nil))
+            #expect(store.lastError?.message == (error == nil ? nil : "Update Undercut on your Mac to answer from here, or answer in the terminal."))
+        }
+    }
+
     // MARK: The end of a turn
 
     @Test func aTurnFoldsOnlyWhenTheReaderIsAtTheEnd() {

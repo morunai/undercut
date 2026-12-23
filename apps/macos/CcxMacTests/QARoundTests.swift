@@ -449,6 +449,11 @@ final class QAClientRequestTests: XCTestCase {
         XCTAssertNil(body(StubProtocol.requests.last!)["message"], "Deny in a banner is not from a notification")
         try await client.decidePermission(id: "prm_1", threadId: "t", inputDigest: "d", allow: false, message: "No.")
         XCTAssertEqual(body(StubProtocol.requests.last!)["message"] as? String, "No.")
+        XCTAssertNil(body(StubProtocol.requests.last!)["answers"], "an older daemon refuses what it does not know")
+        try await client.answerQuestion(id: "prm_1", threadId: "t", inputDigest: "d", answers: ["Which database?": "Postgres"])
+        let answer = body(StubProtocol.requests.last!)
+        XCTAssertEqual(answer["decision"] as? String, "allow")
+        XCTAssertEqual(answer["answers"] as? [String: String], ["Which database?": "Postgres"])
     }
 }
 

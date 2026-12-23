@@ -73,6 +73,8 @@ protocol DaemonClient: Sendable {
 
     /// `POST /v1/permissions/:id`, bound to id + threadId + inputDigest (ADR 0002 D15).
     func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws
+    /// The same route: the answers to what `AskUserQuestion` asks, by the text of the question.
+    func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws
 
     /// `POST /v1/threads/:id/open`: resume an exited or dormant thread.
     func openThread(threadId: String) async throws
@@ -198,6 +200,7 @@ extension DaemonClient {
     func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
         try await sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
     }
+    func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws { throw DaemonClientError.unsupported }
     func interruptThread(threadId: String) async throws { throw DaemonClientError.unsupported }
     func listModels() async throws -> [ClaudeModel] { throw DaemonClientError.unsupported }
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse { throw DaemonClientError.unsupported }

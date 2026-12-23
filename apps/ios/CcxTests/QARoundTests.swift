@@ -336,13 +336,20 @@ struct AttentionTests {
         #expect(a.title == "iOS Liquid Glass shell: allow Bash?")
         #expect(a.body == "rm -rf x")
         #expect(a.identifier == "ccx.thread.\(I.iosShell)")
+        // A question says what it asks, and a plan is not called by its tool.
+        let asks = Make.permission(id: "prm_q", thread: I.iosShell, tool: "AskUserQuestion",
+                                   input: ["questions": .array([.object(["question": .string("Which one?")])])], summary: "", createdAt: 1)
+        #expect(Attention.detect(.permission(asks), in: state)?.title == "iOS Liquid Glass shell needs you")
+        #expect(Attention.detect(.permission(asks), in: state)?.body == "Which one?")
+        let plan = Make.permission(id: "prm_p", thread: I.iosShell, tool: "ExitPlanMode", input: [:], summary: "", createdAt: 1)
+        #expect(Attention.detect(.permission(plan), in: state)?.title == "iOS Liquid Glass shell: approve the plan?")
         // Already known (snapshot): no second notification.
         let known = try #require(state.permissions.first)
         #expect(Attention.detect(.permission(known), in: state) == nil)
     }
 
     @Test func needsInputNotifiesOnlyOnTheTransition() {
-        #expect(Attention.detect(.threadStatus(threadId: I.iosShell, status: .needsInput), in: state)?.kind == .question)
+        #expect(Attention.detect(.threadStatus(threadId: I.iosShell, status: .needsInput), in: state)?.kind == .question())
         #expect(Attention.detect(.threadStatus(threadId: I.cartRounding, status: .needsInput), in: state) == nil) // already
         #expect(Attention.detect(.threadStatus(threadId: I.lazyResumeFork, status: .needsInput), in: state) == nil) // permission card covers it
         #expect(Attention.detect(.threadStatus(threadId: I.iosShell, status: .idle), in: state) == nil)

@@ -114,7 +114,7 @@ final class ChatRowsUITests: XCTestCase {
     }
 
     @MainActor
-    func testAQuestionIsReadHereAndAnsweredInTheTerminal() {
+    func testAQuestionIsAnsweredHere() {
         let app = launch("question")
         XCTAssertTrue(app.staticTexts["How should an expired coupon behave?"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Keep it until checkout"].exists)
@@ -125,6 +125,34 @@ final class ChatRowsUITests: XCTestCase {
         // And back, with one tap.
         app.element("thread.chat").tap()
         XCTAssertTrue(app.element("permission.showTerminal").waitForExistence(timeout: 5))
+        // One question at a time, each with an answer.
+        let next = app.element("question.next"), send = app.element("question.send"), words = app.element("question.words")
+        XCTAssertFalse(next.isEnabled)
+        app.element("question.option.1").tap()
+        XCTAssertTrue(app.element("question.option.1").isSelected)
+        app.element("question.option.0").tap()
+        XCTAssertFalse(app.element("question.option.1").isSelected)
+        screenshot(app, "ask-1-question-chosen")
+        next.tap()
+        XCTAssertTrue(app.staticTexts["Which carts should be fixed now?"].waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled)
+        app.element("question.option.0").tap()
+        app.element("question.option.1").tap()
+        words.tap()
+        words.typeText("and those with a coupon")
+        XCTAssertTrue(send.isHittable, "above the keyboard")
+        XCTAssertFalse(app.element("composer.field").exists, "one field at a time")
+        screenshot(app, "ask-1-question-words")
+        // What was picked is still there after a look at the first question, and in another thread.
+        app.element("question.back").tap()
+        XCTAssertTrue(app.element("composer.field").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("question.option.0").isSelected)
+        next.tap()
+        XCTAssertEqual(words.value as? String, "and those with a coupon")
+        XCTAssertTrue(app.element("question.option.1").isSelected)
+        send.tap()
+        wait(for: send, "exists == false", timeout: 5)
+        XCTAssertFalse(app.element("permission.showTerminal").exists)
     }
 
     @MainActor

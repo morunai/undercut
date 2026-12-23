@@ -231,7 +231,15 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {
-        let body = PermissionDecisionRequest(decision: decision, inputDigest: request.inputDigest, message: nil,
+        try await settle(request, decision)
+    }
+
+    func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws {
+        try await settle(request, .allow, answers: answers)
+    }
+
+    private func settle(_ request: PermissionRequest, _ decision: PermissionDecision, answers: [String: String]? = nil) async throws {
+        let body = PermissionDecisionRequest(answers: answers, decision: decision, inputDigest: request.inputDigest, message: nil,
                                              threadID: request.threadID)
         _ = try await send(self.request("v1/permissions/\(escape(request.id))", method: "POST", body: body))
     }

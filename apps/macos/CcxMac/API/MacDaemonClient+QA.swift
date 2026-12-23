@@ -113,8 +113,13 @@ extension MacDaemonClient {
     }
 
     func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws {
-        let body = PermissionDecisionRequest(decision: allow ? .allow : .deny, inputDigest: inputDigest,
+        let body = PermissionDecisionRequest(answers: nil, decision: allow ? .allow : .deny, inputDigest: inputDigest,
                                              message: message, threadID: threadId)
+        _ = try await send("POST", "v1/permissions/\(escape(id))", body: body)
+    }
+
+    func answerQuestion(id: String, threadId: String, inputDigest: String, answers: [String: String]) async throws {
+        let body = PermissionDecisionRequest(answers: answers, decision: .allow, inputDigest: inputDigest, message: nil, threadID: threadId)
         _ = try await send("POST", "v1/permissions/\(escape(id))", body: body)
     }
 }

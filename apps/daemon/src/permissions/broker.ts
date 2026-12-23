@@ -37,6 +37,7 @@ import type {
 import { type AuditActor, type AuditLog, redact } from "./audit";
 import { inputDigest, newPermissionId, SUMMARY_MAX, sanitizeLine, sanitizeText, summarize } from "./digest";
 import { firePush, noopPusher, type Pusher } from "./push";
+import { returnedInput } from "./returned-input";
 
 /** PermissionRequestInput plus the hook's `agent_id` (subagent permission requests; UNVERIFIED in §5). */
 export interface BrokerRequestInput extends PermissionRequestInput {
@@ -103,9 +104,13 @@ const MAX_REMEMBERED_TOOL_USES = 1000;
 type Waiter = (outcome: PermissionOutcome) => void;
 
 /** D13 decision JSON for a settled record; `{}` (no decision) for anything but allowed/denied. */
-export function hookOutputFor(permission: PermissionRequest): PermissionHookOutput {
+export function hookOutputFor(
+  permission: PermissionRequest,
+  updatedInput?: Record<string, unknown>,
+): PermissionHookOutput {
   if (permission.status === "allowed") {
-    return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } };
+    const decision = { behavior: "allow" as const, ...(updatedInput ? { updatedInput } : {}) };
+    return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision } };
   }
   if (permission.status === "denied") {
     return {
@@ -241,6 +246,8 @@ export class DaemonPermissionBroker implements HookPermissionBroker {
       this.settle(permissionId, { status: "cancelled", decidedBy: "terminal" }, { reason: "hook_disconnected" });
       throw new CcxError("gone", "the permission hook is no longer waiting; answer in the terminal");
     }
+    // Before anything is settled: a refused answer leaves the question open.
+    const input = returnedInput(current, req);
     const settle: PermissionSettle =
       req.decision === "allow"
         ? { status: "allowed", decidedBy: by }
@@ -255,7 +262,8 @@ export class DaemonPermissionBroker implements HookPermissionBroker {
       now,
     });
     if (res.ok) {
-      this.afterSettle(res.permission, who, { decision: req.decision, latencyMs: now - res.permission.createdAt });
+      const latencyMs = now - res.permission.createdAt;
+      this.afterSettle(res.permission, who, { decision: req.decision, latencyMs }, "decided", input);
       this.leaveNeedsInput(res.permission.threadId);
       return res.permission;
     }
@@ -399,12 +407,13 @@ export class DaemonPermissionBroker implements HookPermissionBroker {
     actor: AuditActor,
     extra: Record<string, unknown>,
     kind: "decided" | "expired" | "cancelled" = "decided",
+    input?: Record<string, unknown>,
   ): void {
     const timer = this.timers.get(permission.id);
     if (timer !== undefined) this.timerApi.clear(timer);
     this.timers.delete(permission.id);
     this.agentOf.delete(permission.id);
-    this.resolveWaiters(permission.id, { permission, output: hookOutputFor(permission) });
+    this.resolveWaiters(permission.id, { permission, output: hookOutputFor(permission, input) });
     this.deps.bus.publish("permission.resolved", { permission }, permission.threadId);
     this.audit(`permission.${kind}`, permission, actor, extra);
     firePush(() => this.pusher.permissionResolved(permission), this.deps.log);

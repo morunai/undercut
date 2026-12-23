@@ -465,7 +465,10 @@ describe("api bodies", () => {
     expect(validate(def("HookIngestRequest"), { hookEvent: "Bogus", payload: {} })).toBe(false);
     expect(
       validate(def("PermissionHookOutput"), {
-        hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow", updatedInput: {} } },
+        hookSpecificOutput: {
+          hookEventName: "PermissionRequest",
+          decision: { behavior: "allow", updatedPermissions: [] },
+        },
       }),
     ).toBe(false);
     expect(validate(def("UpdateThreadRequest"), {})).toBe(false);

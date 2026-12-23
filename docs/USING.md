@@ -156,7 +156,7 @@ ccx thread list
   **Model and effort** stand beside Send: click them to switch for this session only; new sessions start with your
   default. When the switch costs something (the conversation is read again without its cache), Claude Code's own question
   is shown first.
-  Answer questions and permissions in the terminal. Each thread remembers its view. In the **Info Panel** (⌘B), select a
+  Questions and permissions are answered above the chat, or in the terminal. Each thread remembers its view. In the **Info Panel** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).
 - **Info Panel** (⌘B, or the button at the right of the tab bar) shows the thread in front at a glance. A part with
@@ -187,7 +187,7 @@ ccx thread list
   (in another Mac's window: that Mac's). The Dock icon shows how many are waiting on this Mac.
 - **Permission requests** show above the terminal with **Allow Once** and **Deny**. When the line there is shortened, **Review…**
   shows the whole command or path first, with its other inputs; a click on the line does too. When Claude asks a
-  question, a click on it shows the choices, and **Show Terminal** goes where you answer it.
+  question, **Answer…** shows the choices and takes your answer, or words of your own; the terminal takes it too.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **macOS keeps asking for folders?** Settings → Background Service → **Full Disk Access** opens the switch in System
   Settings: turn on **Undercut Helper** (if it is not listed, drag it in with **Show Helper in Finder**). Updates keep

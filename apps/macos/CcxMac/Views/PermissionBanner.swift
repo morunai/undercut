@@ -18,7 +18,7 @@ struct PermissionBanner: View {
     var body: some View {
         let ask = PermissionAsk(request)
         if case .question(let questions) = ask {
-            QuestionBanner(threadId: request.threadID, ask: ask, questions: questions)
+            QuestionBanner(request: request, ask: ask, questions: questions)
         } else {
             permission(ask)
         }
@@ -69,72 +69,183 @@ struct PermissionBanner: View {
     }
 }
 
-/// What Claude asks with its question tool. It is answered in the terminal: allowing the call picks no option.
+/// What Claude asks with its question tool, answered in a popover, or in the terminal, where it stands too. An older
+/// daemon (another Mac's) takes no answers: there the popover only shows the choices.
 private struct QuestionBanner: View {
     @Environment(AppModel.self) private var model
-    let threadId: String
+    let request: PermissionRequest
     let ask: PermissionAsk
     let questions: [ClaudeQuestion]
     @State private var reading = false
+    @State private var sending = false
 
     var body: some View {
         let more = questions.count > 1 ? " (+\(questions.count - 1) more)" : ""
         Banner(symbol: ask.symbol, tint: .ccxStatusNeedsInputDot, title: ask.title,
                detail: (questions.first?.text ?? "") + more, onDetail: { reading = true }) {
-            Button("Show Terminal") { model.showTerminal(threadId) }
-                .buttonStyle(PrimaryButtonStyle())
-                .popover(isPresented: $reading, arrowEdge: .bottom) {
-                    QuestionList(questions: questions) {
-                        reading = false
-                        model.showTerminal(threadId)
-                    }
-                }
+            button(takesAnswers: model.daemon.supports("permission.answers"))
         }
         .onChange(of: model.automationReview) { reading = true }
         .accessibilityIdentifier("banner.question")
     }
+
+    private func button(takesAnswers: Bool) -> some View {
+        Button { if takesAnswers { reading = true } else { showTerminal() } } label: {
+            BusyLabel(takesAnswers ? "Answer…" : "Show Terminal", busy: sending)
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .disabled(sending)
+        .popover(isPresented: $reading, arrowEdge: .bottom) {
+            QuestionForm(questions: questions, answers: picked, sending: sending, showTerminal: showTerminal,
+                         send: takesAnswers ? { send() } : nil)
+        }
+    }
+
+    private var picked: Binding<QuestionAnswers> {
+        Binding { model.answering[request.id] ?? QuestionAnswers() } set: { model.answering[request.id] = $0 }
+    }
+
+    private func showTerminal() {
+        reading = false
+        model.showTerminal(request.threadID)
+    }
+
+    private func send() {
+        guard !sending, let answers = picked.wrappedValue.all(questions) else { return }
+        let p = request
+        sending = true
+        Task {
+            let ok = await model.store.run("Couldn't send the answer") {
+                try await model.api.answerQuestion(id: p.id, threadId: p.threadID, inputDigest: p.inputDigest, answers: answers)
+            }
+            reading = false
+            // The banner goes when the daemon says so. Failed: what was picked is still there.
+            if ok {
+                model.answering[p.id] = nil
+                try? await Task.sleep(for: .seconds(10))
+            }
+            sending = false
+        }
+    }
 }
 
-/// The popover: every question with its options.
-struct QuestionList: View {
+/// The popover: every question with its options and a line for words of one's own.
+struct QuestionForm: View {
     let questions: [ClaudeQuestion]
+    @Binding var answers: QuestionAnswers
+    let sending: Bool
     let showTerminal: () -> Void
+    /// nil: it can only be read here.
+    let send: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(Array(questions.enumerated()), id: \.offset) { _, question in
+                VStack(alignment: .leading, spacing: 18) {
+                    ForEach(Array(questions.enumerated()), id: \.offset) { n, question in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(question.text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
-                            ForEach(Array(question.options.enumerated()), id: \.offset) { n, option in
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Text("\(n + 1).").monospacedDigit().foregroundStyle(Chrome.textTertiary)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(option.label).foregroundStyle(Chrome.textPrimary)
-                                        if let detail = option.detail, !detail.isEmpty {
-                                            Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
-                                        }
-                                    }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(question.text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+                                    .textSelection(.enabled)
+                                if question.multiple {
+                                    Text("Choose any that apply").font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
                                 }
-                                .font(.system(size: 12))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(question.options.enumerated()), id: \.offset) { i, option in
+                                    OptionRow(option: option, number: send == nil ? i + 1 : nil, multiple: question.multiple,
+                                              chosen: answers.isChosen(i, of: n)) { answers.choose(i, of: n, in: questions) }
+                                }
+                            }
+                            .padding(.horizontal, -8)
+                            if send != nil {
+                                TextField(question.options.isEmpty ? "Your answer" : "Something else", text: words(n), axis: .vertical)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 12))
+                                    .lineLimit(1...4)
+                                    .padding(.horizontal, 8).padding(.vertical, 6)
+                                    .background(Color.ccxSurfaceSunken, in: .rect(cornerRadius: 6, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.ccxBorderDefault))
+                                    .accessibilityIdentifier("question.words")
                             }
                         }
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
             }
             .frame(maxHeight: PermissionReview.maxHeight)
             .fixedSize(horizontal: false, vertical: true)
-            HStack {
+            .disabled(sending)
+            HStack(spacing: 8) {
                 Spacer()
-                Button("Show Terminal", action: showTerminal).buttonStyle(PrimaryButtonStyle())
+                if let send {
+                    Button("Show Terminal", action: showTerminal).buttonStyle(SecondaryButtonStyle())
+                    Button(action: send) { BusyLabel("Send Answer", busy: sending) }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(sending || answers.all(questions) == nil)
+                        .help(answers.all(questions) != nil ? "Send Answer (⌘↩)" : questions.count > 1 ? "Answer every question first" : "Choose an answer first")
+                } else {
+                    Button("Show Terminal", action: showTerminal).buttonStyle(PrimaryButtonStyle())
+                }
             }
         }
         .padding(PermissionReview.padding)
         .frame(width: PermissionReview.width)
+    }
+
+    private func words(_ n: Int) -> Binding<String> {
+        Binding { answers.words(for: n) } set: { answers.write($0, for: n, in: questions) }
+    }
+}
+
+private struct OptionRow: View {
+    let option: ClaudeQuestion.Option
+    /// Only to read: its number in the terminal.
+    let number: Int?
+    let multiple: Bool
+    let chosen: Bool
+    let choose: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        if number != nil {
+            row
+        } else {
+            Button(action: choose) { row.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovered ? Color.ccxFillHover : .clear))
+                .onHover { hovered = $0 }
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+        }
+    }
+
+    private var row: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            if let number {
+                Text("\(number).").monospacedDigit().foregroundStyle(Chrome.textTertiary)
+            } else {
+                Image(systemName: multiple ? (chosen ? "checkmark.square.fill" : "square") : (chosen ? "largecircle.fill.circle" : "circle"))
+                    .foregroundStyle(chosen ? Chrome.textPrimary : Chrome.textTertiary)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(option.label).foregroundStyle(Chrome.textPrimary)
+                if let detail = option.detail, !detail.isEmpty {
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+                }
+                if let preview = option.preview, chosen || number != nil {
+                    ScrollView(.horizontal) { Text(preview).font(.system(size: 11, design: .monospaced)).foregroundStyle(Chrome.textSecondary).padding(8) }
+                        .background(Color.ccxSurfaceSunken, in: .rect(cornerRadius: 6, style: .continuous))
+                        .padding(.top, 4)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12))
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 8).padding(.vertical, 4)
     }
 }
 

@@ -4323,6 +4323,13 @@ export type LaneShellResponse = {
  * decided, 410 if expired or cancelled); one-shot compare-and-swap, audited (ADR 0002 D15).
  */
 export type PermissionDecisionRequest = {
+    /**
+     * The answers to an AskUserQuestion request, by the text of the question: the label of the
+     * chosen option, several joined with `, `, or words of one's own. Allowing such a request
+     * needs one for each of its questions (400 otherwise, and for any other tool). Capability
+     * `permission.answers`.
+     */
+    answers?:    { [key: string]: string };
     decision:    PermissionDecision;
     inputDigest: string;
     /**
@@ -4384,8 +4391,8 @@ export type HookIngestResponse = {
 
 /**
  * What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no
- * decision: Claude Code keeps its TUI prompt. Never `updatedInput`/`updatedPermissions`
- * (ADR 0002 D15).
+ * decision: Claude Code keeps its TUI prompt. Never `updatedPermissions`; `updatedInput`
+ * only for a question or a plan (ADR 0002 D15).
  */
 export type PermissionHookOutput = {
     hookSpecificOutput?: PermissionHookSpecificOutput;
@@ -4400,6 +4407,12 @@ export type PermissionHookDecision = {
     behavior:   PermissionDecision;
     interrupt?: boolean;
     message?:   string;
+    /**
+     * Only with `allow`, for the two tools Claude Code goes on asking about without it:
+     * AskUserQuestion (the input of the call with the `answers` of a person) and ExitPlanMode
+     * (the input of the call, unchanged).
+     */
+    updatedInput?: { [key: string]: unknown };
 }
 
 export type PromptResponse = {

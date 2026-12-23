@@ -18,11 +18,11 @@ struct GivenAnswer: Equatable {
 
 /// In-app permission prompt (SPEC §6, patterns §24). The decision is bound to id + threadId + inputDigest
 /// (ADR 0002 D15); the TUI can answer too, first answer wins. The same decision can come from the push actions.
-/// It says what is about to happen: the command, the lines that change, the plan. A question can only be answered in the
-/// terminal, so it has no Allow.
+/// It says what is about to happen: the command, the lines that change, the plan. A question has a card of its own.
 struct PermissionCard: View {
     @Environment(AppStore.self) private var store
     let request: PermissionRequest
+    @Binding var writes: Bool
     let showTerminal: () -> Void
     let answered: (GivenAnswer) -> Void
 
@@ -33,38 +33,34 @@ struct PermissionCard: View {
     var body: some View {
         let input = request.input
         let questions = ClaudeQuestion.all(toolName: request.toolName, input: input)
+        if questions.isEmpty {
+            permission(input)
+        } else {
+            QuestionCard(request: request, questions: questions, writes: $writes, showTerminal: showTerminal, answered: answered)
+        }
+    }
+
+    private func permission(_ input: JSONValue) -> some View {
         let diff = LineDiff(toolName: request.toolName, input: input)
-        SlotCard(status: .needsInput, symbol: symbol(asks: !questions.isEmpty), title: title(asks: !questions.isEmpty)) {
-            if !questions.isEmpty {
-                QuestionList(questions: questions)
-                ShowTerminalButton(action: showTerminal)
-            } else {
-                if let description = input["description"]?.stringValue {
-                    Text(description)
-                        .font(CCXFont.row)
-                        .foregroundStyle(Color.ccxTextSecondary)
-                        .lineLimit(2)
-                }
-                if let diff { change(diff, path: input["file_path"]?.stringValue ?? "") } else { detail(input) }
-                Answer(request: request, resolving: resolving, resolve: resolve, showTerminal: showTerminal)
+        return SlotCard(status: .needsInput, symbol: isPlan ? "list.bullet.clipboard" : "shield.lefthalf.filled",
+                        title: isPlan ? "Approve this plan?" : "Allow \(request.toolName)?") {
+            if let description = input["description"]?.stringValue {
+                Text(description)
+                    .font(CCXFont.row)
+                    .foregroundStyle(Color.ccxTextSecondary)
+                    .lineLimit(2)
             }
+            if let diff { change(diff, path: input["file_path"]?.stringValue ?? "") } else { detail(input) }
+            Answer(request: request, showTerminal: showTerminal) { buttons }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(questions.isEmpty ? "Permission request for \(request.toolName)" : "Claude has a question")
+        .accessibilityLabel("Permission request for \(request.toolName)")
         .sheet(isPresented: $reviewing) {
             if let diff { review(diff, path: input["file_path"]?.stringValue ?? "") }
         }
     }
 
     private var isPlan: Bool { request.toolName == "ExitPlanMode" }
-
-    private func title(asks: Bool) -> String {
-        asks ? "Claude has a question" : isPlan ? "Approve this plan?" : "Allow \(request.toolName)?"
-    }
-
-    private func symbol(asks: Bool) -> String {
-        asks ? "questionmark.bubble" : isPlan ? "list.bullet.clipboard" : "shield.lefthalf.filled"
-    }
 
     /// The whole command, address or plan: what does not fit is said, and a tap away.
     @ViewBuilder private func detail(_ input: JSONValue) -> some View {
@@ -140,10 +136,10 @@ struct PermissionCard: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: CCXSpace.s12) {
-                    Answer(request: request, resolving: resolving, resolve: resolve) {
+                    Answer(request: request, showTerminal: {
                         reviewing = false
                         showTerminal()
-                    }
+                    }, buttons: { buttons })
                 }
                 .padding(CCXSpace.s16)
                 .background(Color.ccxSurfaceRaised)
@@ -162,6 +158,24 @@ struct PermissionCard: View {
         .sheetSurface()
     }
 
+    private var buttons: some View {
+        HStack(spacing: CCXSpace.s8) {
+            Button { resolve(.deny) } label: {
+                BusyLabel(isPlan ? "Reject" : "Deny", busy: resolving == .deny)
+            }
+            .buttonStyle(.quietAction)
+            .accessibilityIdentifier("permission.deny")
+
+            Button { resolve(.allow) } label: {
+                BusyLabel(isPlan ? "Approve" : "Allow Once", busy: resolving == .allow)
+            }
+            .buttonStyle(.primaryAction)
+            .accessibilityIdentifier("permission.allow")
+        }
+        .controlSize(.large)
+        .disabled(resolving != nil || store.isOffline)
+    }
+
     private func resolve(_ decision: PermissionDecision) {
         guard resolving == nil else { return }
         resolving = decision
@@ -174,13 +188,11 @@ struct PermissionCard: View {
     }
 }
 
-/// Deny and Allow with the time left; when that is over, the way to the terminal.
-private struct Answer: View {
-    @Environment(AppStore.self) private var store
+/// The buttons with the time left; when that is over, the way to the terminal.
+struct Answer<Buttons: View>: View {
     let request: PermissionRequest
-    let resolving: PermissionDecision?
-    let resolve: (PermissionDecision) -> Void
     let showTerminal: () -> Void
+    @ViewBuilder var buttons: Buttons
 
     var body: some View {
         TimelineView(.aligned(every: 1)) { ctx in
@@ -201,25 +213,6 @@ private struct Answer: View {
                 }
             }
         }
-    }
-
-    private var buttons: some View {
-        let isPlan = request.toolName == "ExitPlanMode"
-        return HStack(spacing: CCXSpace.s8) {
-            Button { resolve(.deny) } label: {
-                BusyLabel(isPlan ? "Reject" : "Deny", busy: resolving == .deny)
-            }
-            .buttonStyle(.quietAction)
-            .accessibilityIdentifier("permission.deny")
-
-            Button { resolve(.allow) } label: {
-                BusyLabel(isPlan ? "Approve" : "Allow Once", busy: resolving == .allow)
-            }
-            .buttonStyle(.primaryAction)
-            .accessibilityIdentifier("permission.allow")
-        }
-        .controlSize(.large)
-        .disabled(resolving != nil || store.isOffline)
     }
 }
 
@@ -253,38 +246,6 @@ private struct ShowTerminalButton: View {
             .buttonStyle(.primaryAction)
             .controlSize(.large)
             .accessibilityIdentifier("permission.showTerminal")
-    }
-}
-
-private struct QuestionList: View {
-    let questions: [ClaudeQuestion]
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: CCXSpace.s16) {
-                ForEach(Array(questions.enumerated()), id: \.offset) { _, question in
-                    VStack(alignment: .leading, spacing: CCXSpace.s8) {
-                        Text(question.text).font(CCXFont.row.weight(.medium)).foregroundStyle(Color.ccxTextPrimary)
-                        ForEach(Array(question.options.enumerated()), id: \.offset) { n, option in
-                            HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
-                                Text("\(n + 1).").monospacedDigit().foregroundStyle(Color.ccxTextTertiary)
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(option.label).foregroundStyle(Color.ccxTextPrimary)
-                                    if let detail = option.detail, !detail.isEmpty {
-                                        Text(detail).font(CCXFont.meta).foregroundStyle(Color.ccxTextSecondary)
-                                    }
-                                }
-                            }
-                            .font(CCXFont.row)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .frame(maxHeight: 280)
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityIdentifier("permission.question")
     }
 }
 

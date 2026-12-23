@@ -50,6 +50,8 @@ final class AppStore {
     /// Exit cards closed over the terminal: thread id → when that exit happened. The next exit shows its card again.
     private var closedExits = UserDefaults.standard.dictionary(forKey: "ccx.exits.closed") as? [String: Int] ?? [:]
     var lastError: AppError?
+    /// What was picked for a question that is still open, by request: it is there again after a look elsewhere.
+    var answering: [String: QuestionAnswers] = [:]
     /// Sheets open that show `lastError` themselves (`sheetSurface`); the app's own card would lie under them.
     var sheetsShowingErrors = 0
     /// This iPhone's device token was revoked on the Mac (4401, `device.revoked`, or a 401 for a device token).
@@ -764,6 +766,24 @@ final class AppStore {
             lastError = AppError("Couldn't \(decision.rawValue) the request", error)
             return false
         }
+    }
+
+    /// Answer what Claude asks. The daemon wants an answer to each question.
+    func answer(_ permissionId: String, _ answers: [String: String]) async -> Bool {
+        guard let request = state.permissions.first(where: { $0.id == permissionId }) else {
+            lastError = AppError(message: "Couldn't send the answer: the question was already answered or expired.")
+            return false
+        }
+        do {
+            try await client.answer(request, answers)
+            answering[permissionId] = nil
+            return true
+        } catch let error as DaemonClientError where error.localizedDescription.contains("unknown property \"answers\"") {
+            lastError = AppError(message: "Update \(Brand.name) on your Mac to answer from here, or answer in the terminal.")
+        } catch {
+            lastError = AppError("Couldn't send the answer", error)
+        }
+        return false
     }
 
     // MARK: On to the next that waits

@@ -64,6 +64,7 @@
 		6470FF3A354BD338A246F90C /* PullRequestBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1162B893B9F72F8FC66BC6FB /* PullRequestBadge.swift */; };
 		64ACBF617E984741C73CACA0 /* ThreadIconTile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E2CD14E56EC8C3E746A832B /* ThreadIconTile.swift */; };
 		65F798B0EF68E9D55FDE2D11 /* DraftStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 348F17A1EF1C862052138EA3 /* DraftStore.swift */; };
+		67B82ECE59C2AD537D206664 /* QuestionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96DABB577A20F893909EE06C /* QuestionCard.swift */; };
 		67F46CAAD8F49AD8A9D57CE1 /* CloseButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9512004CC4CAF225A923BB00 /* CloseButton.swift */; };
 		6A1B8993A660058484DCBCFA /* Formatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7A4BE8CDCDE219F2E3D63E9 /* Formatting.swift */; };
 		6A7B9AB45F0C1FC55D50D468 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CF541FB6B9F273929E8DF68 /* RootView.swift */; };
@@ -239,6 +240,7 @@
 		95C0E96F4775B443C45512DD /* PullRequestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestTests.swift; sourceTree = "<group>"; };
 		961DFC9A70835F5513E10E90 /* AttachmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentTests.swift; sourceTree = "<group>"; };
 		9627DC9D9C0A306D3E248A8A /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
+		96DABB577A20F893909EE06C /* QuestionCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionCard.swift; sourceTree = "<group>"; };
 		9786A148508038CCEC5B6D8B /* MockFixtureChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockFixtureChat.swift; sourceTree = "<group>"; };
 		982E610026876E0269099EEB /* QAFinalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QAFinalTests.swift; sourceTree = "<group>"; };
 		9A87ACF32ED2CBD7C5B76371 /* TerminalPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPane.swift; sourceTree = "<group>"; };
@@ -487,6 +489,7 @@
 				570F515A8765B5D4F2631152 /* ModelSheet.swift */,
 				C61549167716E493988F38D2 /* OpensLinks.swift */,
 				1BD7CE16EC0F291466385525 /* PermissionCards.swift */,
+				96DABB577A20F893909EE06C /* QuestionCard.swift */,
 				4CD4EDF6AAACBB2F080499D2 /* TerminalKeyBar.swift */,
 				9A87ACF32ED2CBD7C5B76371 /* TerminalPane.swift */,
 				F0C7C4F373999C228684BA34 /* TerminalsSheet.swift */,
@@ -796,6 +799,7 @@
 				41CC5D148A34F132DC7F288D /* PtyConnection.swift in Sources */,
 				6470FF3A354BD338A246F90C /* PullRequestBadge.swift in Sources */,
 				496FD1C4932AB967DDF40499 /* QRScannerView.swift in Sources */,
+				67B82ECE59C2AD537D206664 /* QuestionCard.swift in Sources */,
 				F499F57764542FCB908C7B74 /* RecoveryBanner.swift in Sources */,
 				6A7B9AB45F0C1FC55D50D468 /* RootView.swift in Sources */,
 				2F8E10B053D74A9079E708C4 /* Router.swift in Sources */,

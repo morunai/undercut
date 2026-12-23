@@ -266,11 +266,18 @@ final class InboxTests: XCTestCase {
         XCTAssertGreaterThan(colors(narrow), 40)
         let request = Fixtures.decode(PermissionRequest.self, permission("asks", at: 0, tool: "AskUserQuestion", input: ["questions": [
             ["question": "Which database should the cart use?", "options": [["label": "Postgres", "description": "The one the shop uses"], ["label": "SQLite"]]],
-            ["question": "Move the old carts too?", "options": [["label": "Yes"], ["label": "No"]]]]]))
+            ["question": "Move the old carts too?", "multiSelect": true,
+             "options": [["label": "The full ones"], ["label": "The empty ones"]]]]]))
+        let questions = ClaudeQuestion.all(toolName: request.toolName, input: request.input)
+        var picked = QuestionAnswers()
+        picked.choose(0, of: 0, in: questions)
+        picked.choose(0, of: 1, in: questions)
+        picked.write("not those of guests", for: 1, in: questions)
         let asks = try await render("question", VStack(alignment: .leading, spacing: 20) {
             PermissionBanner(request: request)
-            QuestionList(questions: ClaudeQuestion.all(toolName: request.toolName, input: request.input)) {}
-        }, m, size: CGSize(width: 620, height: 380))
+            QuestionForm(questions: questions, answers: .constant(picked), sending: false, showTerminal: {}, send: {})
+            QuestionForm(questions: questions, answers: .constant(QuestionAnswers()), sending: false, showTerminal: {}, send: nil)
+        }, m, size: CGSize(width: 620, height: 800))
         XCTAssertGreaterThan(colors(asks), 20)
         _ = try await render("sidebar", SidebarView(), m, size: CGSize(width: 270, height: 520))
         let empty = model(FakeAPI())

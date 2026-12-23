@@ -240,6 +240,7 @@ Mac: `ccx pair` or Desktop "Pair iPhone"           iPhone (in-app scanner only)
   - **One-shot**, as an atomic compare-and-swap in SQLite: `UPDATE ... SET state='decided' WHERE id=? AND state='pending' AND expires_at > now()`. Zero rows means `409` if already decided and `410` if expired or cancelled.
   - The decision goes back to Claude Code **only** through the hook connection that is still open. If that connection closed (for example the user answered in the TUI, or Claude Code killed the hook), the record becomes `cancelled` and nothing is sent.
 - **Fail safe:** timeout, daemon error, daemon down, or a malformed response all mean the hook outputs **no decision**, so Claude Code falls back to the normal TUI prompt. No code path turns an error into `allow`. "Always allow"-style persistent rules are **never** written by ccx. Decisions are per request only.
+- **What goes back is "allow" or "deny"**, never a changed command. Two tools need their input back, or Claude Code goes on asking: `AskUserQuestion` gets the input of the call with the `answers` a person gave to its own questions (each of them, nothing else), `ExitPlanMode` gets its input unchanged. The input comes from the record, not from the client. `updatedPermissions` is never used. Answers are not logged.
 - The daemon never decides on its own: there is no auto-approve, no allowlist in ccx, and no "approve all".
 
 **D16. Audit log.** `$CCX_HOME/audit.jsonl`, mode 0600, opened `O_APPEND`, rotated at 10 MiB, keeps 5 files. `ccx audit tail` reads it. One JSON object per line:
