@@ -286,7 +286,7 @@ struct SidebarModel: Equatable, Sendable {
                               lanes: lanes, runningAgents: background.count - shells, runningShells: shells,
                               background: background.map { firstLine($0.label) }, backgroundSince: background.first?.startedAt,
                               awaitsAgents: awaitingAgents, pinned: t.pinned,
-                              unread: t.unread != nil && [.idle, .shell, .exited, .failed].contains(glyph),
+                              unread: t.unread != nil && [.idle, .shell, .dormant, .exited, .failed].contains(glyph),
                               unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
                               branch: t.branch, pullRequests: state.pullRequests[t.id] ?? [])
         }
