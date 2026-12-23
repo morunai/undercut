@@ -31,14 +31,15 @@ struct ChatTranscriptView: View {
 
     var body: some View {
         let feed = store.feed(threadId: threadId, agentId: agentId)
-        let rows = TurnFold.rows(feed.rows, working: agentId != nil || running.isOpen(store.isTurnOpen(threadId), atEnd: atBottom),
-                                 open: folds.ids)
+        let working = agentId != nil || running.isOpen(store.isTurnOpen(threadId), atEnd: atBottom)
+        let rows = TurnFold.rows(feed.rows, working: working, open: folds.ids)
         ScrollViewReader { proxy in
             ScrollView {
                 // Not lazy: a lazy stack guesses the heights of rows it has not built, and with a few very long messages among
                 // short ones the chat was at times in empty room behind its end.
                 VStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
-                    let shown = router.chatStartsAtTop ? rows[...] : rows.suffix(window)
+                    let shown = router.chatStartsAtTop ? rows[...]
+                        : Self.latest(window, of: rows, folded: { TurnFold.rows(feed.rows, working: working) }, open: folds.ids)
                     if shown.count < rows.count {
                         ProgressView()
                             .frame(maxWidth: .infinity)
@@ -162,6 +163,14 @@ struct ChatTranscriptView: View {
             await store.loadTranscript(threadId: threadId, agentId: agentId)
         }
         .showsTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
+    }
+
+    /// The last `count` rows counted as if every turn were folded, with the open ones unfolded: opening a turn's work does
+    /// not push its fold line, or anything above it, out of what is built.
+    static func latest(_ count: Int, of rows: [ChatRowBox], folded: () -> [ChatRowBox], open: Set<String>) -> ArraySlice<ChatRowBox> {
+        guard !open.isEmpty, rows.count > count, let first = folded().suffix(count).first,
+              let start = rows.lastIndex(where: { $0.id == first.id }) else { return rows.suffix(count) }
+        return rows[start...]
     }
 
     /// More rows come in above `first`, which was at the top: it stays there instead of being pushed out of sight.
