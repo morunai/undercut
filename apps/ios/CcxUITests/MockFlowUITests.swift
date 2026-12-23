@@ -45,6 +45,21 @@ final class MockFlowUITests: XCTestCase {
         XCTAssertTrue(older.label.hasPrefix("Step "), older.label)
     }
 
+    /// A newest page shorter than the screen brings the ones before it at once: the chat still opens at its end, and does
+    /// not run through all of it.
+    @MainActor
+    func testAShortNewestPageLeavesTheChatAtItsEnd() {
+        for page in ["4", "12", "16", "20", "24"] {
+            let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_long", "-ccxTranscriptPage", page])
+            let last = app.elements("chat.user", where: "label CONTAINS %@", "Step 250:").firstMatch
+            XCTAssertTrue(last.waitForExistence(timeout: 10), "pages of \(page)")
+            Thread.sleep(forTimeInterval: 2)
+            XCTAssertTrue(last.exists && last.isHittable, "pages of \(page)")
+            XCTAssertFalse(app.elements("chat.user", where: "label CONTAINS %@", "Step 1:").firstMatch.exists)
+            app.terminate()
+        }
+    }
+
     @MainActor
     func testTerminalTabExplainsTheMockHasNoTerminal() {
         let app = launch(["-ccxMockScript", "none", "-ccxScreen", "terminal"])

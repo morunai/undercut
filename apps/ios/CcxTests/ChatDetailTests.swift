@@ -74,6 +74,35 @@ struct ChatDetailTests {
         #expect(ToolSections.sections(name: "Bash", input: nil, result: result).last?.footnote == "Long output, shown in part")
     }
 
+    @Test func aCallCutOffHasNoResult() {
+        let open = ToolSections.sections(name: "Bash", input: nil, result: nil).last
+        #expect(open?.body == .placeholder("Running…"))
+        #expect(open?.isRunning == true)
+        let over = ToolSections.sections(name: "Bash", input: nil, result: nil, isOver: true).last
+        #expect(over?.body == .placeholder("No result"))
+        #expect(over?.isRunning == false)
+    }
+
+    /// Equal ones are not drawn again, so their diff is not worked out again.
+    @Test func aCallIsDrawnAgainOnlyWhenItChanged() {
+        func use(_ new: String) -> TranscriptMessage {
+            Make.message(.toolUse, uuid: "t", session: "s", agentId: nil, ts: 1, name: "Edit", toolUseId: "c",
+                         input: ["file_path": .string("/a"), "old_string": .string("a"), "new_string": .string(new)])
+        }
+        func result(_ content: String) -> TranscriptMessage {
+            Make.message(.toolResult, uuid: "r", session: "s", agentId: nil, ts: 2, toolUseId: "c", content: content)
+        }
+        let detail = ToolDetail(use: use("b"), result: nil, isOver: false)
+        #expect(detail == ToolDetail(use: use("b"), result: nil, isOver: false))
+        #expect(detail != ToolDetail(use: use("c"), result: nil, isOver: false))
+        #expect(detail != ToolDetail(use: use("b"), result: nil, isOver: true))
+        #expect(detail != ToolDetail(use: use("b"), result: result("ok"), isOver: false))
+        // The same message, now with all of its text.
+        #expect(ToolDetail(use: use("b"), result: result("o"), isOver: false) != ToolDetail(use: use("b"), result: result("ok"), isOver: false))
+        let cut = result("ok").patched(["truncated": .bool(true)])
+        #expect(ToolDetail(use: use("b"), result: cut, isOver: false) != ToolDetail(use: use("b"), result: result("ok"), isOver: false))
+    }
+
     // MARK: Links
 
     @Test(arguments: [("src/a%20b.swift", "src/a b.swift"), ("src/cart.ts#L12", "src/cart.ts"), ("Cart.swift:12", "Cart.swift"),
@@ -132,6 +161,43 @@ struct ChatDetailTests {
     }
 
     // MARK: Pictures
+
+    @Test func aRowDecodesOnlyWhatItShows() throws {
+        func png(_ width: CGFloat, _ height: CGFloat) -> Data {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).pngData { ctx in
+                UIColor.red.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            }
+        }
+        let large = png(2000, 1000)
+        let small = try #require(ChatPicture.thumbnail(large, side: 300))
+        #expect(small.size == CGSize(width: 300, height: 150))
+        #expect(ChatPicture.cost(small) >= 300 * 150 * 3)
+        #expect(ChatPicture.full(large)?.size == CGSize(width: 2000, height: 1000))
+        #expect(ChatPicture.thumbnail(png(40, 20), side: 300)?.size == CGSize(width: 40, height: 20), "never made larger")
+        #expect(ChatPicture.thumbnail(Data("no picture".utf8), side: 300) == nil)
+    }
+
+    /// The viewer opens with the row's thumbnail.
+    @Test func theFullPictureTakesThePlaceOfTheThumbnail() {
+        func picture(_ width: CGFloat, _ height: CGFloat) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: width, height: height)).image { _ in }
+        }
+        let view = ZoomingImageView(image: picture(40, 20)) {}
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutIfNeeded()
+        let full = picture(800, 400)
+        view.show(full)
+        view.layoutIfNeeded()
+        #expect(view.picture.image === full)
+        #expect(view.picture.frame == CGRect(x: 0, y: 300, width: 400, height: 200))
+        view.toggleZoom(at: CGPoint(x: 400, y: 200), animated: false)
+        view.show(picture(1600, 800))
+        view.layoutIfNeeded()
+        #expect(abs(view.zoomScale - 2.5) < 0.01, "stays zoomed")
+    }
 
     @Test func aZoomedPictureReachesItsEdges() {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 200)).image { _ in }

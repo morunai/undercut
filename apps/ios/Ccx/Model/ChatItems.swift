@@ -135,15 +135,15 @@ enum ChatItem: Identifiable, Sendable {
 
     /// Row title of an activity group: the step running now ("Running bun test · step 7"), else the tool's own
     /// description for a single call ("Inspected the failing run"), a line of the thought, or counts
-    /// ("Ran 2 commands, read 1 file").
-    static func activityTitle(_ items: [ChatItem]) -> String {
+    /// ("Ran 2 commands, read 1 file"). `isOver`: nothing of it runs any more, result or not (`unfinished`).
+    static func activityTitle(_ items: [ChatItem], isOver: Bool = false) -> String {
         var tools = 0
         var only: TranscriptMessage?
         for case .tool(let use, _) in items {
             tools += 1
             only = use
         }
-        if activityRunning(items), let use = only {
+        if activityRunning(items, isOver: isOver), let use = only {
             return ToolSummary.runningTitle(toolName: use.name ?? "Tool", input: use.inputValue) + (tools > 1 ? " · step \(tools)" : "")
         }
         if tools == 1, let use = only { return ToolSummary.title(toolName: use.name ?? "Tool", input: use.inputValue) }
@@ -151,9 +151,9 @@ enum ChatItem: Identifiable, Sendable {
     }
 
     /// The icon of an activity group: of the step running now, else of what mattered most in it.
-    static func activitySymbol(_ items: [ChatItem]) -> String {
+    static func activitySymbol(_ items: [ChatItem], isOver: Bool = false) -> String {
         let names = items.compactMap { if case .tool(let use, _) = $0 { use.name ?? "" } else { nil } }
-        let name = activityRunning(items) ? names.last : names.min { Kind(tool: $0).rawValue < Kind(tool: $1).rawValue }
+        let name = activityRunning(items, isOver: isOver) ? names.last : names.min { Kind(tool: $0).rawValue < Kind(tool: $1).rawValue }
         return name.map(ToolSummary.symbol) ?? "lightbulb"
     }
 
@@ -239,8 +239,8 @@ enum ChatItem: Identifiable, Sendable {
     }
 
     /// Steps of the group that failed; 0 while it runs. A call the user stopped or refused did not fail.
-    static func failures(_ items: [ChatItem]) -> Int {
-        if activityRunning(items) { return 0 }
+    static func failures(_ items: [ChatItem], isOver: Bool = false) -> Int {
+        if activityRunning(items, isOver: isOver) { return 0 }
         return items.reduce(0) { n, item in
             switch item {
             case .tool(_, let result?), .orphanResult(let result): n + (result.isFailure ? 1 : 0)
@@ -250,9 +250,27 @@ enum ChatItem: Identifiable, Sendable {
     }
 
     /// True while the group's last tool call has no result yet.
-    static func activityRunning(_ items: [ChatItem]) -> Bool {
-        if case .tool(_, let result) = items.last { return result == nil }
+    static func activityRunning(_ items: [ChatItem], isOver: Bool = false) -> Bool {
+        if !isOver, case .tool(_, let result) = items.last { return result == nil }
         return false
+    }
+
+    /// What still runs: the calls without a result in the last turn, while that is open, by the uuid of the call, and the
+    /// rows of the groups that end with one, by their id. A call that was cut off (Claude quit, the turn was stopped)
+    /// never gets a result.
+    static func unfinished(_ rows: some BidirectionalCollection<ChatRowBox>, turnOpen: @autoclosure () -> Bool) -> Set<String> {
+        var out: Set<String> = []
+        for row in rows.reversed() {
+            if row.role == .user { break }
+            switch row.item {
+            case .tool(let use, nil), .plan(let use, nil): out.insert(use.uuid)
+            case .activity(_, let items):
+                for case .tool(let use, nil) in items { out.insert(use.uuid) }
+                if activityRunning(items) { out.insert(row.id) }
+            default: break
+            }
+        }
+        return !out.isEmpty && turnOpen() ? out : []
     }
 
     static func items(from messages: [TranscriptMessage]) -> [ChatItem] {
@@ -646,10 +664,10 @@ extension ChatItem {
     }
 
     /// Ids of rows that directly follow another activity row: drawn closer to it.
-    static func tightRows(_ items: [ChatItem]) -> Set<String> {
+    static func tightRows(_ rows: ArraySlice<ChatRowBox>) -> Set<String> {
         var out = Set<String>()
-        for (prev, item) in zip(items, items.dropFirst()) where prev.isActivityLine && item.isActivityLine {
-            out.insert(item.id)
+        for (prev, row) in zip(rows, rows.dropFirst()) where prev.item.isActivityLine && row.item.isActivityLine {
+            out.insert(row.id)
         }
         return out
     }

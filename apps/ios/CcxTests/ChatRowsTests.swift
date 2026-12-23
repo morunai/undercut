@@ -119,6 +119,38 @@ struct ChatRowTextTests {
         #expect(ChatItem.activityTitle(ChatItem.items(from: described)) == "List files")
     }
 
+    @Test func onlyTheOpenTurnHasStepsThatRun() {
+        let cut = [m(.user, "u1", text: "go"), call(1, "Bash", ["command": "sleep 9"]), result(1), call(2, "Bash", ["command": "sleep 9"])]
+        #expect(ChatItem.unfinished(boxes(cut), turnOpen: true) == ["t2", "activity-t1"])
+        #expect(ChatItem.unfinished(boxes(cut), turnOpen: false).isEmpty, "Claude quit in the middle of it")
+        let next = cut + [m(.user, "u2", at: 60, text: "again"), call(3, "Task")]
+        #expect(ChatItem.unfinished(boxes(next), turnOpen: true) == ["t3"], "a turn before this one is over")
+        #expect(ChatItem.unfinished(boxes(next + [result(3)]), turnOpen: true).isEmpty)
+        // The answer of the second of two calls at once came first: the row does not say it runs, the first call's sheet does.
+        let both = [call(4, "Read"), call(5, "Read"), result(5)]
+        #expect(ChatItem.unfinished(boxes(both), turnOpen: true) == ["t4"])
+    }
+
+    @Test func aStepCutOffDoesNotSayItRuns() {
+        let items = ChatItem.items(from: [call(1, "Bash"), result(1, "exit 1", failed: true), call(2, "Read", ["file_path": "/a/Cart.swift"])])
+        #expect(ChatItem.activityTitle(items) == "Reading Cart.swift · step 2")
+        #expect(ChatItem.activityTitle(items, isOver: true) == "Ran 1 command, read 1 file")
+        #expect(!ChatItem.activityRunning(items, isOver: true))
+        #expect(ChatItem.failures(items, isOver: true) == 1)
+    }
+
+    @MainActor
+    @Test func sheetsFindTheirCall() {
+        let feed = TranscriptFeed()
+        feed.append([m(.user, "u1", text: "go"), call(1, "Bash"), result(1), call(2, "Read"), m(.assistantText, "a1", text: "so"), call(3, "Task")])
+        #expect(feed.toolCalls.map(\.use.uuid) == ["t1", "t2", "t3"])
+        #expect(feed.toolCall(useId: "t1")?.result?.uuid == "r1")
+        #expect(feed.toolCall(toolUseId: "c3")?.use.uuid == "t3")
+        #expect(feed.toolCall(useId: "t9") == nil)
+        #expect(feed.group("activity-t1")?.count == 2)
+        #expect(feed.group("t3") == nil)
+    }
+
     @Test func filesAreCountedOnceAndTheSummaryStaysShort() {
         func title(_ calls: [(String, [String: String])]) -> String {
             ChatItem.activitySummary(ChatItem.items(from: calls.enumerated().map { call($0, $1.0, $1.1) }))

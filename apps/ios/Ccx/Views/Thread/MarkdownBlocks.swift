@@ -23,18 +23,45 @@ struct MarkdownBlock: Identifiable, Sendable {
     let kind: Kind
 }
 
-/// The blocks of a text that grows (`LiveReply`). A long one is parsed off the main actor, one version at a time, and
-/// versions that came meanwhile are skipped; nothing is cached, as no version is shown twice.
+/// The blocks of a text that grows at its end. The ones no later text can change are kept, and only what follows them is
+/// parsed again: always the same blocks as `MarkdownParser.parse` of the whole text.
+struct GrowingMarkdown: Sendable {
+    /// The start of the text, up to the last place where a block had ended for good.
+    private(set) var settled = ""
+    private var blocks: [MarkdownBlock] = []
+
+    private func continues(_ text: String) -> Bool { text.utf8.starts(with: settled.utf8) }
+
+    /// Bytes `parse(text)` has to go through.
+    func open(in text: String) -> Int { text.utf8.count - (continues(text) ? settled.utf8.count : 0) }
+
+    mutating func parse(_ text: String) -> [MarkdownBlock] {
+        if !continues(text) { self = GrowingMarkdown() }
+        let rest = String(text[text.utf8.index(text.startIndex, offsetBy: settled.utf8.count)...])
+        let parsed = MarkdownParser.parse(rest, firstId: blocks.count)
+        let all = blocks + parsed.blocks
+        // The parser takes "\r\n" as "\n", so its count is only that of a text without.
+        if parsed.settledBytes > 0, !rest.utf8.contains(UInt8(ascii: "\r")) {
+            settled += rest[..<rest.utf8.index(rest.startIndex, offsetBy: parsed.settledBytes)]
+            blocks += parsed.blocks.prefix(parsed.settledBlocks)
+        }
+        return all
+    }
+}
+
+/// The blocks of a text that grows (`LiveReply`). Where much of it is still open it is parsed off the main actor, one
+/// version at a time, and versions that came meanwhile are skipped; nothing is cached, as no version is shown twice.
 @MainActor
 @Observable
 final class LiveMarkdown {
     private(set) var blocks: [MarkdownBlock] = []
+    @ObservationIgnored private var growing = GrowingMarkdown()
     @ObservationIgnored private var newest: String?
     @ObservationIgnored private var parsing = false
 
     func show(_ text: String) {
-        if !parsing, text.utf8.count < MarkdownCache.prepareFrom {
-            blocks = MarkdownParser.parse(text)
+        if !parsing, growing.open(in: text) < MarkdownCache.prepareFrom {
+            blocks = growing.parse(text)
             return
         }
         newest = text
@@ -43,7 +70,11 @@ final class LiveMarkdown {
         Task {
             while let text = newest {
                 newest = nil
-                blocks = await Task.detached { MarkdownParser.parse(text) }.value
+                (growing, blocks) = await Task.detached { [held = growing] in
+                    var growing = held
+                    let blocks = growing.parse(text)
+                    return (growing, blocks)
+                }.value
             }
             parsing = false
         }
@@ -90,25 +121,42 @@ enum MarkdownCache {
     /// Parse the long replies among `messages` now, so the view that shows them finds them ready. Call it off the main
     /// actor, before the messages are published: the chat then never shows a reply without its layout.
     static func prepare(_ messages: [TranscriptMessage]) {
-        for text in long(messages) { _ = blocks(for: text) }
+        for text in long(messages) { colourCode(in: blocks(for: text)) }
     }
 
     /// The same for a fetched page or rows about to be revealed: the newest replies, as many as a chat shows at once.
     nonisolated static func prepareOffMain(_ messages: [TranscriptMessage]) async {
-        for text in long(messages).suffix(60) { _ = blocks(for: text) }
+        let texts = long(messages).suffix(60)
+        for text in texts { _ = blocks(for: text) }
+        // Colours take longer: only for what the end of the chat shows.
+        for text in texts.suffix(10) { colourCode(in: blocks(for: text)) }
+    }
+
+    /// Its code is in the highlighter's cache then.
+    private static func colourCode(in blocks: [MarkdownBlock]) {
+        for block in blocks {
+            if case .code(let language, let code) = block.kind { _ = SyntaxHighlight.attributed(code, language: language) }
+        }
     }
 }
 
 enum MarkdownParser {
-    static func parse(_ text: String) -> [MarkdownBlock] {
+    static func parse(_ text: String) -> [MarkdownBlock] { parse(text, firstId: 0).blocks }
+
+    /// `settledBlocks`: the leading blocks that stay as they are whatever is added to `text`, and `settledBytes` how much of
+    /// the text (with "\n" line ends) they take: up to the start of a line with nothing open before it. The line itself has
+    /// to be complete, as the blocks before it can end because of what it says.
+    static func parse(_ text: String, firstId: Int) -> (blocks: [MarkdownBlock], settledBlocks: Int, settledBytes: Int) {
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
         var listItems: [MarkdownBlock.ListItem] = []
         var afterBlank = false
         var quote: [String] = []
         var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")[...]
+        let all = lines
+        var settled = (blocks: 0, line: all.startIndex)
 
-        func add(_ kind: MarkdownBlock.Kind) { blocks.append(MarkdownBlock(id: blocks.count, kind: kind)) }
+        func add(_ kind: MarkdownBlock.Kind) { blocks.append(MarkdownBlock(id: firstId + blocks.count, kind: kind)) }
         func flushParagraph() {
             guard !paragraph.isEmpty else { return }
             add(.paragraph(inline(paragraph.joined(separator: "\n"))))
@@ -136,7 +184,9 @@ enum MarkdownParser {
         }
         func flushAll() { flushParagraph(); flushList(); flushQuote() }
 
-        while let raw = lines.popFirst() {
+        while true {
+            if lines.count > 1, paragraph.isEmpty, listItems.isEmpty, quote.isEmpty { settled = (blocks.count, lines.startIndex) }
+            guard let raw = lines.popFirst() else { break }
             let line = raw
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if isFence(trimmed) {
@@ -217,7 +267,7 @@ enum MarkdownParser {
             paragraph.append(line)
         }
         flushAll()
-        return blocks
+        return (blocks, settled.blocks, all[..<settled.line].reduce(0) { $0 + $1.utf8.count + 1 })
     }
 
     private static func isFence(_ trimmed: String) -> Bool { trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") }

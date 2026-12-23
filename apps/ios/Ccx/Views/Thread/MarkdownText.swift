@@ -11,11 +11,13 @@ struct MarkdownText: View {
 
 struct MarkdownBlocksView: View {
     let blocks: [MarkdownBlock]
+    /// Claude still writes the last one.
+    var isGrowing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: ChatStyle.blockSpacing) {
             ForEach(blocks) { block in
-                BlockView(block: block).transition(.opacity)
+                BlockView(block: block, isGrowing: isGrowing && block.id == blocks.last?.id).transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -24,6 +26,7 @@ struct MarkdownBlocksView: View {
 
 private struct BlockView: View {
     let block: MarkdownBlock
+    let isGrowing: Bool
 
     var body: some View {
         switch block.kind {
@@ -69,7 +72,7 @@ private struct BlockView: View {
                     Rectangle().fill(Color.ccxBorderStrong).frame(width: 2)
                 }
         case .code(let language, let code):
-            CodeBlock(code: code, language: language, header: true)
+            CodeBlock(code: code, language: language, header: true, isGrowing: isGrowing)
         case .rule:
             Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
                 .padding(.vertical, CCXSpace.s4)
@@ -82,12 +85,14 @@ struct CodeBlock: View {
     let code: String
     var language: String? = nil
     var header = false
+    var isGrowing = false
     @State private var wraps: Bool
 
-    init(code: String, language: String? = nil, header: Bool = false) {
+    init(code: String, language: String? = nil, header: Bool = false, isGrowing: Bool = false) {
         self.code = code
         self.language = language
         self.header = header
+        self.isGrowing = isGrowing
         _wraps = State(initialValue: !header || Self.wrapsAtFirst(language))
     }
 
@@ -130,7 +135,7 @@ struct CodeBlock: View {
     }
 
     private var text: some View {
-        Text(SyntaxHighlight.attributed(code, language: language))
+        Text(SyntaxHighlight.attributed(code, language: language, cached: !isGrowing))
             .font(ChatStyle.code)
             .foregroundStyle(Color.ccxTextPrimary)
             .textSelection(.enabled)

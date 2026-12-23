@@ -15,6 +15,8 @@ enum ToolSections {
         let body: Body
         var isError = false
         var footnote: String?
+        /// Its text is still to come.
+        var isRunning = false
         var id: String { label }
 
         var copyText: String? {
@@ -25,8 +27,8 @@ enum ToolSections {
         }
     }
 
-    /// `isCut`: the daemon sent only the start of the input.
-    static func sections(name: String, input: JSONValue?, result: TranscriptMessage?, isCut: Bool = false) -> [Section] {
+    /// `isCut`: the daemon sent only the start of the input. `isOver`: a result that is not here will not come.
+    static func sections(name: String, input: JSONValue?, result: TranscriptMessage?, isCut: Bool = false, isOver: Bool = false) -> [Section] {
         func s(_ k: String) -> String? { input?[k]?.stringValue }
         var out: [Section] = []
         switch name {
@@ -63,7 +65,7 @@ enum ToolSections {
                                isError: result.isError == true,
                                footnote: result.truncated == true ? "Long output, shown in part" : nil))
         } else {
-            out.append(Section(label: "Output", body: .placeholder("Running…")))
+            out.append(Section(label: "Output", body: .placeholder(isOver ? "No result" : "Running…"), isRunning: !isOver))
         }
         return out
     }

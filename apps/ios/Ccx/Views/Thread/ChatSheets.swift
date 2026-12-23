@@ -100,31 +100,37 @@ extension TranscriptFeed {
     /// Every tool call in order (inside activity groups and agent rows).
     var toolCalls: [(use: TranscriptMessage, result: TranscriptMessage?)] {
         var out: [(TranscriptMessage, TranscriptMessage?)] = []
-        func walk(_ items: [ChatItem]) {
-            for item in items {
-                switch item {
-                case .tool(let use, let result), .plan(let use, let result): out.append((use, result))
-                case .activity(_, let inner): walk(inner)
-                default: break
-                }
-            }
+        _ = firstCall { use, result in
+            out.append((use, result))
+            return false
         }
-        walk(items)
         return out
     }
 
     func toolCall(useId: String) -> (use: TranscriptMessage, result: TranscriptMessage?)? {
-        toolCalls.first { $0.use.uuid == useId }
+        firstCall { use, _ in use.uuid == useId }
     }
 
     func toolCall(toolUseId: String) -> (use: TranscriptMessage, result: TranscriptMessage?)? {
-        toolCalls.first { $0.use.toolUseID == toolUseId }
+        firstCall { use, _ in use.toolUseID == toolUseId }
+    }
+
+    /// Sheets look their call up at every event: in the rows themselves, without a list of all calls.
+    private func firstCall(where matches: (TranscriptMessage, TranscriptMessage?) -> Bool) -> (use: TranscriptMessage, result: TranscriptMessage?)? {
+        for row in rows {
+            switch row.item {
+            case .tool(let use, let result), .plan(let use, let result):
+                if matches(use, result) { return (use, result) }
+            case .activity(_, let steps):
+                for case .tool(let use, let result) in steps where matches(use, result) { return (use, result) }
+            default: break
+            }
+        }
+        return nil
     }
 
     func group(_ id: String) -> [ChatItem]? {
-        for item in items {
-            if case .activity(_, let inner) = item, item.id == id { return inner }
-        }
+        if case .activity(_, let steps)? = rows.first(where: { $0.id == id })?.item { return steps }
         return nil
     }
 
@@ -139,31 +145,60 @@ private struct ToolDetailPage: View {
     let useId: String
 
     var body: some View {
-        let call = store.feed(threadId: key.threadId, agentId: key.agentId).toolCall(useId: useId)
+        let feed = store.feed(threadId: key.threadId, agentId: key.agentId)
+        let call = feed.toolCall(useId: useId)
         ScrollView {
             if let call {
-                let name = call.use.name ?? "Tool"
-                let input = call.use.inputValue
-                VStack(alignment: .leading, spacing: CCXSpace.s24) {
-                    Text(input?["description"]?.stringValue ?? ToolSummary.title(toolName: name, input: input))
-                        .font(ChatStyle.body)
-                        .foregroundStyle(Color.ccxTextPrimary)
-                        .lineSpacing(ChatStyle.lineSpacing)
-                        .padding(.horizontal, CCXSpace.s16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(ToolSections.sections(name: name, input: input, result: call.result, isCut: call.use.truncated == true)) { section in
-                        SectionWell(section: section)
-                    }
-                }
-                .padding(.horizontal, CCXSpace.s20)
-                .padding(.top, CCXSpace.s8)
-                .padding(.bottom, CCXSpace.s32)
+                let isOver = call.result == nil && !ChatItem.unfinished(feed.rows, turnOpen: store.isTurnOpen(key)).contains(useId)
+                ToolDetail(use: call.use, result: call.result, isOver: isOver).equatable()
             } else {
                 ContentUnavailableView("Not in the transcript", systemImage: "questionmark.square.dashed")
             }
         }
         .navigationTitle(call?.use.name ?? "Tool")
         .accessibilityIdentifier("sheet.tool")
+    }
+}
+
+/// What one call did. Equatable: the page looks its call up again at every message of the chat, and the diff and the output
+/// are worked out only when the call itself changed.
+struct ToolDetail: View, Equatable {
+    let name: String
+    let input: JSONValue?
+    let isCut: Bool
+    let result: TranscriptMessage?
+    /// It never got a result, and none will come.
+    let isOver: Bool
+
+    init(use: TranscriptMessage, result: TranscriptMessage?, isOver: Bool) {
+        name = use.name ?? "Tool"
+        input = use.inputValue
+        isCut = use.truncated == true
+        self.result = result
+        self.isOver = isOver
+    }
+
+    nonisolated static func == (a: ToolDetail, b: ToolDetail) -> Bool {
+        a.name == b.name && a.isCut == b.isCut && a.isOver == b.isOver && a.result?.uuid == b.result?.uuid
+            && a.result?.isError == b.result?.isError && a.result?.truncated == b.result?.truncated
+            && a.result?.content == b.result?.content && a.input == b.input
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CCXSpace.s24) {
+            Text(input?["description"]?.stringValue ?? ToolSummary.title(toolName: name, input: input))
+                .font(ChatStyle.body)
+                .foregroundStyle(Color.ccxTextPrimary)
+                .lineSpacing(ChatStyle.lineSpacing)
+                .padding(.horizontal, CCXSpace.s16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(ToolSections.sections(name: name, input: input, result: result, isCut: isCut, isOver: isOver)) { section in
+                SectionWell(section: section)
+            }
+        }
+        .padding(.horizontal, CCXSpace.s20)
+        .padding(.top, CCXSpace.s8)
+        .padding(.bottom, CCXSpace.s32)
     }
 }
 
@@ -198,7 +233,7 @@ private struct SectionWell: View {
                 Text(text)
                     .font(ChatStyle.body)
                     .foregroundStyle(ChatStyle.muted)
-                    .shimmering(true)
+                    .shimmering(section.isRunning)
                     .padding(CCXSpace.s16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .well()
@@ -321,6 +356,7 @@ private struct StepsPage: View {
             if case .thinking(let m) = $0 { return m.hasThought }
             return false
         }
+        let unfinished = ChatItem.unfinished(feed.rows, turnOpen: store.isTurnOpen(key))
         ScrollView {
             if steps.isEmpty { NoSteps(load: feed.load) }
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -328,7 +364,7 @@ private struct StepsPage: View {
                     LoadEarlierSteps(key: key)
                 }
                 ForEach(Array(steps.enumerated()), id: \.element.id) { index, item in
-                    StepRow(item: item, isLast: index == steps.count - 1) {
+                    StepRow(item: item, isLast: index == steps.count - 1, running: unfinished.contains(item.id)) {
                         switch item {
                         case .tool(let use, _):
                             open(ChatItem.isAgentCall(use.name) && use.toolUseID != nil
@@ -400,6 +436,7 @@ private struct LoadEarlierSteps: View {
 private struct StepRow: View {
     let item: ChatItem
     let isLast: Bool
+    let running: Bool
     let action: () -> Void
     @ScaledMetric(relativeTo: .body) private var line: CGFloat = 24
 
@@ -450,11 +487,6 @@ private struct StepRow: View {
         case .thinking: ChatItem.thoughtTitle([item]) ?? "Thought"
         default: ""
         }
-    }
-
-    private var running: Bool {
-        if case .tool(_, nil) = item { return true }
-        return false
     }
 }
 
@@ -513,11 +545,12 @@ private struct AgentPage: View {
 
     var body: some View {
         let agent = store.state.agent(toolUseId, forThread: threadId)
-        let call = store.feed(threadId: threadId, agentId: nil).toolCall(toolUseId: toolUseId)
+        let main = store.feed(threadId: threadId, agentId: nil)
+        let call = main.toolCall(toolUseId: toolUseId)
         let agentKey = agent?.agentID.map { TranscriptKey(threadId: threadId, agentId: $0) }
         let feed = agentKey.map { store.feed(threadId: threadId, agentId: $0.agentId) }
         let steps = feed?.toolCalls ?? []
-        let live = agent?.isLive ?? (call != nil && call?.result == nil)
+        let live = agent?.isLive ?? (call.map { ChatItem.unfinished(main.rows, turnOpen: store.isTurnOpen(threadId)).contains($0.use.uuid) } ?? false)
         let prompt = call?.use.inputValue?["prompt"]?.stringValue
             ?? feed?.messages.first { $0.kind == .user }?.text
 
@@ -717,6 +750,8 @@ private struct TaskCard: View {
     let threadId: String
 
     var body: some View {
+        // Looked up in the transcript: once.
+        let destination = self.destination
         HStack(spacing: CCXSpace.s12) {
             Button {
                 if let sheet = destination { open(sheet) }

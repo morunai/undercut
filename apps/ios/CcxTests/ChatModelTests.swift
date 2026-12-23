@@ -111,6 +111,75 @@ struct ChatModelTests {
         #expect(tasks.map { String($0.text.characters) } == ["todo", "done"])
     }
 
+    /// All that is drawn of the blocks.
+    private func drawn(_ blocks: [MarkdownBlock]) -> [[AttributedString]] {
+        blocks.map { block in
+            switch block.kind {
+            case .paragraph(let s): [AttributedString("p\(block.id)"), s]
+            case .heading(let level, let s): [AttributedString("h\(block.id) \(level)"), s]
+            case .list(let items):
+                [AttributedString("l\(block.id)")] + items.flatMap { [AttributedString("\($0.id) \($0.marker) \($0.ordered) \($0.depth)"), $0.text] }
+            case .quote(let s, let source): [AttributedString("q\(block.id) \(source)"), s]
+            case .table(let table): [AttributedString("t\(block.id) \(table.columns)")] + table.rows.flatMap { [AttributedString("row")] + $0 }
+            case .code(let language, let code): [AttributedString("c\(block.id) \(language ?? "-") \(code)")]
+            case .rule: [AttributedString("r\(block.id)")]
+            }
+        }
+    }
+
+    /// Shown character by character, `text` looks at every point as if it was parsed as a whole.
+    private func expectGrowsLikeAWhole(_ text: String) -> GrowingMarkdown {
+        var growing = GrowingMarkdown()
+        var soFar = ""
+        for scalar in text.unicodeScalars {
+            soFar.unicodeScalars.append(scalar)
+            guard drawn(growing.parse(soFar)) == drawn(MarkdownParser.parse(soFar)) else {
+                Issue.record("differs after \(soFar.debugDescription)")
+                break
+            }
+        }
+        return growing
+    }
+
+    @Test(arguments: [
+        "Intro with **bold**\nand more.\n\n- one\n- two `x`\n\n  more of two\n\n1. first\n2. second\n\n```sh\nls -la\n\n- no item\n```\n## Head\nEnd",
+        "- a\n\n   \n\n- b\n  - nested\n\n    ```swift\n    let a = 1\n    ```\n\n- c\n\n  # Head\n- d\n  cont\n\ntext",
+        "a | b\n--- | :-:\n1 | **2**\n3 | 4\n- item | x\n\n| h |\n|---|\n| x |\n> quote | y\n\nz | w\nplain",
+        "> one\n> > two\n>\n> - three\n\n> next\nplain\n---\n***\n~~~\n```\n~~~\n````md\n```\n````\nend",
+        "One\r\n\r\n- a\r\n- b\r\n\r\nTwo\n\nThree\r\n\r\n# Four", "Chào bạn 👩‍👩‍👧\n\n- e\u{301}\n\n\u{301}x\n\ndocs/PLAN.md",
+    ])
+    func aGrowingReplyLooksLikeAWholeOne(_ text: String) { _ = expectGrowsLikeAWhole(text) }
+
+    @Test func anyTwoBlocksInARowGrowLikeAWhole() {
+        let parts = ["text", "- item", "  - in", "  more", "2) two", "```js", "~~~", "a | b", "--- | -", "> q", "> > r", "# H", "---", " "]
+        for a in parts {
+            for b in parts {
+                _ = expectGrowsLikeAWhole("\(a)\n\(b)\nx")
+                _ = expectGrowsLikeAWhole("\(a)\n\n\(b)\n\nx")
+            }
+        }
+    }
+
+    @Test func onlyWhatCanStillChangeIsParsedAgain() {
+        let text = String(repeating: "A paragraph.\n\n- one\n- two\n\n", count: 50) + "The end"
+        var growing = GrowingMarkdown()
+        _ = growing.parse(text)
+        #expect(growing.open(in: text + " of it") < 60)
+        // Not the text it knows: another reply.
+        #expect(growing.open(in: "Another reply") == 13)
+        #expect(drawn(growing.parse("Another\n\nreply")) == drawn(MarkdownParser.parse("Another\n\nreply")))
+    }
+
+    @Test func codeKeepsItsColours() {
+        let code = "for x in $LIST; do\n  echo \"a \\\" b\" # note\ndone // end\nformat 'open"
+        for cached in [false, true, true] {
+            let s = SyntaxHighlight.attributed(code, language: "sh", cached: cached)
+            #expect(String(s.characters) == code)
+            let coloured = s.runs.filter { $0.foregroundColor != nil }.map { String(s[$0.range].characters) }
+            #expect(coloured == ["for", "in", "$LIST", "do", "echo", "\"a \\\" b\"", "# note", "done", "// end", "'open"])
+        }
+    }
+
     @Test func linksInYourMessagesAreDetected() {
         let s = LinkText.attributed("check https://example.com/a now")
         #expect(s.runs.contains { $0.link?.absoluteString == "https://example.com/a" })

@@ -15,6 +15,9 @@ struct ChatTranscriptView: View {
     /// Counts the prompts sent from here: each one brings the end, with the user's message, into view.
     var sends = 0
 
+    /// The reader's finger moved the chat away from its end.
+    @State private var touched = false
+    @State private var landing = false
     @State private var atBottom = true
     /// Only the latest rows are built at first (a 2k-message transcript opens instantly); reaching the top of
     /// what is shown adds an earlier page.
@@ -40,13 +43,17 @@ struct ChatTranscriptView: View {
                             .onAppear { window += ChatTranscriptView.page * 2 }
                     } else if feed.hasOlder {
                         // Everything held is shown: fetch the page before it from the daemon.
-                        EarlierMessages(feed: feed, threadId: threadId, agentId: agentId) { window += ChatTranscriptView.page * 2 }
+                        EarlierMessages(feed: feed, threadId: threadId, agentId: agentId, isAtEnd: { atBottom || landing }) { wasAtEnd in
+                            window += ChatTranscriptView.page * 2
+                            if wasAtEnd, !touched, !router.chatStartsAtTop { stayAtEnd(proxy) }
+                        }
                     }
                     let lastId = rows.last?.id
-                    let tight = ChatItem.tightRows(shown.map(\.item))
+                    let tight = ChatItem.tightRows(shown)
+                    let key = TranscriptKey(threadId: threadId, agentId: agentId)
+                    let unfinished = ChatItem.unfinished(rows, turnOpen: store.isTurnOpen(key))
                     ForEach(shown) { row in
-                        ChatRow(row: row, key: TranscriptKey(threadId: threadId, agentId: agentId),
-                                isLast: row.id == lastId, folds: folds)
+                        ChatRow(row: row, key: key, isLast: row.id == lastId, isRunning: unfinished.contains(row.id), folds: folds)
                             // Activity lines in a run read as one block, not as paragraphs.
                             .padding(.top, tight.contains(row.id) ? ChatStyle.activitySpacing - ChatStyle.rowSpacing : 0)
                     }
@@ -74,6 +81,9 @@ struct ChatTranscriptView: View {
                 guard isAtBottom != atBottom else { return }
                 if !isAtBottom { lastSeen = feed.rows.last?.id }
                 atBottom = isAtBottom
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { touched = true } else if phase == .idle, atBottom { touched = false }
             }
             .onChange(of: feed.rows.last?.id) { old, _ in
                 // Follow new messages only when already at the bottom (never yank the reader back down). The first ones
@@ -166,6 +176,18 @@ struct ChatTranscriptView: View {
         }
     }
 
+    /// A newest page that hardly fills the screen (a long turn folds into one line) brings the one before it at once,
+    /// which must not push the end out of sight, or page after page would follow up to the first message.
+    private func stayAtEnd(_ proxy: ScrollViewProxy) {
+        landing = true
+        jumpToEnd(proxy)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            if !touched { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
+            landing = false
+        }
+    }
+
     private var loadFailed: some View {
         ContentUnavailableView {
             Label("Couldn't load the messages", systemImage: "wifi.exclamationmark")
@@ -232,7 +254,9 @@ private struct EarlierMessages: View {
     let feed: TranscriptFeed
     let threadId: String
     let agentId: String?
-    let loaded: () -> Void
+    let isAtEnd: () -> Bool
+    /// With what `isAtEnd` said before.
+    let loaded: (Bool) -> Void
     @State private var failed = false
 
     private struct Page: Hashable { var cursor: String?; var epoch: Int }
@@ -252,8 +276,9 @@ private struct EarlierMessages: View {
                 ProgressView()
                     .accessibilityIdentifier("chat.loadingOlder")
                     .task(id: page) {
+                        let wasAtEnd = isAtEnd()
                         await store.loadOlder(threadId: threadId, agentId: agentId)
-                        if feed.olderCursor != page.cursor { loaded() } else if !Task.isCancelled { failed = true }
+                        if feed.olderCursor != page.cursor { loaded(wasAtEnd) } else if !Task.isCancelled { failed = true }
                     }
             }
         }
@@ -316,6 +341,8 @@ private struct ChatRow: View {
     let row: ChatRowBox
     let key: TranscriptKey
     var isLast = false
+    /// Its last call has no result yet and can still get one.
+    var isRunning = false
     let folds: OpenFolds
 
     var body: some View {
@@ -324,7 +351,7 @@ private struct ChatRow: View {
         case .assistant(let m): AssistantText(message: m)
         case .thinking(let m): ActivityLine(title: ChatItem.thoughtTitle([row.item]) ?? "Thought", symbol: "lightbulb", running: false,
                                                 sheet: m.hasThought ? .thinking(key, uuid: m.uuid) : nil)
-        case .tool(let use, let result): AgentCallRow(key: key, use: use, result: result)
+        case .tool(let use, let result): AgentCallRow(key: key, use: use, result: result, isRunning: isRunning)
         case .orphanResult(let m):
             Text(m.content ?? "")
                 .font(ChatStyle.code)
@@ -333,7 +360,8 @@ private struct ChatRow: View {
         case .boundary(let m):
             BoundaryDivider(label: m.compactionText, sheet: m.summary?.isEmpty == false ? .summary(key, uuid: m.uuid) : nil)
         case .activity(let id, let items):
-            ActivityLine(title: ChatItem.activityTitle(items), symbol: ChatItem.activitySymbol(items), running: ChatItem.activityRunning(items), failed: ChatItem.failures(items),
+            ActivityLine(title: ChatItem.activityTitle(items, isOver: !isRunning), symbol: ChatItem.activitySymbol(items, isOver: !isRunning),
+                         running: isRunning, failed: ChatItem.failures(items, isOver: !isRunning),
                          sheet: ChatSheet.forGroup(key, id: id, items: items))
                 .contextMenu { StepCopyItems(items: items) }
                 .accessibilityIdentifier("chat.activity")
@@ -476,7 +504,7 @@ private struct LiveReplyRow: View {
 
     var body: some View {
         if let reply = feed.live {
-            MarkdownBlocksView(blocks: markdown.blocks)
+            MarkdownBlocksView(blocks: markdown.blocks, isGrowing: true)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: markdown.blocks.count)
                 .onChange(of: reply.text, initial: true) { _, text in markdown.show(text) }
                 .accessibilityElement(children: .combine)
@@ -694,11 +722,12 @@ private struct AgentCallRow: View {
     let key: TranscriptKey
     let use: TranscriptMessage
     let result: TranscriptMessage?
+    let isRunning: Bool
 
     var body: some View {
         let name = ToolSummary.title(toolName: use.name ?? "Agent", input: use.inputValue)
         let agent = use.toolUseID.flatMap { store.state.agent($0, forThread: key.threadId) }
-        let live = agent?.isLive ?? (result == nil)
+        let live = agent?.isLive ?? isRunning
         let failed = result?.isError == true || agent?.status == .failed
         let title = live ? "Running agent \(name)" : failed ? "Agent failed: \(name)" : "Ran agent \(name)"
         ActivityLine(title: title, symbol: "arrow.triangle.branch", running: live,
@@ -858,6 +887,13 @@ private struct TranscriptTail: View {
 }
 
 extension AppStore {
+    /// Whether the last turn of a transcript goes on. A subagent works as long as it lives.
+    func isTurnOpen(_ key: TranscriptKey) -> Bool {
+        guard let agentId = key.agentId else { return isTurnOpen(key.threadId) }
+        let runs = state.agents(forThread: key.threadId).filter { $0.agentID == agentId }
+        return runs.isEmpty ? isTurnOpen(key.threadId) : runs.contains(where: \.isLive)
+    }
+
     /// When the running turn began: as the terminal says, else your last message.
     func turnStarted(_ threadId: String) -> Date? {
         if let activity = activity(threadId: threadId), activity.state == .working, let started = activity.startedDate { return started }

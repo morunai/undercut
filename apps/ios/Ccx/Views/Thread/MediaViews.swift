@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -24,10 +25,37 @@ extension EnvironmentValues {
     }
 }
 
+enum ChatPicture {
+    /// The picture with at most `side` pixels on its longer side, ready to draw. A screenshot at full size takes ten times
+    /// the memory of what a row shows, and decoding it as it is drawn stops the scrolling.
+    static func thumbnail(_ data: Data, side: CGFloat) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: side,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return UIImage(data: data) }
+        return UIImage(cgImage: image)
+    }
+
+    /// All of it, decoded.
+    static func full(_ data: Data) -> UIImage? {
+        UIImage(data: data).map { $0.preparingForDisplay() ?? $0 }
+    }
+
+    /// Bytes it takes decoded.
+    static func cost(_ image: UIImage) -> Int {
+        image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+    }
+}
+
 /// A rounded thumbnail that loads through the daemon (token on the request), tap → full screen. One that did not load is
 /// tried again after a reconnect, or at a tap.
 struct MediaThumbnail: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.displayScale) private var displayScale
     let ref: MediaRef
     var maxHeight: CGFloat = 240
 
@@ -37,7 +65,13 @@ struct MediaThumbnail: View {
     @State private var showFull = false
 
     /// Decoded pictures: one scrolled back into view has its size at once.
-    private static let shown = NSCache<NSString, UIImage>()
+    private static let shown: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+    /// No iPhone is wider: a thumbnail this large is sharp in every row.
+    private static let maxWidth: CGFloat = 440
     private struct Load: Hashable { var ref: MediaRef; var epoch: Int; var tries: Int }
 
     init(ref: MediaRef, maxHeight: CGFloat = 240) {
@@ -91,25 +125,33 @@ struct MediaThumbnail: View {
             guard image == nil else { return }
             failed = false
             let data = await store.media(threadId: ref.threadId, agentId: ref.agentId, uuid: ref.uuid, index: ref.index, source: ref.source)
-            if let picture = data.flatMap(UIImage.init(data:)) {
-                Self.shown.setObject(picture, forKey: ref.id as NSString, cost: data?.count ?? 0)
+            let side = max(maxHeight, Self.maxWidth) * displayScale
+            var picture: UIImage?
+            if let data { picture = await Task.detached(priority: .userInitiated) { ChatPicture.thumbnail(data, side: side) }.value }
+            if let picture {
+                Self.shown.setObject(picture, forKey: ref.id as NSString, cost: ChatPicture.cost(picture))
                 withAnimation(.smooth(duration: 0.2)) { image = picture }
             } else if !Task.isCancelled {
                 failed = true
             }
         }
         .fullScreenCover(isPresented: $showFull) {
-            if let image { ImageViewer(image: image) }
+            if let image { ImageViewer(ref: ref, thumbnail: image) }
         }
     }
 }
 
-/// Full screen: pinch or double tap to zoom, drag down to close, share in the corner.
+/// Full screen: pinch or double tap to zoom, drag down to close, share in the corner. The thumbnail stands in until the
+/// picture is decoded at its full size.
 private struct ImageViewer: View {
     @Environment(\.dismiss) private var dismiss
-    let image: UIImage
+    @Environment(AppStore.self) private var store
+    let ref: MediaRef
+    let thumbnail: UIImage
+    @State private var full: UIImage?
 
     var body: some View {
+        let image = full ?? thumbnail
         NavigationStack {
             ZoomingImage(image: image) { dismiss() }
                 .ignoresSafeArea()
@@ -120,8 +162,15 @@ private struct ImageViewer: View {
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         ShareLink(item: Image(uiImage: image), preview: SharePreview("Image", image: Image(uiImage: image)))
+                            // Never the small one.
+                            .disabled(full == nil)
                     }
                 }
+        }
+        .task(id: store.connectionEpoch) {
+            guard full == nil, let data = await store.media(threadId: ref.threadId, agentId: ref.agentId, uuid: ref.uuid,
+                                                            index: ref.index, source: ref.source) else { return }
+            full = await Task.detached(priority: .userInitiated) { ChatPicture.full(data) }.value
         }
     }
 }
@@ -131,7 +180,7 @@ struct ZoomingImage: UIViewRepresentable {
     let close: () -> Void
 
     func makeUIView(context: Context) -> ZoomingImageView { ZoomingImageView(image: image, close: close) }
-    func updateUIView(_ view: ZoomingImageView, context: Context) {}
+    func updateUIView(_ view: ZoomingImageView, context: Context) { view.show(image) }
 }
 
 /// The picture fits the screen at zoom 1 and can be moved to every edge when it is larger.
@@ -162,6 +211,16 @@ final class ZoomingImageView: UIScrollView, UIScrollViewDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// The same picture in another size: it takes the place of the one shown, also while that is zoomed.
+    func show(_ image: UIImage) {
+        guard picture.image !== image else { return }
+        picture.image = image
+        if zoomScale <= 1.01 {
+            fitted = .zero
+            setNeedsLayout()
+        }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
