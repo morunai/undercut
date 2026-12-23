@@ -277,7 +277,7 @@ CLI / desktop / iOS ──HTTP (bearer)──▶ server ──▶ ThreadService 
   | Route | Body → response |
   |---|---|
   | `GET /v1/health` | → `HealthResponse` |
-  | `GET /v1/state` | → `StateSnapshot` (pending permissions only; `lanes`) |
+  | `GET /v1/state` | → `StateSnapshot` (pending permissions only; open agents and the newest 50 ended ones of each thread; `lanes`) |
   | `WS /v1/events[?since=]` | `Event` stream |
   | `POST /v1/projects` | `CreateProjectRequest` → `CreateProjectResponse` (201 new / 200 existing); a git repo → `repo`, a folder of repos → `workspace` |
   | `POST /v1/threads` | `CreateThreadRequest` → `CreateThreadResponse` |
