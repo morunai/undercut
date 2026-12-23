@@ -157,7 +157,7 @@ struct ProjectHeader: View {
 }
 
 extension Project {
-    var symbol: String { pinned ? "pin.fill" : isWorkspace ? "square.stack.3d.down.right" : "folder" }
+    var symbol: String { pinned ? "pin.fill" : isWorkspace && !isPlainFolder ? "square.stack.3d.down.right" : "folder" }
 }
 
 extension View {

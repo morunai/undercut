@@ -8,7 +8,7 @@ import { requireProject } from "./resolve";
 
 export const PROJECT_USAGE = `usage: ccx project <command>
 
-  add <path> [--name <name>] [--json]   register a git repository as a project
+  add <path> [--name <name>] [--json]   register a folder as a project
   list [--json]                         list projects
   rename <project> <name> [--json]      change a project's display name (the folder is not touched)
   rm <project> [--force] [--json]       remove a project; --force also deletes its threads (worktrees with

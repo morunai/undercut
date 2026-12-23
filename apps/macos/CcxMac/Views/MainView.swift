@@ -105,7 +105,7 @@ private struct DetailBody: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if store.state.projects.isEmpty && store.isConnected {
             EmptyState(symbol: "folder.badge.plus", title: "Add your first project",
-                       text: "Pick a git repository, or a folder of repositories. Threads you start there — and claude sessions in any terminal — show up here.") {
+                       text: "Pick any folder; in a git repository, threads can have a worktree each. Threads you start there — and claude sessions in any terminal — show up here.") {
                 Button("Add Project…") { model.addProject() }.buttonStyle(PrimaryButtonStyle())
             }
         } else if model.inboxOpen {

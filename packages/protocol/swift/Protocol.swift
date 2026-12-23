@@ -1551,8 +1551,8 @@ public enum ThreadStatus: String, Codable {
     case working = "working"
 }
 
-/// A registered folder: a git repository (`kind: repo`) or a workspace folder whose children
-/// are git repositories (`kind: workspace`, ADR 0003). Timestamps are Unix epoch
+/// A registered folder: a git repository (`kind: repo`) or any other folder (`kind:
+/// workspace`, ADR 0003), with git repositories in it or not. Timestamps are Unix epoch
 /// milliseconds.
 // MARK: - Project
 public struct Project: Codable {
@@ -1599,10 +1599,11 @@ public struct Project: Codable {
 
 /// Absent = `repo` (daemons before ADR 0003).
 ///
-/// `repo`: a git repository; threads get their own worktree + branch. `workspace`: a non-git
-/// folder containing one or more git repositories; threads run claude at the workspace root
-/// with no ccx worktree, and the worktrees the session creates are observed as lanes (ADR
-/// 0003). Detected when the project is registered.
+/// `repo`: a git repository; threads get their own worktree + branch. `workspace`: a folder
+/// that is no git repository, with any number of them in it (none: a plain folder,
+/// childRepoCount 0); threads run claude at the workspace root with no ccx worktree, and the
+/// worktrees the session creates are observed as lanes (ADR 0003). Detected when the project
+/// is registered.
 public enum ProjectKind: String, Codable {
     case repo = "repo"
     case workspace = "workspace"
@@ -3364,15 +3365,15 @@ public struct ListDevicesResponse: Codable {
     }
 }
 
-/// POST /v1/projects. Registers a git repository or a workspace folder (a non-git folder
-/// containing git repositories, ADR 0003; detected automatically); answers 200 with the
-/// existing project if the path is already registered, else 201.
+/// POST /v1/projects. Registers a git repository or any other folder as a workspace (ADR
+/// 0003; detected automatically); a workspace that is a git repository by now becomes a
+/// `repo`; answers 200 with the existing project if the path is already registered, else 201.
 // MARK: - CreateProjectRequest
 public struct CreateProjectRequest: Codable {
     /// Display name (default: repo dir name).
     public let name: String?
-    /// Absolute path of a git repository (a subdirectory registers its repository) or of a
-    /// workspace folder.
+    /// Absolute path of a git repository (a subdirectory registers its repository) or of any
+    /// other folder.
     public let repoPath: String
 
     public enum CodingKeys: String, CodingKey {

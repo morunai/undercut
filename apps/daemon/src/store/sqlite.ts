@@ -301,7 +301,7 @@ class SqliteStoreImpl implements SqliteStore {
   }
 
   updateProject(id: string, patch: ProjectPatch): Project {
-    const { sql, params } = setClause(patch, { name: "name", pinned: "pinned" });
+    const { sql, params } = setClause(patch, { name: "name", pinned: "pinned", kind: "kind" });
     if (sql.length > 0) {
       const res = this.db.query(`UPDATE projects SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);
       if (res.changes === 0) throw new CcxError("not_found", `project ${id} not found`);

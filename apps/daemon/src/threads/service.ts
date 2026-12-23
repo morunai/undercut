@@ -18,8 +18,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { basename, isAbsolute } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type {
   AdoptCheckResponse,
   CreateGroupRequest,
@@ -88,7 +88,6 @@ import type {
   TmuxWindowInfo,
   WorktreeManager,
 } from "../interfaces";
-import { listChildRepos } from "../lanes/scan";
 import type { AuditLog } from "../permissions/audit";
 import type { ThreadQueries } from "../store/sqlite";
 import { singleLine } from "../text";
@@ -289,7 +288,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   async createProject(req: CreateProjectRequest): Promise<CreateProjectResponse & { created: boolean }> {
     const { path: repoPath, kind } = await this.classify(req.repoPath);
     const existing = this.deps.store.getProjectByRepoPath(repoPath);
-    if (existing) return { project: existing, created: false };
+    if (existing) {
+      // A folder that became a repository since (`git init`): its next threads can have worktrees.
+      if (kind !== "repo" || existing.kind !== "workspace") return { project: existing, created: false };
+      const project = this.deps.store.updateProject(existing.id, { kind });
+      this.deps.bus.publish("project.updated", { project });
+      return { project, created: false };
+    }
     const project: Project = {
       id: this.deps.ids.newId("project"),
       name: label(req.name) || basename(repoPath),
@@ -381,7 +386,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   /**
    * ADR 0003 detection. Inside a git work tree → `repo`, registered at its canonical top level (a subdirectory
    * registers its repository: otherwise worktrees `<repo>/../.ccx-worktrees` would land inside the checkout).
-   * Else a folder with at least one child git repository → `workspace` at the folder's realpath.
+   * Any other folder → `workspace` at its realpath: claude runs there, with the git repositories inside it, if any.
    */
   private async classify(path: string): Promise<{ path: string; kind: ProjectKind }> {
     if (!isAbsolute(path)) throw new CcxError("bad_request", `repoPath must be absolute: ${path}`);
@@ -392,8 +397,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     // A linked worktree (made outside ccx, e.g. `git worktree add ../repo-feature`) registers its main repository:
     // one project per repository; open the worktree itself with CreateThreadRequest.worktreePath.
     if (top) return { path: checkoutOf(top)?.main ?? top, kind: "repo" };
-    if (listChildRepos(real).length > 0) return { path: real, kind: "workspace" };
-    throw new CcxError("bad_request", `${path} is neither a git repository nor a folder of git repositories`);
+    if (!statSync(real).isDirectory()) throw new CcxError("bad_request", `${path} is not a folder`);
+    if (dirname(real) === real) throw new CcxError("bad_request", "the whole disk cannot be a project");
+    // git is missing, or refuses this repository: as a plain folder its threads would all share one checkout.
+    if (existsSync(join(real, ".git"))) {
+      throw new CcxError("bad_request", `${path} is a git repository that git cannot read; try \`git status\` there`);
+    }
+    return { path: real, kind: "workspace" };
   }
 
   private async resolveProject(req: CreateThreadRequest): Promise<{ project: Project; created: boolean }> {

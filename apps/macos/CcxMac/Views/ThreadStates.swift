@@ -179,7 +179,7 @@ struct ProjectLanding: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: project.isWorkspace ? "square.stack.3d.up" : "folder")
+            Image(systemName: project.isWorkspace && !project.isPlainFolder ? "square.stack.3d.up" : "folder")
                 .font(.system(size: 24, weight: .light)).foregroundStyle(Chrome.textTertiary)
                 .frame(width: 56, height: 56)
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
@@ -200,7 +200,7 @@ struct ProjectLanding: View {
                 }
             }
             .padding(.top, 6)
-            if project.isWorkspace {
+            if project.isWorkspace, !project.isPlainFolder {
                 Text("A workspace holds several repositories. Claude's skills create a worktree (a lane) per repository as it needs one; they appear under the thread.")
                     .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).multilineTextAlignment(.center).frame(maxWidth: 440)
             }

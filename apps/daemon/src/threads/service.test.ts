@@ -130,8 +130,6 @@ describe("projects", () => {
     expect(events.map((e) => e.type)).toEqual(["project.created"]);
     await expectCode(svc.createProject({ repoPath: "relative" }), "bad_request");
     await expectCode(svc.createProject({ repoPath: join(repo, "nope") }), "not_found");
-    const plain = realpathSync(tempDir("plain-"));
-    await expectCode(svc.createProject({ repoPath: plain }), "bad_request");
   });
 });
 
@@ -1337,6 +1335,37 @@ describe("recovery (D29 lazy placeholders)", () => {
     expect(report.orphanWindows).toContain("stray");
     expect(await tmux.hasWindow("stray")).toBe(true);
     await tmux.killWindow("stray");
+  });
+});
+
+describe("any folder is a project", () => {
+  test("a folder without git: claude runs in it, and no worktree is made", async () => {
+    const dir = realpathSync(tempDir("svc-plain-"));
+    const { project, created } = await svc.createProject({ repoPath: dir });
+    expect([created, project.kind, project.repoPath]).toEqual([true, "workspace", dir]);
+    const { thread } = await svc.createThread({ projectId: project.id, title: "notes" });
+    expect([thread.cwd, thread.worktreePath, thread.branch]).toEqual([dir, undefined, undefined]);
+    await expectCode(svc.createThread({ projectId: project.id, title: "wt", worktree: true }), "bad_request");
+    await svc.deleteThread(thread.id, { force: false });
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  test("added again after git init it is a repository; the same project", async () => {
+    const dir = realpathSync(tempDir("svc-plain-"));
+    const { project } = await svc.createProject({ repoPath: dir });
+    git(dir, "init", "-q", "-b", "main");
+    const again = await svc.createProject({ repoPath: dir });
+    expect([again.created, again.project.id, again.project.kind]).toEqual([false, project.id, "repo"]);
+    expect(store.getProject(project.id)?.kind).toBe("repo");
+  });
+
+  test("a file, the whole disk, and a repository git cannot read are refused", async () => {
+    const dir = realpathSync(tempDir("svc-plain-"));
+    writeFileSync(join(dir, "a.txt"), "x");
+    await expectCode(svc.createProject({ repoPath: join(dir, "a.txt") }), "bad_request");
+    await expectCode(svc.createProject({ repoPath: "/" }), "bad_request");
+    writeFileSync(join(dir, ".git"), "gitdir: /nowhere\n");
+    await expectCode(svc.createProject({ repoPath: dir }), "bad_request");
   });
 });
 

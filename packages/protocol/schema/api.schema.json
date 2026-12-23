@@ -629,14 +629,14 @@
     },
     "CreateProjectRequest": {
       "title": "CreateProjectRequest",
-      "description": "POST /v1/projects. Registers a git repository or a workspace folder (a non-git folder containing git repositories, ADR 0003; detected automatically); answers 200 with the existing project if the path is already registered, else 201.",
+      "description": "POST /v1/projects. Registers a git repository or any other folder as a workspace (ADR 0003; detected automatically); a workspace that is a git repository by now becomes a `repo`; answers 200 with the existing project if the path is already registered, else 201.",
       "type": "object",
       "additionalProperties": false,
       "required": ["repoPath"],
       "properties": {
         "repoPath": {
           "type": "string",
-          "description": "Absolute path of a git repository (a subdirectory registers its repository) or of a workspace folder."
+          "description": "Absolute path of a git repository (a subdirectory registers its repository) or of any other folder."
         },
         "name": {
           "type": "string",

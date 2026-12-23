@@ -47,6 +47,7 @@ import type {
   ProcessIdentity,
   Project,
   ProjectDeletePreview,
+  ProjectKind,
   PromptRequest,
   PromptResponse,
   Session,
@@ -106,6 +107,7 @@ export interface StoreOptions {
 }
 
 export interface ProjectPatch {
+  kind?: ProjectKind;
   name?: string;
   pinned?: boolean;
 }
@@ -804,7 +806,7 @@ export interface DeleteThreadChoices {
 }
 
 export interface ThreadService {
-  /** Register a git repository (idempotent by repoPath: `created` false returns the existing project). */
+  /** Register a folder (idempotent by repoPath: `created` false returns the existing project). */
   createProject(req: CreateProjectRequest): Promise<CreateProjectResponse & { created: boolean }>;
   /** `origin.spawnedBy`: the calling thread of an MCP spawn (ADR 0002 D17 caps apply; see threads/mcp-caps.ts). */
   createThread(req: CreateThreadRequest, origin?: SpawnOrigin): Promise<CreateThreadResponse>;

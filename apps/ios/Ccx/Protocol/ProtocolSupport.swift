@@ -179,6 +179,8 @@ extension Thread {
 
 extension Project {
     var isWorkspace: Bool { kind == .workspace }
+    /// No git here: neither a repository nor any inside it.
+    var isPlainFolder: Bool { isWorkspace && childRepoCount == 0 }
 }
 
 extension Lane {
@@ -429,7 +431,7 @@ extension Project {
         var parts: [String] = []
         if repos > 0 { parts.append("\(repos) repo\(repos == 1 ? "" : "s")") }
         if !own.isEmpty { parts.append("\(own.count) lane\(own.count == 1 ? "" : "s")") }
-        return parts.isEmpty ? "workspace" : parts.joined(separator: " · ")
+        return parts.isEmpty ? (isPlainFolder ? "no git" : "workspace") : parts.joined(separator: " · ")
     }
 }
 

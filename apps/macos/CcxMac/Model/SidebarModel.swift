@@ -368,7 +368,7 @@ struct SidebarModel: Equatable, Sendable {
     static func subtitle(_ p: Project, threads: [CcxThread], lanes: [Lane]) -> String {
         if p.isWorkspace {
             let repos = p.childRepoCount ?? p.childRepos?.count ?? Set(lanes.filter { $0.projectID == p.id }.map(\.repoName)).count
-            return repos > 0 ? "\(repos) repo\(repos == 1 ? "" : "s")" : "workspace"
+            return repos > 0 ? "\(repos) repo\(repos == 1 ? "" : "s")" : p.isPlainFolder ? "no git" : "workspace"
         }
         let main = threads.filter { ($0.worktreePath ?? "").isEmpty && !($0.branch ?? "").isEmpty }
             .max { $0.updatedAt < $1.updatedAt }

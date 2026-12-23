@@ -965,7 +965,9 @@ final class AppModel {
             return
         }
         if kind == .worktree, store.project(pid)?.isWorkspace == true {
-            store.info("In a workspace, Claude's skills create a worktree per repository when needed. Start a Claude thread instead.")
+            store.info(store.project(pid)?.isPlainFolder == true
+                ? "Worktrees need git. After git init, add this folder again."
+                : "In a workspace, Claude's skills create a worktree per repository when needed. Start a Claude thread instead.")
             return
         }
         if kind == .worktree, daemon.supports("branches") {
@@ -1251,7 +1253,7 @@ final class AppModel {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         panel.prompt = "Add Project"
-        panel.message = "Choose a git repository, or a folder of repositories."
+        panel.message = "Choose a folder. In a git repository, threads can have a worktree each."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await addProject(path: url.path) }
     }

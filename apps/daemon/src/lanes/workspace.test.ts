@@ -113,8 +113,8 @@ describe("workspace projects", () => {
     expect(project).toMatchObject({ name: "acme", repoPath: acme, kind: "workspace" });
     // A child repo itself is still a plain repo project.
     expect((await svc.createProject({ repoPath: join(acme, "web") })).project.kind).toBe("repo");
-    // A folder with no repos at all is refused.
-    await expectCode(svc.createProject({ repoPath: join(acme, "shared") }), "bad_request");
+    // So is a folder with no repos at all.
+    expect((await svc.createProject({ repoPath: join(acme, "shared") })).project.kind).toBe("workspace");
   });
 
   test("a workspace thread runs claude at the root with no ccx worktree or branch; fork shares it; delete touches nothing", async () => {
