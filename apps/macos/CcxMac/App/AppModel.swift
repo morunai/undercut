@@ -1064,7 +1064,7 @@ final class AppModel {
         if kind == .worktree, store.project(pid)?.isWorkspace == true {
             store.info(store.project(pid)?.isPlainFolder == true
                 ? "Worktrees need git. After git init, add this folder again."
-                : "In a workspace, Claude's skills create a worktree per repository when needed. Start a Claude thread instead.")
+                : "This folder holds several repositories, so its threads run in the folder itself. For a thread with its own worktree, add the repository as its own project.")
             return
         }
         if kind == .worktree, daemon.supports("branches") {

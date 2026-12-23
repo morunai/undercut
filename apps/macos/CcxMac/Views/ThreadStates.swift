@@ -201,7 +201,7 @@ struct ProjectLanding: View {
             }
             .padding(.top, 6)
             if project.isWorkspace, !project.isPlainFolder {
-                Text("A workspace holds several repositories. Claude's skills create a worktree (a lane) per repository as it needs one; they appear under the thread.")
+                Text("This folder holds several repositories, so threads here run in the folder itself. For a thread with its own worktree, add the repository as its own project. Worktrees that Claude makes itself show up under the thread as lanes.")
                     .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).multilineTextAlignment(.center).frame(maxWidth: 440)
             }
         }
