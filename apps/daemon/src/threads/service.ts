@@ -123,7 +123,7 @@ import {
   terminalClaudes,
 } from "./foreground";
 import { ThreadGroups } from "./groups";
-import { forkSourceSession, type LaunchContext, threadCwd } from "./launch";
+import { dropPromptFile, forkSourceSession, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
 import { claudeGone } from "./monitor";
@@ -829,6 +829,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     try {
       this.deps.store.insertThread(thread, record);
     } catch (err) {
+      dropPromptFile(spec);
       await undo().catch((e) => this.deps.log?.(`rollback of ${thread.id} failed`, e));
       throw err;
     }
@@ -840,6 +841,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         return this.storePaneRef(thread.id, false);
       });
     } catch (err) {
+      dropPromptFile(spec);
       this.deps.store.deleteThread(thread.id);
       await undo().catch((e) => this.deps.log?.(`rollback of ${thread.id} failed`, e));
       throw err;
@@ -1303,17 +1305,22 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const cleared = this.deps.store.updateThread(thread.id, { claudeRunning: false });
       this.deps.bus.publish("thread.updated", { thread: cleared }, thread.id);
     }
-    await folderGate().require(spec.cwd);
-    if (!existsSync(spec.cwd)) {
-      throw new CcxError("conflict", `worktree ${spec.cwd} of thread ${thread.id} no longer exists`);
-    }
-    await this.deps.tmux.ensureSession();
-    await beforeLaunch?.();
-    if (win.kind === "missing") {
-      await this.deps.tmux.newWindow(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
-    } else {
-      // A live pane here is a placeholder (lazy or legacy dormant): replace it; a dead pane is respawned.
-      await this.deps.tmux.respawnPane(win.paneId, spec, { kill: win.kind !== "dead" });
+    try {
+      await folderGate().require(spec.cwd);
+      if (!existsSync(spec.cwd)) {
+        throw new CcxError("conflict", `worktree ${spec.cwd} of thread ${thread.id} no longer exists`);
+      }
+      await this.deps.tmux.ensureSession();
+      await beforeLaunch?.();
+      if (win.kind === "missing") {
+        await this.deps.tmux.newWindow(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
+      } else {
+        // A live pane here is a placeholder (lazy or legacy dormant): replace it; a dead pane is respawned.
+        await this.deps.tmux.respawnPane(win.paneId, spec, { kill: win.kind !== "dead" });
+      }
+    } catch (err) {
+      dropPromptFile(spec);
+      throw err;
     }
     this.afterStart(thread.id);
   }

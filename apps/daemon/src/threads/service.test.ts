@@ -5,7 +5,17 @@
  */
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Thread } from "@ccx/protocol";
 import { setFolderGate } from "../access";
@@ -1354,6 +1364,24 @@ describe("recovery (D29 lazy placeholders)", () => {
     await waitFor(async () => (await tmux.listWindows()).find((w) => w.name === thread.id)?.paneDead);
     await svc.openThread(thread.id);
     await waitFor(async () => ((await screen(thread.id)).match(/fake-claude args: --resume s9/g)?.length ?? 0) >= 2);
+  });
+
+  test("a dormant thread's first prompt may be longer than the tmux command line", async () => {
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
+    svc.sessionStarted({ id: "s8", threadId: thread.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
+    await tmux.killWindow(thread.id);
+    await recovery().reconcile();
+    const text = `${"Tiếng Việt ".repeat(1000)} end of the long prompt`;
+    const prompts = join(home, "prompts");
+    // A launch that fails leaves no prompt file behind.
+    const wt = thread.worktreePath as string;
+    renameSync(wt, `${wt}-away`);
+    await expectCode(svc.sendPrompt(thread.id, { text }), "conflict");
+    expect(readdirSync(prompts)).toEqual([]);
+    renameSync(`${wt}-away`, wt);
+    expect(await svc.sendPrompt(thread.id, { text })).toEqual({ ok: true, delivery: "launched" });
+    await until(thread.id, "end of the long prompt");
+    expect(readdirSync(prompts)).toEqual([]);
   });
 
   test("a session quit before its first message (no transcript) is not resumed: open starts a new one", async () => {

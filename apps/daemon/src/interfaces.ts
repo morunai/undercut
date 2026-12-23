@@ -787,6 +787,8 @@ export interface LaunchSpec {
   /** D27: also spelled into cmd as `env CCX_THREAD_ID=… CCX_DAEMON_URL=… CCX_HOME=…` (never the token). */
   env: Env;
   cmd: readonly string[];
+  /** A prompt too long for the command line (threads/launch.ts): cmd reads and deletes it, else dropPromptFile. */
+  promptFile?: string;
 }
 
 /** Who asked for a new thread: absent = the user (CLI, desktop, iOS); `spawnedBy` = an MCP call from that thread. */
