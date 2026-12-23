@@ -20,7 +20,8 @@ struct FindBar: View {
                              focusRequest: history.focusRequest, accessibilityId: "find.field",
                              onSubmit: { shift in shift ? history.previous() : history.next() },
                              onEscape: { close() })
-                    .frame(width: 190, height: 18)
+                    // Narrower in a narrow split pane, so the bar is not cut off at its left.
+                    .frame(minWidth: 80, maxWidth: 190).frame(height: 18)
                     .onChange(of: history.query) { history.search() }
                 if history.searching { ProgressView().controlSize(.mini) }
                 Text(history.countText)
