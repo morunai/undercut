@@ -208,6 +208,35 @@ final class TabSelectionTests: XCTestCase {
         return model
     }
 
+    /// A project in Desktop or Documents: macOS asks first, and adding it goes on by itself once that is answered.
+    func testAddingAProjectWaitsForTheFolderPrompt() async {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        func waiting(_ what: String) -> any Error {
+            DaemonClientError.http(status: 503, code: "unavailable", message: "ccx is \(what) your Desktop folder: answer the macOS prompt and try again")
+        }
+        let api = FakeAPI()
+        api.createProjectErrors = [waiting("waiting for access to"), waiting("waiting for access to")]
+        let m = AppModel(config: config, api: api, defaults: scratchDefaults())
+        m.store.folderPromptWait = (.milliseconds(5), .seconds(5))
+        await m.addProject(path: "/Users/me/Desktop/app")
+        XCTAssertEqual(api.calls.filter { $0.hasPrefix("createProject") }.count, 3)
+        XCTAssertEqual(m.focusedProjectId, "prj_1")
+        XCTAssertEqual(m.projectLanding, "prj_1")
+        XCTAssertNil(m.store.toast, "the note that it waits goes when it is added")
+
+        // Denied, or never answered: said as before.
+        for (errors, limit) in [([waiting("not allowed to access")], Duration.seconds(5)), (Array(repeating: waiting("waiting for access to"), count: 50), .milliseconds(20))] {
+            let api = FakeAPI()
+            api.createProjectErrors = errors
+            let m = AppModel(config: config, api: api, defaults: scratchDefaults())
+            m.store.folderPromptWait = (.milliseconds(5), limit)
+            await m.addProject(path: "/Users/me/Desktop/app")
+            XCTAssertNil(m.projectLanding)
+            XCTAssertEqual(m.store.toast?.kind, .error)
+            XCTAssertTrue(m.store.toast?.message.hasPrefix("Couldn't add the project.") == true)
+        }
+    }
+
     func testATabIsNeverInBothPanes() {
         let m = model()
         m.toggleSplit()

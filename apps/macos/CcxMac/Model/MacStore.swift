@@ -770,13 +770,31 @@ final class MacStore {
         if case DaemonClientError.http(503, _, _) = error { onUnavailable?() }
     }
 
+    /// How often, and for how long, adding a project is tried again while macOS asks about its folder.
+    var folderPromptWait: (retry: Duration, limit: Duration) = (.seconds(1), .seconds(90))
+
     func addProject(path: String) async -> Project? {
         var project: Project?
+        var waiting: UUID?
+        let deadline = ContinuousClock.now + folderPromptWait.limit
         await run("Couldn't add the project") {
-            let p = try await api.createProject(path: path, name: nil)
-            apply(.projectUpserted(p))
-            project = p
+            while project == nil {
+                do {
+                    let p = try await api.createProject(path: path, name: nil)
+                    apply(.projectUpserted(p))
+                    project = p
+                } catch let DaemonClientError.http(503, _, message?)
+                    where message.contains("waiting for access") && ContinuousClock.now < deadline {
+                    // In Desktop, Documents and the like macOS asks first: it goes on by itself once that is answered.
+                    if waiting == nil {
+                        info("Waiting for access to the folder. Answer the macOS prompt.")
+                        waiting = toast?.id
+                    }
+                    try await Task.sleep(for: folderPromptWait.retry)
+                }
+            }
         }
+        if project != nil, let waiting, toast?.id == waiting { toast = nil }
         return project
     }
 
