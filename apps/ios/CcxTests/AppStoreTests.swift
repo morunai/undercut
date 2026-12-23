@@ -266,8 +266,8 @@ struct AppStoreTests {
 
     @Test func unknownPermissionIsRefusedWithoutCallingTheDaemon() async {
         let store = AppStore(client: FlakyClient())
-        let ok = await store.resolve("prm_x", .allow)
-        #expect(!ok)
+        let held = await store.resolve("prm_x", .allow)
+        #expect(held == nil)
         #expect(store.lastError?.contains("already answered") == true)
     }
 
@@ -276,7 +276,7 @@ struct AppStoreTests {
         let store = AppStore(client: client)
         let task = Task { await store.run() }
         for _ in 0..<100 where store.state.permissions.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(await store.resolve(MockFixture.IDs.lazyPermission, .deny))
+        #expect(await store.resolve(MockFixture.IDs.lazyPermission, .deny) == .deny)
         #expect(await client.currentState.permissions.isEmpty)
         task.cancel()
     }
