@@ -482,6 +482,11 @@ final class PresentationRulesTests: XCTestCase {
             "problems": [["code": "tailscale_missing", "message": "Tailscale is not installed"]]])
         let advice = PairingModel.advice(r)
         XCTAssertEqual(advice.first?.action, .downloadTailscale)
+        let withoutCommand = Fixtures.decode(PairingReachability.self, [
+            "ok": false, "listening": ["127.0.0.1", "100.64.0.1"], "hosts": [],
+            "tailscale": ["enabled": true, "installed": false, "running": true, "ips": ["100.64.0.1"], "listening": true],
+            "problems": []])
+        XCTAssertEqual(PairingModel.advice(withoutCommand).first?.title, "Tailscale's command is missing")
         XCTAssertNotNil(PairingModel.qrImage("ccx-pair:v1:abc", size: 150))
     }
 
