@@ -117,6 +117,15 @@ describe("WorktreeManager (real git)", () => {
     expect(existsSync(join(root, "wt", "bad"))).toBe(false);
   });
 
+  test("add in a repository with no commit yet says so", async () => {
+    const empty = join(root, "empty");
+    mkdirSync(empty);
+    git(empty, "init", "-q", "-b", "main");
+    const err = await expectCcxError(wm.add(empty, "x", join(root, "wt", "x"), { baseRef: "main" }), "conflict");
+    expect(err.message).toContain("no commit yet");
+    expect(existsSync(join(root, "wt", "x"))).toBe(false);
+  });
+
   test("add keeps the worktree when a post-checkout hook fails", async () => {
     const hooks = join(repo, ".git", "hooks");
     mkdirSync(hooks, { recursive: true });
