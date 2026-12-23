@@ -17,7 +17,7 @@ final class ChromeTests: XCTestCase {
     func testTabsScrollWhereTheyDoNotFit() {
         XCTAssertFalse(TabBarView.scrolls(tabs: 6, width: 956), "the default window")
         XCTAssertTrue(TabBarView.scrolls(tabs: 6, width: 636), "with the Info panel open")
-        XCTAssertFalse(TabBarView.scrolls(tabs: 4, width: 636))
+        XCTAssertFalse(TabBarView.scrolls(tabs: 3, width: 636))
         XCTAssertTrue(TabBarView.scrolls(tabs: 5, width: 600), "the smallest window")
         XCTAssertTrue(TabBarView.scrolls(tabs: 5, width: 700, sidebarHidden: true))
         XCTAssertTrue(TabBarView.scrolls(tabs: 7, width: 3000), "past a handful, as before")

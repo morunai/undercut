@@ -8,13 +8,14 @@ struct TabBarView: View {
     /// The window fills the screen: no traffic lights to keep clear of.
     @State private var fullScreen = false
 
-    /// Whether the tabs scroll: past a handful, and before that when the bar has less than about 110 pt for each
-    /// (a narrow window, the Info panel open). `width` is the whole bar's, 0 before it is measured.
+    /// Whether the tabs scroll: past a handful, and before that when the bar has less than about 130 pt for each
+    /// (a narrow window, the Info panel open): with less, only a letter or two of a title is left.
+    /// `width` is the whole bar's, 0 before it is measured.
     static func scrolls(tabs: Int, width: CGFloat, sidebarHidden: Bool = false) -> Bool {
         if tabs > 6 { return true }
         // Beside the tabs: +, the room to drag the window, the Info button; with the sidebar hidden also its button.
         let room = width - 138 - (sidebarHidden ? 110 : 0)
-        return width > 0 && CGFloat(tabs) * 110 > max(room, 0)
+        return width > 0 && CGFloat(tabs) * 130 > max(room, 0)
     }
 
     private var scrolls: Bool {

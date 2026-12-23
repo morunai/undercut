@@ -328,7 +328,8 @@ struct Banner<Actions: View>: View {
                 }
             }
             Spacer(minLength: 8)
-            actions
+            // The words get shorter in a narrow window, never the buttons of the slim row.
+            if compact { actions.fixedSize() } else { actions }
         }
         .controlSize(.small)
         .modifier(BannerCard(tint: tint))
