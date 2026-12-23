@@ -45,7 +45,8 @@ struct Inbox: Equatable, Sendable {
     /// Longest running first, each followed by the running threads it started.
     var running: [RunningThread] = []
 
-    var needsYou: [InboxItem] { items.filter { $0.kind != .finished } }
+    /// Longest waiting first: a new request goes below the others, so no button moves under the pointer.
+    var needsYou: [InboxItem] { items.filter { $0.kind != .finished }.reversed() }
     var finished: [InboxItem] { items.filter { $0.kind == .finished } }
     var isEmpty: Bool { items.isEmpty && running.isEmpty }
 
