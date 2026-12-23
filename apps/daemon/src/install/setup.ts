@@ -160,6 +160,12 @@ export function plistEnvironment(plist: string): Record<string, string> {
   return out;
 }
 
+/** The plist's AssociatedBundleIdentifiers (valid ids only). */
+function plistBundleIds(plist: string): string[] {
+  const block = /<key>AssociatedBundleIdentifiers<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(plist)?.[1] ?? "";
+  return [...block.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1] as string).filter(isBundleId);
+}
+
 function plistLabel(plist: string): string | undefined {
   return /<key>Label<\/key>\s*<string>([^<]*)<\/string>/.exec(plist)?.[1];
 }
@@ -581,6 +587,8 @@ async function runSetupSteps(o: SetupOptions, deps: SetupDeps): Promise<SetupRep
     const value = o.settings?.[key] !== undefined ? o.settings[key] : kept[key];
     if (value) settings[key] = value;
   }
+  // No id given or found (setup run from a terminal): keep the app the installed agent names.
+  const bundleIds = bundleId !== undefined ? [bundleId] : before ? plistBundleIds(before) : [];
   let helper: SetupReport["helper"];
   if (o.source.kind === "binary" && o.platform === "darwin" && (o.helper ?? label === LAUNCH_AGENT_LABEL)) {
     try {
@@ -599,7 +607,7 @@ async function runSetupSteps(o: SetupOptions, deps: SetupDeps): Promise<SetupRep
     label,
     settings,
     ...(o.port !== 47800 ? { port: o.port } : {}),
-    ...(bundleId ? { associatedBundleIds: [bundleId] } : {}),
+    ...(bundleIds.length ? { associatedBundleIds: bundleIds } : {}),
   });
   let plistStatus: StepStatus = "unchanged";
   if (before !== plist) {

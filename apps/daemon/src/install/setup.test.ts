@@ -387,6 +387,13 @@ describe("ccx setup", () => {
     expect(plist).toMatch(/<key>AssociatedBundleIdentifiers<\/key>\s*<array>\s*<string>dev\.ccx\.mac<\/string>/);
     if (process.platform === "darwin") expect(spawnSync("plutil", ["-lint", launchAgentPath(w.home)]).status).toBe(0);
 
+    // `ccx setup` typed in a terminal (a binary outside any app): the agent keeps naming the app, no restart.
+    w.calls.length = 0;
+    const again = await runSetup(w.opts, w.deps);
+    expect(readFileSync(launchAgentPath(w.home), "utf8")).toBe(plist);
+    expect(again.launchAgent.status).toBe("unchanged");
+    expect(verbs(w.calls)).not.toContain("bootout");
+
     // An explicit id wins; an invalid one is never written.
     await runSetup({ ...w.opts, appBundleId: "com.example.other" }, w.deps);
     expect(readFileSync(launchAgentPath(w.home), "utf8")).toContain("<string>com.example.other</string>");
