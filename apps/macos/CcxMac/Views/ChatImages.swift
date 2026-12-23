@@ -150,9 +150,20 @@ struct FileChips: View {
 }
 
 extension AppModel {
+    /// In another Mac's window `localhost` is that Mac, as in its terminals: the address to open in its place.
+    func addressOnItsMac(_ link: URL) -> URL? {
+        guard let remote, let there = TerminalSession.linkToOpen(link.absoluteString, remoteHost: remote.host),
+              there.absoluteString != link.absoluteString else { return nil }
+        return there
+    }
+
     /// A link in the chat: Claude often names files by their path in the project.
     func openChatLink(_ link: URL, threadId: String) -> OpenURLAction.Result {
-        if LinkRule.opens(link) { return .systemAction }
+        if LinkRule.opens(link) {
+            guard let there = addressOnItsMac(link) else { return .systemAction }
+            NSWorkspace.shared.open(there)
+            return .handled
+        }
         // Another app's or a server's address: not a path, and not opened unseen.
         if link.absoluteString.contains("://") && !link.isFileURL {
             store.toast = LinkRule.asks(link)
