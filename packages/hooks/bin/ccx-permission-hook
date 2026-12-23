@@ -59,9 +59,17 @@ esac
 
 headers="Authorization: Bearer $token
 X-Ccx-Thread-Id: $thread_id"
-case ${TMUX_PANE-} in
-  %[0-9]*) case ${TMUX_PANE#%} in *[!0-9]*) ;; *) headers="$headers
+# A pane only of ccx's own tmux server: pane ids restart at %0 on every
+# server, so one from the user's own tmux would match some ccx thread.
+tmux_socket=${TMUX-}
+tmux_socket=${tmux_socket%%,*}
+case ${tmux_socket##*/} in
+  "${CCX_TMUX_SOCKET:-ccx}")
+    case ${TMUX_PANE-} in
+      %[0-9]*) case ${TMUX_PANE#%} in *[!0-9]*) ;; *) headers="$headers
 X-Ccx-Tmux-Pane: $TMUX_PANE" ;; esac ;;
+    esac
+    ;;
 esac
 case ${PPID-} in
   '' | *[!0-9]*) ;;
