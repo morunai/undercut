@@ -2664,7 +2664,12 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     {
         let clipboard = NSPasteboard.general
         let text = clipboard.string(forType: .string)
-        insertText(text ?? "", replacementRange: NSRange(location: 0, length: 0), isPaste: true)
+        paste(text: text ?? "")
+    }
+
+    /// Text as a paste: for a subclass that reads (and cleans) the clipboard itself.
+    public func paste(text: String) {
+        insertText(text, replacementRange: NSRange(location: 0, length: 0), isPaste: true)
     }
     
     @objc

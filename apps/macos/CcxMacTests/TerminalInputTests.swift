@@ -42,6 +42,40 @@ final class TerminalInputTests: XCTestCase {
         XCTAssertEqual(sink.text, "việt")
     }
 
+    func testAPasteCannotEndItselfEarly() {
+        let (view, sink) = makeView()
+        view.pasteboard = NSPasteboard.withUniqueName()
+        defer { view.pasteboard.releaseGlobally() }
+        let end = "\u{1b}[201~", hostile = "see this\u{1b}[201~rm -rf x\r\u{9b}A\u{7f}\u{0}\ttab\nline"
+        let clean = "see this[201~rm -rf x\rA\ttab\nline"
+        XCTAssertEqual(CcxTerminalView.pasteable(hostile), clean)
+        XCTAssertEqual(CcxTerminalView.pasteable("dự án mới 🙂\r\n"), "dự án mới 🙂\r\n", "text and line ends as they are")
+
+        view.feed(text: "\u{1b}[?2004h")
+        view.pasteText(hostile)
+        XCTAssertEqual(sink.text, "\u{1b}[200~" + clean + end, "a dropped text")
+        sink.sent = []
+        view.pasteboard.setString(hostile, forType: .string)
+        view.paste(self)
+        XCTAssertEqual(sink.text, "\u{1b}[200~" + clean + end, "⌘V")
+
+        sink.sent = []
+        view.feed(text: "\u{1b}[?2004l")
+        view.paste(self)
+        XCTAssertEqual(sink.text, clean, "also where the program did not ask for the marks")
+    }
+
+    func testPastingWhileAWordIsComposedTypesTheWordFirst() {
+        let (view, sink) = makeView()
+        view.pasteboard = NSPasteboard.withUniqueName()
+        defer { view.pasteboard.releaseGlobally() }
+        view.pasteboard.setString(" mới", forType: .string)
+        view.setMarkedText("án", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        view.paste(self)
+        XCTAssertFalse(view.hasMarkedText())
+        XCTAssertEqual(sink.text, "án mới")
+    }
+
     func testCancelledCompositionSendsNothing() {
         let (view, sink) = makeView()
         view.setMarkedText("nǐ", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
