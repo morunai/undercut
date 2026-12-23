@@ -489,7 +489,7 @@ final class CcxTerminalView: TerminalView {
     override func becomeFirstResponder() -> Bool {
         guard InputCapture.shared.allowsInput(to: self) else {
             // AppKit then makes the window first responder: give the keyboard back to the overlay's field.
-            DispatchQueue.main.async { InputCapture.shared.topField?.takeFocus() }
+            DispatchQueue.main.async { [weak self] in InputCapture.shared.topField(in: self?.window, for: self)?.takeFocus() }
             return false
         }
         return super.becomeFirstResponder()
@@ -524,7 +524,7 @@ final class CcxTerminalView: TerminalView {
     }
 
     override func paste(_ sender: Any) {
-        if InputCapture.shared.isCaptured(in: window) {
+        if !InputCapture.shared.allowsInput(to: self) {
             _ = InputCapture.shared.interceptText(NSPasteboard.general.string(forType: .string) ?? "", from: self)
             return
         }
