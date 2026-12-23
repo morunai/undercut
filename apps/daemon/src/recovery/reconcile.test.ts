@@ -13,6 +13,7 @@ import { makeAgent, makeProject, makeSession, makeThread } from "../store/fixtur
 import { tempDir } from "../testing";
 import type { LaunchContext } from "../threads/launch";
 import { terminalPaths } from "../threads/terminal";
+import { unreadAfter } from "../threads/unread";
 import { type CliTmuxServer, createTmuxServer } from "../tmux/server";
 import { killTestServer, privateSocket, tmuxRaw, waitUntil, writeFakeTui } from "../tmux/testkit";
 import { createRecovery, type RecoveryDeps } from "./reconcile";
@@ -42,7 +43,8 @@ function threadsDep(): RecoveryDeps["threads"] {
   return {
     setStatus(id: string, status: ThreadStatus) {
       const before = store.getThread(id);
-      const thread = store.updateThread(id, { status });
+      const unread = before ? unreadAfter(before, status, Date.now()) : undefined;
+      const thread = store.updateThread(id, { status, ...(unread !== undefined ? { unread } : {}) });
       if (before && before.status !== status) {
         bus.publish("thread.status", { threadId: id, status, previousStatus: before.status }, id);
       }
@@ -209,6 +211,9 @@ describe("lazy recovery (D29)", () => {
     expect(await tmux.hasWindow("thr_gone")).toBe(true);
     expect(store.getThread(ids.idle)?.status).toBe("exited");
     expect(store.getThread(ids.idle)?.exitCode).toBe(3);
+    // It crashed while no daemon ran: told as such.
+    expect(store.getThread(ids.idle)?.lastExit).toMatchObject({ what: "claude", code: 3 });
+    expect(store.getThread(ids.idle)?.unread).toBeDefined();
     expect(store.getThread(ids.pendingFork)?.status).toBe("dormant");
     expect(dormantMarks).toContain(ids.pendingFork);
     // The pinned thread's claude is alive: its agent is left alone; the others are handed to the agents module.

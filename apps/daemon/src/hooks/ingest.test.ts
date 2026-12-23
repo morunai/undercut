@@ -486,6 +486,21 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     await waiting;
   });
 
+  test("Notification: an MCP elicitation dialog needs input; an unknown type changes nothing", async () => {
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "go" });
+    await hook("Notification", { notification_type: "something_new" });
+    expect(thread().status).toBe("working");
+    await hook("Notification", { notification_type: "elicitation_dialog" });
+    expect(thread().status).toBe("needs_input");
+    await hook("PostToolUse", { tool_name: "mcp__x__ask", tool_input: {} });
+    expect(thread().status).toBe("working");
+    // Not a turn: an idle thread stays idle.
+    await hook("Stop", {});
+    await hook("Notification", { notification_type: "elicitation_dialog" });
+    expect(thread().status).toBe("idle");
+  });
+
   test("a request the user's setting answers: yes at once, no card, the thread works on", async () => {
     const asked: unknown[] = [];
     setup({ allowsUnasked: (t, r) => asked.push([t.id, r.toolName, r.permissionMode]) > 0 });

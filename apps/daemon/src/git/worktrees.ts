@@ -84,7 +84,16 @@ class CliWorktreeManager implements WorktreeManager {
       const base = opts.baseRef ?? "HEAD";
       if (base.startsWith("-")) throw new CcxError("bad_request", `invalid base ref "${base}"`);
       const verify = await this.git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${base}^{commit}`]);
-      if (verify.code !== 0) throw new CcxError("not_found", `base ref ${base} not found`);
+      if (verify.code !== 0) {
+        const born = await this.git(repo, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+        if (born.code !== 0) {
+          throw new CcxError(
+            "conflict",
+            "This repository has no commit yet. Make a first commit, then a thread can have its own worktree.",
+          );
+        }
+        throw new CcxError("not_found", `base ref ${base} not found`);
+      }
       // --track: a local branch that follows the remote-tracking branch `base` (its upstream).
       args = opts.track
         ? ["worktree", "add", "--track", "-b", branch, "--", target, `refs/remotes/${base}`]

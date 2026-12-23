@@ -412,6 +412,7 @@ export function createFetchHandler(deps: HttpDeps) {
       const protocol = selectSubprotocol(req.headers.get("sec-websocket-protocol"));
       const data: WsData = {
         since: parseSince(url.searchParams.get(WS_SINCE_PARAM)),
+        ...(local ? {} : { remote: true }),
         ...(cred.kind === "device" ? { deviceId: cred.deviceId } : {}),
       };
       const ok = server.upgrade(req, { data, headers: protocol ? { "sec-websocket-protocol": protocol } : {} });
@@ -858,7 +859,7 @@ export function createFetchHandler(deps: HttpDeps) {
     if (!local && deps.peerCheck) {
       const verdict = await deps.peerCheck(addr).catch((): PeerVerdict => "unavailable");
       if (verdict === "forbidden")
-        return errorResponse(new CcxError("forbidden", "this Tailscale peer is not allowed"));
+        return errorResponse(new CcxError("peer_forbidden", "this Tailscale peer is not allowed"));
       if (verdict === "unavailable") {
         return errorResponse(new CcxError("unavailable", "cannot verify the Tailscale peer"), { "retry-after": "5" });
       }

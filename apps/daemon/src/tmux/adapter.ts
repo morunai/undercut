@@ -98,6 +98,7 @@ const LIST_FORMAT = [
   "#{window_id}",
   "#{pane_id}",
   "#{pane_dead_status}",
+  "#{pane_dead_signal}",
   `#{${LAZY_OPTION}}`,
   `#{${KIND_OPTION}}`,
   // Legacy dormant placeholder (threads/launch.ts dormantCommand), 1 or 0, never free text: the start command must
@@ -138,7 +139,8 @@ export interface TmuxOverview {
 /** One line of `list-windows -F LIST_FORMAT`; undefined for the session's own placeholder window. */
 function parseWindow(line: string): CcxTmuxWindowInfo | undefined {
   if (!line) return undefined;
-  const [index, dead, pid, command, windowId, paneId, deadStatus, lazy, kind, dormant, ...rest] = line.split("\t");
+  const [index, dead, pid, command, windowId, paneId, deadStatus, deadSignal, lazy, kind, dormant, ...rest] =
+    line.split("\t");
   const name = rest.join("\t");
   if (name === TMUX_PLACEHOLDER_WINDOW) return undefined;
   const panePid = Number(pid);
@@ -165,6 +167,9 @@ function parseWindow(line: string): CcxTmuxWindowInfo | undefined {
     ...(windowId ? { windowId } : {}),
     ...(paneId ? { paneId } : {}),
     ...(paneDead && deadStatus !== "" && Number.isInteger(status) ? { paneDeadStatus: status } : {}),
+    ...(paneDead && deadSignal && /^[a-z0-9]{1,16}$/i.test(deadSignal)
+      ? { paneDeadSignal: deadSignal.toLowerCase() }
+      : {}),
   };
 }
 

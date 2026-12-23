@@ -183,6 +183,28 @@ test("a new token for the Mac's own clients leaves paired devices connected", as
   device.ws.close();
 });
 
+test("a paired device hears of no other device's pairing or revocation; the Mac's own clients do", async () => {
+  const { token } = await pairDevice("Listener");
+  const open = async (key: string) => {
+    const ws = new WebSocket(`${base.replace("http", "ws")}${ROUTES.events.path}`, {
+      headers: { authorization: `Bearer ${key}` },
+    } as never);
+    const types: string[] = [];
+    ws.addEventListener("message", (m) => types.push((JSON.parse(String(m.data)) as { type: string }).type));
+    while (types.length === 0) await Bun.sleep(5);
+    return { ws, types };
+  };
+  const [own, device] = [await open(TOKEN), await open(token)];
+  const other = await pairDevice("Other");
+  expect((await call("DELETE", routePath("revokeDevice", { id: other.deviceId }))).status).toBe(200);
+  while (!own.types.includes("device.revoked")) await Bun.sleep(5);
+  await Bun.sleep(50);
+  expect(own.types).toEqual(expect.arrayContaining(["pairing.requested", "pairing.resolved", "device.revoked"]));
+  expect(device.types.filter((t) => t.startsWith("pairing.") || t === "device.revoked")).toEqual([]);
+  own.ws.close();
+  device.ws.close();
+});
+
 describe("pairing on the Tailscale listener", () => {
   test("claim works without auth; administration does not exist there (404)", async () => {
     const p = makePairing();

@@ -775,11 +775,12 @@ public struct ErrorBody: Codable {
     }
 }
 
-/// HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict
-/// 409, branch_unmerged 409, worktree_dirty 409, writers_unknown 409 (ccx could not check
-/// which claude processes write a session: nothing was started), gone 410, payload_too_large
-/// 413, misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable
-/// 503 (ADR 0002 §9).
+/// HTTP status: bad_request 400, unauthorized 401, forbidden 403, peer_forbidden 403 (the
+/// Tailscale login of this device is not the Mac's own, nor one in CCX_TAILSCALE_LOGINS;
+/// older daemons send forbidden), not_found 404, conflict 409, branch_unmerged 409,
+/// worktree_dirty 409, writers_unknown 409 (ccx could not check which claude processes write
+/// a session: nothing was started), gone 410, payload_too_large 413, misdirected 421,
+/// rate_limited 429, internal 500, not_implemented 501, unavailable 503 (ADR 0002 §9).
 public enum ErrorCode: String, Codable {
     case badRequest = "bad_request"
     case branchUnmerged = "branch_unmerged"
@@ -791,6 +792,7 @@ public enum ErrorCode: String, Codable {
     case notFound = "not_found"
     case notImplemented = "not_implemented"
     case payloadTooLarge = "payload_too_large"
+    case peerForbidden = "peer_forbidden"
     case rateLimited = "rate_limited"
     case unauthorized = "unauthorized"
     case unavailable = "unavailable"
@@ -2126,6 +2128,9 @@ public struct LastExit: Codable {
     public let code: Int?
     /// Claude Code's SessionEnd reason when given (`exit`, `logout`, `prompt_input_exit`, …).
     public let reason: String?
+    /// The signal that ended the pane's process, by tmux's name for it (`segv`, `abrt`, `term`,
+    /// `kill`, …). Absent when it exited by itself or nothing says.
+    public let signal: String?
     /// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
     /// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
     public let what: RecoveryProcess
@@ -2134,13 +2139,15 @@ public struct LastExit: Codable {
         case at = "at"
         case code = "code"
         case reason = "reason"
+        case signal = "signal"
         case what = "what"
     }
 
-    public init(at: Int, code: Int?, reason: String?, what: RecoveryProcess) {
+    public init(at: Int, code: Int?, reason: String?, signal: String?, what: RecoveryProcess) {
         self.at = at
         self.code = code
         self.reason = reason
+        self.signal = signal
         self.what = what
     }
 }
@@ -3139,8 +3146,10 @@ public struct PairingPayload: Codable {
     }
 }
 
-/// Can a phone reach this daemon? `ok` when it listens on a Tailscale address. Show
-/// `problems` (in order) otherwise.
+/// Can a phone reach this daemon? `ok` when it listens on a Tailscale address and a
+/// `tailscale` CLI can check the phone. Show `problems` (in order) otherwise. Not `ok` with
+/// no problem, `tailscale.installed` false and `tailscale.listening` true: Tailscale is
+/// connected but its command-line tool cannot be found, so no phone can be checked.
 // MARK: - PairingReachability
 public struct PairingReachability: Codable {
     public let hosts: [PairingHost]
@@ -3225,7 +3234,7 @@ public struct PairingTailscale: Codable {
     public let dnsName: String?
     /// false when the daemon runs with CCX_TAILSCALE=off.
     public let enabled: Bool
-    /// The `tailscale` CLI was found.
+    /// The `tailscale` CLI was found (on PATH or inside Tailscale's app).
     public let installed: Bool
     /// This Mac's Tailscale IPv4 addresses.
     public let ips: [String]

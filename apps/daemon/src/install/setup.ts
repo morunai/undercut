@@ -236,8 +236,10 @@ function xml(s: string): string {
 }
 
 /**
- * Directories for the daemon's PATH: where claude/tmux/git are found now, plus the usual install dirs. A ccx
- * claude shim (setup run from a ccx terminal tab, whose PATH starts with `$CCX_HOME/shim`) is never one of them.
+ * Directories for the daemon's PATH: where claude/tmux/git are found now, the usual install dirs, then every other
+ * directory of the given PATH (a tool installed there later is found, and node from nvm and the like reaches
+ * Claude's hooks and MCP servers). A ccx claude shim (setup run from a ccx terminal tab, whose PATH starts with
+ * `$CCX_HOME/shim`) is never one of them.
  */
 export function daemonPath(home: string, path: string | undefined): string {
   const known = [join(home, ".local", "bin"), join(home, ".claude", "local"), join(home, ".bun", "bin")];
@@ -251,7 +253,7 @@ export function daemonPath(home: string, path: string | undefined): string {
       }
     }
   }
-  return [...new Set([...dirs, ...known.filter((d) => existsSync(d)), ...BASE_PATH])].join(":");
+  return [...new Set([...dirs, ...known.filter((d) => existsSync(d)), ...fromEnv, ...BASE_PATH])].join(":");
 }
 
 /** Reverse-DNS bundle identifier (what CFBundleIdentifier may contain). */

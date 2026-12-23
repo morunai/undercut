@@ -173,7 +173,7 @@ export class PtyWsHandler {
         data.size,
         (chunk) => {
           if (data.closed) return;
-          ws.sendBinary(chunk);
+          ws.sendBinary(chunk, data.remote === true);
           if (!data.held && ws.getBufferedAmount() > HOLD_BYTES) this.hold(ws, true);
         },
         { role: data.role, lineScroll: data.lineScroll, noOpen: data.noOpen },

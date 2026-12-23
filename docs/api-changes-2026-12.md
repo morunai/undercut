@@ -1875,3 +1875,10 @@ question to its answer, which is the label of the chosen option, several joined 
   build time. A daemon with a higher version, or with the same version and a later `builtAt`, is used as it is; a notice
   offers "Replace". The times are compared only when both are known: a running daemon that does not say when it was
   built counts as older, as before.
+
+## A device on another Tailscale account (`peer_forbidden`)
+
+- The remote listener refuses a device whose Tailscale login is not the Mac's own (nor one in `CCX_TAILSCALE_LOGINS`)
+  with 403 and the error code `peer_forbidden`, before any route. A phone can say "signed in to Tailscale with a
+  different account" instead of "That code didn't match". An older daemon sends `forbidden`; an older iPhone app, which
+  cannot decode the new code, treats it as any 403, as before.

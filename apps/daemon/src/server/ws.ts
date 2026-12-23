@@ -26,6 +26,8 @@ export interface WsData {
   unsubscribe?: Unsubscribe;
   /** Set when the client authenticated with a paired device's token (revocation closes it). */
   deviceId?: string;
+  /** Came in on the Tailscale listener: messages go out compressed when the client offers it. */
+  remote?: boolean;
   /** The transcripts the client shows (`watchKey`), once it has said so; undefined: it gets everything. */
   watch?: Set<string>;
 }
@@ -113,7 +115,7 @@ export class EventStream {
     try {
       const replay = ws.data.since === undefined ? undefined : bus.since(ws.data.since);
       if (replay) {
-        for (const event of replay) if (!this.send(ws, event)) return;
+        for (const event of replay) if (forClient(event, ws.data) && !this.send(ws, event)) return;
       } else {
         const snapshot: SnapshotEvent = {
           type: "snapshot",
@@ -147,6 +149,7 @@ export class EventStream {
     const text = JSON.stringify(event);
     let brief: string | undefined;
     for (const ws of [...this.sockets]) {
+      if (!forClient(event, ws.data)) continue;
       if (event.type === "transcript.appended" && ws.data.watch && !ws.data.watch.has(watchKey(event.payload))) {
         brief ??= JSON.stringify(withoutWork(event));
         this.sendText(ws, brief);
@@ -160,7 +163,7 @@ export class EventStream {
   }
 
   private sendText(ws: ServerWebSocket<WsData>, text: string): boolean {
-    const status = ws.send(text);
+    const status = ws.send(text, ws.data.remote === true);
     if (status === 0) {
       this.close(ws);
       ws.close(WS_CLOSE.lagging, "lagging; reconnect with since");
@@ -175,6 +178,13 @@ export class EventStream {
 }
 
 const watchKey = (t: { threadId: string; agentId?: string }) => `${t.threadId}/${t.agentId ?? ""}`;
+
+/** Pairing is this Mac's own business: a paired device hears of no claim, and of no revocation but its own. */
+function forClient(event: Event, data: WsData): boolean {
+  if (data.deviceId === undefined) return true;
+  if (event.type === "pairing.requested" || event.type === "pairing.resolved") return false;
+  return event.type !== "device.revoked" || event.payload.deviceId === data.deviceId;
+}
 
 /** Most transcripts one client can show at a time. */
 const MAX_WATCHED = 64;

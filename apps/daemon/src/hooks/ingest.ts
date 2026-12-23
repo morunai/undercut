@@ -11,7 +11,8 @@
  * and audited.
  *
  * Status (§3.4 table, Q4, Q8): UserPromptSubmit → working; PermissionRequest → needs_input; Notification
- * permission_prompt → needs_input (backup, push only when no card is pending); PreToolUse / PostToolUse /
+ * permission_prompt → needs_input (backup, push only when no card is pending); Notification elicitation_dialog
+ * → needs_input when no card is pending; PreToolUse / PostToolUse /
  * a decision / a hook disconnect leave needs_input once nothing is pending; Stop and idle_prompt → idle (a Stop
  * after a prompt sent mid-turn only once the screen agrees: a queued prompt's turn begins without a hook);
  * /compact: PreCompact → working, PostCompact → idle;
@@ -632,6 +633,11 @@ export class DaemonHookIngest implements HookIngest {
       // 60 s after Stop, never while a permission prompt is open.
       if ((current.status === "working" || current.status === "needs_input") && pending === 0) {
         this.setStatus(thread.id, "idle");
+      }
+    } else if (type === "elicitation_dialog") {
+      // An MCP server asks for input mid-turn; no other hook tells. NeedsInputWatcher then reads the dialog.
+      if ((current.status === "working" || current.status === "needs_input") && pending === 0) {
+        this.setStatus(thread.id, "needs_input");
       }
     }
   }

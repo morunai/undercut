@@ -36,6 +36,19 @@ describe("unreadAfter", () => {
     expect(exit({ what: "shell", code: 1, at: 8 })).toBeUndefined();
     expect(unreadAfter(thread(), "failed", 9)).toEqual({ at: 9 });
   });
+
+  test("a fault signal is a crash; quitting, a shutdown or a take-over is not", () => {
+    const exit = (lastExit: Thread["lastExit"]) => unreadAfter(thread({ lastExit }), "exited", 9);
+    for (const signal of ["segv", "abrt", "bus", "trap", "11"]) {
+      expect(exit({ what: "claude", signal, at: 8 })).toEqual({ at: 9 });
+    }
+    for (const signal of ["term", "hup", "int", "kill", "15"]) {
+      expect(exit({ what: "claude", signal, at: 8 })).toBeUndefined();
+    }
+    for (const code of [129, 130, 137, 143]) expect(exit({ what: "claude", code, at: 8 })).toBeUndefined();
+    expect(exit({ what: "claude", signal: "segv", reason: "other", at: 8 })).toBeUndefined();
+    expect(exit({ what: "shell", signal: "segv", at: 8 })).toBeUndefined();
+  });
 });
 
 test("a finished turn is unread for every app until one shows it, or the thread works again", () => {

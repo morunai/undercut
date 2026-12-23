@@ -10,6 +10,7 @@
  * share one lookup, and an `allow` is asked again in the background before it expires.
  */
 import type { Clock } from "../interfaces";
+import { findTailscale } from "./bind";
 
 export type PeerVerdict = "allow" | "forbidden" | "unavailable";
 
@@ -105,9 +106,10 @@ export class TailscaleWhois {
 /** `tailscale <args>` with a timeout; parsed JSON or undefined (missing CLI, failure, timeout, bad JSON). */
 export function tailscaleJsonRunner(bin = "tailscale", timeoutMs = 2000): RunJson {
   return async (args) => {
-    if (!Bun.which(bin)) return undefined;
+    const cli = findTailscale(bin);
+    if (!cli) return undefined;
     try {
-      const proc = Bun.spawn([bin, ...args], { stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: timeoutMs });
+      const proc = Bun.spawn([cli, ...args], { stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: timeoutMs });
       const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
       if (code !== 0) return undefined;
       return JSON.parse(out) as unknown;

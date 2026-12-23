@@ -369,6 +369,26 @@ describe("ccx setup", () => {
     expect(path[0]).toBe(realDir);
   });
 
+  test("the daemon's PATH keeps every folder of the login PATH, so a tool installed there later is found", () => {
+    const root = realpathSync(tempDir("setup-path-"));
+    const home = join(root, "home");
+    mkdirSync(join(home, ".local", "bin"), { recursive: true });
+    writeFileSync(join(home, ".local", "bin", "claude"), "#!/bin/sh\n", { mode: 0o755 });
+    const nvm = join(root, "nvm", "bin");
+    const ports = join(root, "opt-local", "bin");
+    const path = daemonPath(home, `${nvm}:${ports}:relative:/usr/bin`).split(":");
+    expect(path[0]).toBe(join(home, ".local", "bin"));
+    expect(path).toContain(nvm);
+    expect(path).toContain(ports);
+    expect(path).not.toContain("relative");
+    expect(path.indexOf(ports)).toBeLessThan(path.indexOf("/sbin"));
+    expect(new Set(path).size).toBe(path.length);
+    // A tool installed afterwards in a folder that held none at setup time.
+    mkdirSync(ports, { recursive: true });
+    writeFileSync(join(ports, "ccx-test-tool"), "#!/bin/sh\n", { mode: 0o755 });
+    expect(Bun.which("ccx-test-tool", { PATH: path.join(":") })).toBe(join(ports, "ccx-test-tool"));
+  });
+
   test("a binary shipped inside an app: the LaunchAgent names the app (AssociatedBundleIdentifiers)", async () => {
     const w = world();
     const app = join(w.home, "Applications", "ccx.app");

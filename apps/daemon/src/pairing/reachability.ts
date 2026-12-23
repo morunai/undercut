@@ -13,7 +13,7 @@ import type { RunJson } from "../config/whois";
 export interface ReachabilityInput {
   /** false: the daemon runs with CCX_TAILSCALE=off. */
   enabled: boolean;
-  /** The `tailscale` CLI exists. */
+  /** A `tailscale` CLI can be run (on PATH or inside Tailscale's app). */
   installed: boolean;
   /** `tailscale <args>` → JSON (undefined on failure). */
   run: RunJson;
@@ -96,5 +96,7 @@ export async function checkReachability(input: ReachabilityInput): Promise<Pairi
     ips,
     listening: listeningTs,
   };
-  return { ok: listeningTs, tailscale, listening, hosts, problems };
+  // Listening without a CLI to run: the peer check would refuse every phone. Older apps cannot decode a new
+  // problem code, so this state is `ok` false with `installed` false and `listening` true.
+  return { ok: listeningTs && input.installed, tailscale, listening, hosts, problems };
 }
