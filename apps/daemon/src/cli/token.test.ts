@@ -47,6 +47,8 @@ test("`ccx token rotate` (C24): old token 401, new token works, open event strea
   const fresh = readFileSync(join(home, "token"), "utf8").trim();
   expect(fresh).not.toBe(old);
   expect(out.join("\n")).not.toContain(fresh);
+  expect(out.join("\n")).not.toContain("re-pair");
+  expect(out.join("\n")).toContain("paired devices carry on");
   expect(await closed).toBe(4401);
   const get = (token: string) => fetch(`${d.url}/v1/state`, { headers: { authorization: `Bearer ${token}` } });
   expect((await get(old)).status).toBe(401);
