@@ -39,7 +39,9 @@ final class ChatRowsUITests: XCTestCase {
         XCTAssertEqual(all.label, "Show All 214 Lines")
         screenshot(app, "rows-4-output")
         app.navigationBars["Bash"].buttons.firstMatch.tap()
-        app.buttons["Edited cart.ts"].firstMatch.tap()
+        // The chat behind the sheet has the same line.
+        let edits = app.buttons.matching(identifier: "Edited cart.ts")
+        (edits.allElementsBoundByIndex.first { $0.isHittable } ?? edits.firstMatch).tap()
         XCTAssertTrue(app.element("diff").waitForExistence(timeout: 5))
         app.swipeUp()
         screenshot(app, "rows-5-diff")

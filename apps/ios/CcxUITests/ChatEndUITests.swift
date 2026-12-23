@@ -126,6 +126,7 @@ final class ChatEndUITests: XCTestCase {
             app.element("composer.field").typeText("go on")
             app.element("composer.send").tap()
             let working = app.element("chat.working")
+            if !working.waitForExistence(timeout: 5) { screenshot(app, "not-working-\(round)") }
             XCTAssertTrue(working.waitForExistence(timeout: 5))
             for _ in 0..<2 {
                 app.navigationBars.buttons.element(boundBy: 0).tap()

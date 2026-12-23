@@ -21,9 +21,8 @@ struct ChatTranscriptView: View {
     @State private var atBottom = true
     /// Only the latest rows are built at first (a 2k-message transcript opens instantly); reaching the top of
     /// what is shown adds earlier ones.
-    @State private var window = LatestRows.count
-    static let page = 120
-    @State private var latest = LatestRows()
+    @State private var window = 30
+    static let page = 60
     /// Finished turns whose work the reader unfolded.
     @State private var folds = OpenFolds()
     @State private var running = RunningTurn()
@@ -36,7 +35,9 @@ struct ChatTranscriptView: View {
                                  open: folds.ids)
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
+                // Not lazy: a lazy stack guesses the heights of rows it has not built, and with a few very long messages among
+                // short ones the chat was at times in empty room behind its end.
+                VStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
                     let shown = router.chatStartsAtTop ? rows[...] : rows.suffix(window)
                     if shown.count < rows.count {
                         ProgressView()
@@ -53,22 +54,15 @@ struct ChatTranscriptView: View {
                     let tight = ChatItem.tightRows(shown)
                     let key = TranscriptKey(threadId: threadId, agentId: agentId)
                     let unfinished = ChatItem.unfinished(rows, turnOpen: store.isTurnOpen(key))
-                    let split = latest.start(in: shown)
-                    let chatRow = { (row: ChatRowBox) in
+                    ForEach(shown) { row in
                         ChatRow(row: row, key: key, isLast: row.id == lastId, isRunning: unfinished.contains(row.id), folds: folds)
                             // Activity lines in a run read as one block, not as paragraphs.
                             .padding(.top, tight.contains(row.id) ? ChatStyle.activitySpacing - ChatStyle.rowSpacing : 0)
                     }
-                    ForEach(shown[..<split], content: chatRow)
-                    // One piece, all of it built and measured. A lazy stack guesses the heights of rows it has not built: with a
-                    // few very long messages among short ones the chat opened in empty room behind its end.
-                    VStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
-                        ForEach(shown[split...], content: chatRow)
-                        if agentId == nil {
-                            LiveReplyRow(feed: feed)
-                            TranscriptTail(threadId: threadId)
-                            QueuedPrompts(feed: feed, threadId: threadId)
-                        }
+                    if agentId == nil {
+                        LiveReplyRow(feed: feed)
+                        TranscriptTail(threadId: threadId)
+                        QueuedPrompts(feed: feed, threadId: threadId)
                     }
                 }
                 .padding(.horizontal, ChatStyle.margin)

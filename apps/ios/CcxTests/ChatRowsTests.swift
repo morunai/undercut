@@ -241,15 +241,4 @@ struct SentAttachmentsTests {
             #expect(SentAttachments(text).text == text)
         }
     }
-
-    @MainActor
-    @Test func theLatestRowsBeginAtTheSameRowWhileOthersComeIn() {
-        let all = (0..<200).map { ChatRowBox(.timestamp(id: "t\($0)", date: Date(timeIntervalSince1970: Double($0)))) }
-        let latest = LatestRows()
-        #expect(latest.start(in: all[100..<105]) == 100)
-        #expect(latest.start(in: all[60..<105]) == 75, "at least 30, when there are")
-        #expect(latest.start(in: all[0..<150]) == 75, "earlier and later ones came in")
-        #expect(latest.start(in: all[90..<200]) == 170, "the row it began with is gone")
-        #expect(latest.start(in: all[0..<0]) == 0)
-    }
 }

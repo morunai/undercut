@@ -108,21 +108,6 @@ final class RunningTurn {
     }
 }
 
-/// The rows at the end of a chat that are built as one piece. Where they begin stays put while rows come in on either side:
-/// a row that changed sides would be built again.
-@MainActor
-final class LatestRows {
-    static let count = 30
-    private var first: String?
-
-    func start(in rows: ArraySlice<ChatRowBox>) -> Int {
-        let atMost = max(rows.startIndex, rows.endIndex - Self.count)
-        let start = min(atMost, first.flatMap { id in rows.firstIndex { $0.id == id } } ?? atMost)
-        first = start < rows.endIndex ? rows[start].id : nil
-        return start
-    }
-}
-
 /// What the hand feels when the chat on screen stops working.
 enum TurnHaptic {
     case finished, needsYou
