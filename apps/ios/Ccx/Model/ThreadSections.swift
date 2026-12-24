@@ -16,7 +16,7 @@ enum ThreadFilter: String, CaseIterable, Identifiable, Sendable {
 
     func matches(_ t: CcxThread) -> Bool {
         switch self {
-        case .input: ThreadSections.needsYou(t)
+        case .input: ThreadSections.waitsForYou(t)
         case .working: t.status == .working && !ThreadSections.needsYou(t)
         case .all: true
         }
@@ -59,6 +59,11 @@ struct ThreadSection: Identifiable, Sendable {
 enum ThreadSections {
     /// Waits for the human: a permission prompt or question, or the folder-trust dialog.
     static func needsYou(_ t: CcxThread) -> Bool { t.status == .needsInput || t.awaitingTrust == true }
+
+    /// Also one that an error or a usage limit stopped and nobody has read yet: it waits to be sent on.
+    static func waitsForYou(_ t: CcxThread) -> Bool {
+        needsYou(t) || (t.status != .working && t.unread?.failed == true)
+    }
 
     struct Counts: Equatable, Sendable {
         var input = 0
@@ -133,11 +138,11 @@ enum ThreadSections {
         func section(_ kind: ThreadSection.Kind, _ group: ThreadGroup?, _ list: [CcxThread], collapsed: Bool) -> ThreadSection {
             let rows = ThreadTree.rows(for: list)
             let waiting = collapsed
-                ? list.filter(needsYou).sorted { ($0.updatedAt, $1.id) > ($1.updatedAt, $0.id) }
+                ? list.filter(waitsForYou).sorted { ($0.updatedAt, $1.id) > ($1.updatedAt, $0.id) }
                     .map { ThreadTreeRow(thread: $0, depth: 0, subtreeNeedsInput: true) }
                 : []
             return ThreadSection(kind: kind, group: group, rows: rows, collapsed: collapsed, waiting: waiting,
-                                 needsInput: list.count(where: needsYou),
+                                 needsInput: list.count(where: waitsForYou),
                                  working: list.count { $0.status == .working && !needsYou($0) })
         }
 
