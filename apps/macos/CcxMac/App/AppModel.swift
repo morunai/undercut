@@ -298,6 +298,7 @@ final class AppModel {
         let api = MacDaemonClient(config: config, remote: mac.endpoint)
         let daemon = DaemonManager(config: config, api: api, bundled: nil, defaults: sharedDefaults)
         daemon.remoteName = mac.name
+        daemon.ownDaemon = BundledDaemon.locate()
         return AppModel(config: config, api: api, daemon: daemon, defaults: sharedDefaults, remote: mac, settings: .shared)
     }
 

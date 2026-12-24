@@ -229,6 +229,7 @@ private struct ServicePane: View {
     var body: some View {
         let daemon = model.daemon
         Form {
+            UpdateSettings()
             Section {
                 LabeledContent("Status") {
                     HStack(spacing: 6) {
@@ -252,6 +253,8 @@ private struct ServicePane: View {
                 // Known once setup has run (an install, an update, Reinstall).
                 if let cli = daemon.lastReport?.cli?.line { LabeledContent("ccx command", value: cli) }
                 LabeledContent("Port", value: "127.0.0.1:\(model.config.port)")
+            } header: {
+                Text("Background Service")
             } footer: {
                 Text("The background service keeps your Claude sessions running in a private tmux server, even when this window is closed. Restarting or removing it never stops a running claude.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)

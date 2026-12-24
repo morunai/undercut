@@ -114,6 +114,9 @@ final class DaemonManager {
         remoteRetry?.cancel()
     }
     var isRemote: Bool { remoteName != nil }
+    /// The daemon inside this Mac's app, to tell whether the other Mac's is behind.
+    @ObservationIgnored var ownDaemon: BundledDaemon?
+    private(set) var remoteIsOlder = false
 
     func start() async {
         if let remoteName {
@@ -332,6 +335,7 @@ final class DaemonManager {
         if let p = h.prerequisites, p.checkedAt != daemonTools?.checkedAt { daemonTools = p }
         runningVersion = h.version
         runningBuild = h.build
+        if isRemote, let ownDaemon { remoteIsOlder = RemoteAge.isOlder(h, than: ownDaemon) }
         capabilities = h.capabilities
         if folderAccess != h.folderAccess { folderAccess = h.folderAccess }
         let disk = isRemote ? nil : h.fullDiskAccess
