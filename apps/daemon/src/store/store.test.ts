@@ -7,7 +7,7 @@ import { CcxError } from "../errors";
 import { tempDir } from "../testing";
 import { makeAgent, makePermission, makeProject, makeSession, makeStatusline, makeThread, T0 } from "./fixtures";
 import { createStore, type SqliteStore } from "./index";
-import { SNAPSHOT_ENDED_AGENTS } from "./sqlite";
+import { SNAPSHOT_ENDED_AGENTS, SNAPSHOT_ENDED_SUBAGENTS } from "./sqlite";
 
 function expectCcx(fn: () => unknown, code: CcxError["code"]): void {
   let caught: unknown;
@@ -344,18 +344,30 @@ describe("agents", () => {
     expect(store.markRunningAgentsInterrupted(T0 + 60)).toEqual([]);
   });
 
-  test("the snapshot carries every open agent and only the newest ended ones of each thread", () => {
+  test("the snapshot carries every open agent and only the newest ended ones of each thread and kind", () => {
     store.insertThread(makeThread({ id: "thr_b" }));
     store.upsertAgent(makeAgent({ id: "open", startedAt: T0 }));
-    for (let i = 1; i <= 200; i++) {
-      store.upsertAgent(makeAgent({ id: `e${String(i).padStart(3, "0")}`, status: "done", startedAt: T0 + i }));
+    for (let i = 1; i <= 300; i++) {
+      const at = { status: "done", startedAt: T0 + i } as const;
+      store.upsertAgent(makeAgent({ id: `e${String(i).padStart(3, "0")}`, kind: "subagent", ...at }));
+      store.upsertAgent(makeAgent({ id: `s${String(i).padStart(3, "0")}`, kind: "shell", ...at }));
     }
     store.upsertAgent(makeAgent({ id: "other", threadId: "thr_b", status: "done", startedAt: T0 }));
     const ids = store.snapshot(1).agents.map((a) => a.id);
-    expect(ids).toHaveLength(SNAPSHOT_ENDED_AGENTS + 2);
-    expect(ids.slice(0, 3)).toEqual(["open", "other", `e${200 - SNAPSHOT_ENDED_AGENTS + 1}`]);
-    expect(ids.at(-1)).toBe("e200");
-    expect(store.listAgents({ threadId: "thr_a" })).toHaveLength(201);
+    const agents = ids.filter((id) => /^e\d/.test(id));
+    const shells = ids.filter((id) => /^s\d/.test(id));
+    expect(ids.slice(0, 2)).toEqual(["open", "other"]);
+    expect([agents.length, agents[0], agents.at(-1)]).toEqual([
+      SNAPSHOT_ENDED_SUBAGENTS,
+      `e${300 - SNAPSHOT_ENDED_SUBAGENTS + 1}`,
+      "e300",
+    ]);
+    expect([shells.length, shells[0], shells.at(-1)]).toEqual([
+      SNAPSHOT_ENDED_AGENTS,
+      `s${300 - SNAPSHOT_ENDED_AGENTS + 1}`,
+      "s300",
+    ]);
+    expect(store.listAgents({ threadId: "thr_a" })).toHaveLength(601);
   });
 });
 
