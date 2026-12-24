@@ -207,23 +207,37 @@ final class ChatFeedTests: XCTestCase {
             }
             CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
             defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+            var end: CGFloat = 0
             if let readerLeaves {
                 try await Task.sleep(for: .milliseconds(readerLeaves))
                 view.contentView.scroll(to: NSPoint(x: 0, y: view.contentView.bounds.minY - 200))
                 view.reflectScrolledClipView(view.contentView)
-                let at = view.contentView.bounds.minY, height = view.documentView!.frame.height
-                try await Task.sleep(for: .milliseconds(900))
-                XCTAssertEqual(view.documentView!.frame.height, height, accuracy: 1, "nothing is added over what the reader looks at")
-                XCTAssertEqual(view.contentView.bounds.minY, at, accuracy: 1)
-                view.contentView.scroll(to: NSPoint(x: 0, y: height - view.contentView.bounds.height))
-                view.reflectScrolledClipView(view.contentView)
+                end = view.documentView!.frame.height - view.contentView.bounds.maxY
+                XCTAssertGreaterThan(end, 100)
             }
             below.removeAll()
             for _ in 0..<200 where view.documentView!.frame.height < 1.5 * start { try await Task.sleep(for: .milliseconds(20)) }
             try await Task.sleep(for: .milliseconds(600))
             XCTAssertGreaterThan(view.documentView!.frame.height, 1.5 * start, "the page is filled")
-            XCTAssertLessThan(below.map(abs).max() ?? .infinity, 24, "the end never moves away")
+            XCTAssertLessThan(below.map { abs($0 - end) }.max() ?? .infinity, 24, "what the reader looks at stays")
         }
+    }
+
+    /// The pane gets wider and as narrow as before (the drawer, the sidebar): the same height again is no news of added rows.
+    func testAChatStaysAtItsEndWhenItsWidthGoesAndComesBack() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: TranscriptPage(agentID: nil, messages: PerformanceTests.messages(0..<400), nextCursor: nil, sessionID: "s", threadID: "thr_1")]
+        let (_, window, find) = await chat(api)
+        defer { window.close() }
+        let scroll = try XCTUnwrap(find()), host = try XCTUnwrap(window.contentView)
+        let height = scroll.documentView!.frame.height
+        for width in [CGFloat(1_000), 700, 1_000, 700] {
+            window.setContentSize(NSSize(width: width, height: 500))
+            host.frame.size.width = width
+            await settle(window)
+            XCTAssertLessThan(abs(distanceToEnd(scroll)), 25, "\(width)")
+        }
+        XCTAssertEqual(scroll.documentView!.frame.height, height, accuracy: 1)
     }
 
     /// The chat in a window that is never shown.
@@ -234,7 +248,7 @@ final class ChatFeedTests: XCTestCase {
         model.open(.thread("thr_1"))
         model.showChat(model.store.thread("thr_1")!)
         let host = NSHostingView(rootView: ThreadChat(thread: model.store.thread("thr_1")!)
-            .environment(model).environment(TerminalSettings(defaults: defaults)).frame(width: 700, height: height))
+            .environment(model).environment(TerminalSettings(defaults: defaults)).frame(minWidth: 700, maxWidth: .infinity).frame(height: height))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: height), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
