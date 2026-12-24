@@ -23,6 +23,8 @@ enum PairingFailure: Equatable, Sendable {
     case wrongMac
     /// 403 "from this Mac": only the simulator on the Mac itself can hit this.
     case fromThisMac
+    /// 403 `peer_forbidden`: the Mac allows only devices of its own Tailscale account.
+    case otherAccount
     case other(String)
 
     /// A Mac pairs with another Mac through the same flow: its messages name it, not an iPhone.
@@ -45,6 +47,7 @@ enum PairingFailure: Equatable, Sendable {
         case .rateLimited: "Too many attempts"
         case .wrongMac: "That's a different Mac"
         case .fromThisMac: Self.onMac ? "That's this Mac's own link" : "Pair from your iPhone"
+        case .otherAccount: "Different Tailscale account"
         case .other: "Pairing didn't work"
         }
     }
@@ -72,6 +75,8 @@ enum PairingFailure: Equatable, Sendable {
         case .fromThisMac:
             Self.onMac ? "To work on another Mac from here, choose Pair Device… on that Mac, copy its link and paste it here."
                 : "This request came from the Mac itself. Pair from the iPhone over Tailscale."
+        case .otherAccount:
+            "\(Self.onMac ? "This Mac" : "This iPhone") is signed in to Tailscale with another account than the Mac you want to reach. Sign in with the same one on both, then try again."
         case .other(let why):
             why
         }
@@ -80,7 +85,7 @@ enum PairingFailure: Equatable, Sendable {
     /// Whether "Open Tailscale" is offered.
     var suggestsTailscale: Bool {
         switch self {
-        case .tailscaleOff, .unreachable: true
+        case .tailscaleOff, .unreachable, .otherAccount: true
         default: false
         }
     }
@@ -246,6 +251,8 @@ final class PairingFlow {
         switch error.status {
         case 403:
             let message = error.localizedDescription.lowercased()
+            // Older daemons say it only in words.
+            if error.code == ErrorCode.peerForbidden.rawValue || message.contains("tailscale peer") { return .otherAccount }
             return message.contains("this mac") ? .fromThisMac : .wrongCode
         case 404: return .codeExpired
         case 429: return .rateLimited

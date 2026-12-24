@@ -240,7 +240,7 @@ final class RemoteMacTests: XCTestCase {
     /// Connect to Another Mac runs the iPhone's pairing flow: what it says must fit a Mac.
     func testPairingProblemsNameThisMacNotAnIPhone() async {
         let failures: [PairingFailure] = [.invalidCode, .noAddress, .tailscaleOff(tried: ["studio"]), .unreachable(tried: ["studio"]),
-                                          .wrongCode, .codeExpired, .denied, .rateLimited, .wrongMac, .fromThisMac]
+                                          .wrongCode, .codeExpired, .denied, .rateLimited, .wrongMac, .fromThisMac, .otherAccount]
         for failure in failures {
             XCTAssertFalse((failure.title + failure.message).contains("iPhone"), "\(failure)")
         }

@@ -107,6 +107,7 @@ struct PairingFlowTests {
         let cases: [(ScriptedPairingAPI.ClaimAnswer, PairingFailure)] = [
             (.http(403, "that code is not valid: check it on the Mac"), .wrongCode),
             (.http(403, "pairing claims come from the phone over Tailscale, not from this Mac"), .fromThisMac),
+            (.http(403, "this Tailscale peer is not allowed"), .otherAccount),
             (.http(404, "no pairing code is open"), .codeExpired),
             (.http(429, "too many pairing attempts"), .rateLimited),
         ]
