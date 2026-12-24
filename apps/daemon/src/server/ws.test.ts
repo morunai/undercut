@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Event, TranscriptMessage } from "@ccx/protocol";
 import { InMemoryEventBus } from "../events";
+import { LiveText } from "../hooks/live-text";
 import { FakeThreadService, fakeThread } from "./fake";
 import { parseSince, type RunningServer, selectSubprotocol, startServer, WS_APP_PROTOCOL } from "./index";
 
@@ -184,6 +185,53 @@ describe("WS /v1/events", () => {
     all.ws.close();
     some.ws.close();
     await Promise.all([all.closed, some.closed]);
+  });
+
+  test("a client that connects gets the reply being written whole, only itself and once; then the next part", async () => {
+    const live = new LiveText(bus, 5);
+    const hooks = { ingest: async () => ({ ok: true }), liveReplies: () => live.whole() };
+    const s = startServer({ hostnames: ["127.0.0.1"], port: 0, token: TOKEN, bus, threads, hooks, heartbeatMs: 0 });
+    const base = (s.urls[0] as string).replace("http://", "ws://");
+    const at = (query = "") => {
+      const ws = new WebSocket(`${base}/v1/events${query}`, {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      } as unknown as string[]);
+      const got: Event[] = [];
+      ws.addEventListener("message", (m) => got.push(JSON.parse(String(m.data)) as Event));
+      return { ws, got };
+    };
+    const onBus: Event[] = [];
+    const off = bus.subscribe((e) => onBus.push(e));
+    const from = bus.lastSeq;
+    const take = (index: number, delta: string) =>
+      live.take("thr_a", "s1", { message_id: "m1", index, delta, final: false });
+    take(0, "a\n");
+    take(1, "b\n");
+    await Bun.sleep(30);
+    const fresh = at();
+    const replayed = at(`?since=${from}`);
+    await Bun.sleep(50);
+    take(2, "c\n");
+    await Bun.sleep(50);
+    const partials = (got: Event[]) =>
+      got.flatMap((e) => (e.type === "transcript.partial" ? [[e.payload.part, e.payload.text, e.payload.whole]] : []));
+    expect(fresh.got[0]?.type).toBe("snapshot");
+    expect(partials(fresh.got)).toEqual([
+      [1, "a\nb\n", true],
+      [2, "c\n", undefined],
+    ]);
+    // Its replay holds every part already.
+    expect(partials(replayed.got)).toEqual([
+      [0, "a\n", undefined],
+      [1, "b\n", undefined],
+      [2, "c\n", undefined],
+    ]);
+    expect(onBus.filter((e) => e.type === "transcript.partial" && e.payload.whole)).toEqual([]);
+    off();
+    live.close();
+    fresh.ws.close();
+    replayed.ws.close();
+    await s.stop();
   });
 
   test("heartbeat pings connected clients", async () => {

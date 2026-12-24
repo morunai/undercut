@@ -141,6 +141,7 @@ export function startServer(opts: ServerOptions): RunningServer {
   const events = new EventStream({
     bus: opts.bus,
     threads: opts.threads,
+    ...(opts.hooks?.liveReplies ? { liveReplies: () => opts.hooks?.liveReplies?.() ?? [] } : {}),
     clock,
     heartbeatMs: opts.heartbeatMs,
     onError: (err) => log("event stream failed", err),

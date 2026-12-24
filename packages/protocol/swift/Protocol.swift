@@ -178,7 +178,7 @@ import Foundation
 /// Text of a reply Claude is still writing (main agent only), whole lines at a time. Shown
 /// until the finished message arrives as `transcript.appended`; never stored. Best effort:
 /// `part` counts up from 0 within a message, and a client that missed one waits for the
-/// finished message.
+/// finished message. A client that connects gets the text so far once (`whole`).
 ///
 /// Claude Code is waiting on a permission decision.
 ///
@@ -275,9 +275,10 @@ public struct EventPayload: Codable {
     /// Set for subagent transcripts.
     public let agentID: String?
     public let messages: [TranscriptMessage]?
-    /// This client watches other transcripts (its `watch` message): only what you and Claude
-    /// wrote is in `messages`, tool calls, results and thoughts are left out. The transcript
-    /// route has everything.
+    /// Messages were left out: fetch the newest page from the transcript route, which has
+    /// everything. Either this client watches other transcripts (its `watch` message), and only
+    /// what you and Claude wrote is in `messages`; or a fork copied the conversation it came
+    /// from into its new transcript, and `messages` is empty.
     public let omitted: Bool?
     public let sessionID: String?
     /// The message is complete.
@@ -288,6 +289,10 @@ public struct EventPayload: Codable {
     public let part: Int?
     /// Markdown to add to the parts before.
     public let text: String?
+    /// Sent once to a client that just connected, which missed the parts before: `text` is all
+    /// of parts 0 to `part`. It replaces what the client holds; the next event is part `part` +
+    /// 1.
+    public let whole: Bool?
     public let permission: PermissionRequest?
     public let lane: Lane?
     public let laneID: String?
@@ -325,6 +330,7 @@ public struct EventPayload: Codable {
         case messageID = "messageId"
         case part = "part"
         case text = "text"
+        case whole = "whole"
         case permission = "permission"
         case lane = "lane"
         case laneID = "laneId"
@@ -342,7 +348,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, whole: Bool?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -362,6 +368,7 @@ public struct EventPayload: Codable {
         self.messageID = messageID
         self.part = part
         self.text = text
+        self.whole = whole
         self.permission = permission
         self.lane = lane
         self.laneID = laneID
@@ -5728,5 +5735,247 @@ public class JSONAny: Codable {
             var container = encoder.singleValueContainer()
             try JSONAny.encode(to: &container, value: self.value)
         }
+    }
+}
+
+// MARK: - Values from a newer daemon (SWIFT_ENUM_FALLBACKS)
+
+extension ThreadActivityState {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .done
+    }
+}
+
+extension TokensDirection {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .down
+    }
+}
+
+extension AgentKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .subagent
+    }
+}
+
+extension AgentStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .done
+    }
+}
+
+extension PairingClaimStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .pending
+    }
+}
+
+extension ThreadGroupColor {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .gray
+    }
+}
+
+extension ErrorCode {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .errorCodeInternal
+    }
+}
+
+extension JobKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .projectDelete
+    }
+}
+
+extension BranchActionEnum {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .keep
+    }
+}
+
+extension DeleteBranchPlanReason {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .kept
+    }
+}
+
+extension DeleteWorktreePlanAction {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .keep
+    }
+}
+
+extension What {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .program
+    }
+}
+
+extension DeleteWorktreePlanReason {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .kept
+    }
+}
+
+extension JobState {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .running
+    }
+}
+
+extension TranscriptMessageKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .system
+    }
+}
+
+extension PermissionDecidedBy {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .daemon
+    }
+}
+
+extension PermissionStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .pending
+    }
+}
+
+extension ThreadStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .idle
+    }
+}
+
+extension ProjectKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .repo
+    }
+}
+
+extension PullRequestChecks {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .running
+    }
+}
+
+extension PullRequestState {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .draft
+    }
+}
+
+extension RecoveryReason {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .startup
+    }
+}
+
+extension RecoveryProcess {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .shell
+    }
+}
+
+extension SessionLineageVia {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .fork
+    }
+}
+
+extension SessionSource {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+extension ThreadIconSetBy {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .claude
+    }
+}
+
+extension ThreadKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .task
+    }
+}
+
+extension PendingInputKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .terminal
+    }
+}
+
+extension TitleSource {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .titleSourceDefault
+    }
+}
+
+extension FullDiskAccessStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .granted
+    }
+}
+
+extension SignInMethod {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .apiKey
+    }
+}
+
+extension SignedInEnum {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+extension PairingHostKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .lan
+    }
+}
+
+extension PairingProblemCode {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .tailscaleStopped
+    }
+}
+
+extension Evidence {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .none
+    }
+}
+
+extension Verdict {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknownSession
+    }
+}
+
+extension OutsideSessionsChangeAction {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unchanged
+    }
+}
+
+extension DirEntryKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .file
+    }
+}
+
+extension PromptDelivery {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .pending
+    }
+}
+
+extension PtyRole {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .viewer
     }
 }

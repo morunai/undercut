@@ -146,6 +146,35 @@ describe("batches → events and agents (D24: hooks missed)", () => {
     expect(store.listAgents()).toEqual([]);
   });
 
+  test("history copied into a fork is left out of the stream: one empty omitted event says to fetch it", async () => {
+    await boot([]);
+    const sid = "e0000000-0000-4000-8000-000000000003";
+    const start = Date.parse("2027-01-01T00:00:00Z");
+    claim("thr_a", sid, {}, start);
+    const line = (uuid: string, ts: number) =>
+      `${JSON.stringify({ type: "user", uuid, sessionId: sid, timestamp: new Date(ts).toISOString(), message: { content: `${uuid} ${"x".repeat(200)}` } })}\n`;
+    const copied = Array.from({ length: 2000 }, (_, i) => line(`c${i}`, start - 86_400_000 + i));
+    mkdirSync(join(root, SLUG), { recursive: true });
+    writeFileSync(
+      join(root, SLUG, `${sid}.jsonl`),
+      copied.join("") + line("n0", start + 1000) + line("n1", start + 2000),
+    );
+    await settle();
+    const appended = events.flatMap((e) => (e.type === "transcript.appended" ? [e.payload] : []));
+    expect(appended.flatMap((p) => p.messages.map((m) => m.uuid))).toEqual(["n0", "n1"]);
+    expect(appended.filter((p) => p.omitted)).toEqual([
+      { threadId: "thr_a", sessionId: sid, messages: [], omitted: true },
+    ]);
+    expect(appended.at(-1)?.omitted).toBe(true);
+    expect(store.getThread("thr_a")).toMatchObject({ resumable: true });
+    // Lines written later are live, and say nothing more.
+    appendFileSync(join(root, SLUG, `${sid}.jsonl`), line("n2", start + 3000));
+    await settle();
+    const later = events.flatMap((e) => (e.type === "transcript.appended" ? [e.payload] : [])).slice(appended.length);
+    expect(later).toEqual([expect.objectContaining({ messages: [expect.objectContaining({ uuid: "n2" })] })]);
+    expect(later[0]?.omitted).toBeUndefined();
+  });
+
   test("an unclaimed session's batches publish nothing", async () => {
     await boot([]);
     await arrive([SLUG, `${BASIC}.jsonl`]);

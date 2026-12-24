@@ -449,7 +449,7 @@ extension DaemonEvent {
             guard let id = p.threadID ?? e.threadID, let session = p.sessionID, let message = p.messageID, let part = p.part,
                   let text = p.text else { return nil }
             self = .transcriptPartial(LivePart(threadId: id, sessionId: session, messageId: message, part: part, text: text,
-                                               isFinal: p.payloadFinal ?? false))
+                                               isFinal: p.payloadFinal ?? false, isWhole: p.whole ?? false))
         case .permissionRequested, .permissionUpdated, .permissionResolved:
             guard let request = p.permission else { return nil }
             self = .permission(request)

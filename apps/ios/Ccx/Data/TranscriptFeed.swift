@@ -307,6 +307,8 @@ struct LivePart: Equatable, Sendable {
     var part: Int
     var text: String
     var isFinal: Bool
+    /// All of parts 0 to `part`, for a client that just connected.
+    var isWhole = false
 }
 
 /// The replies being written in all threads, also those whose chat is not open: opened halfway, it shows all of the text.
@@ -317,8 +319,9 @@ struct LiveReplies {
 
     /// The thread's reply with `p` added; nil when a part is missing (then the finished message is waited for).
     mutating func take(_ p: LivePart) -> LiveReply? {
-        if p.part == 0 {
-            replies[p.threadId] = LiveReply(sessionId: p.sessionId, messageId: p.messageId, text: p.text, isFinal: p.isFinal)
+        if p.part == 0 || p.isWhole {
+            replies[p.threadId] = LiveReply(sessionId: p.sessionId, messageId: p.messageId, text: p.text, isFinal: p.isFinal,
+                                            next: p.part + 1)
         } else if var reply = replies[p.threadId], reply.messageId == p.messageId, reply.next == p.part {
             reply.text += p.text
             reply.isFinal = p.isFinal

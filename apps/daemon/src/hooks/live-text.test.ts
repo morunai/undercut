@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { InMemoryEventBus } from "../events";
-import { LiveText } from "./live-text";
+import { LiveText, MAX_WHOLE } from "./live-text";
 
 const GAP = 15;
 
@@ -73,4 +73,32 @@ test("subagents and malformed payloads are ignored, and nothing goes out after t
   live.drop("thr_a");
   await Bun.sleep(GAP * 3);
   expect(sent.map((s) => s.text)).toEqual(["a\n"]);
+});
+
+test("a client that missed the parts gets the text sent so far as one whole part; the next part follows on", async () => {
+  const { live, sent, take } = setup();
+  expect(live.whole()).toEqual([]);
+  take("m1", 0, "a\n");
+  take("m1", 1, "b\n");
+  await Bun.sleep(GAP * 3);
+  take("m1", 2, "c\n");
+  take("m1", 3, "d\n");
+  expect(sent.map((s) => s.part)).toEqual([0, 1, 2]);
+  expect(live.whole()).toEqual([
+    { threadId: "thr_a", sessionId: "s1", messageId: "m1", part: 2, text: "a\nb\nc\n", final: false, whole: true },
+  ]);
+  await Bun.sleep(GAP * 3);
+  expect(sent.at(-1)).toEqual({ messageId: "m1", part: 3, text: "d\n", final: false });
+  take("m1", 4, "e", true);
+  expect(live.whole()).toEqual([]);
+});
+
+test("a reply longer than MAX_WHOLE is not sent whole", async () => {
+  const { live, sent, take } = setup();
+  take("m1", 0, "x".repeat(MAX_WHOLE));
+  expect(live.whole().map((p) => p.text.length)).toEqual([MAX_WHOLE]);
+  take("m1", 1, "y\n");
+  await Bun.sleep(GAP * 3);
+  expect(sent).toHaveLength(2);
+  expect(live.whole()).toEqual([]);
 });

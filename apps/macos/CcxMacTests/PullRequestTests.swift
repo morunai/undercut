@@ -36,12 +36,14 @@ final class PullRequestTests: XCTestCase {
         XCTAssertTrue(state.pullRequests.isEmpty)
     }
 
-    func testStatesAndChecksFromANewerDaemonAreLeftOut() {
+    func testStatesAndChecksFromANewerDaemonShowAsADraftAndRunning() {
         let known = WireCompat.normalizePullRequests([Fixtures.pullRequestJSON(1, state: "queued"), Fixtures.pullRequestJSON(2, checks: "skipped"),
                                                       Fixtures.pullRequestJSON(3)])
-        XCTAssertEqual(known.map { $0["number"] as? Int }, [2, 3])
-        XCTAssertNil(known[0]["checks"])
-        XCTAssertEqual(known[1]["checks"] as? String, "passed")
+        XCTAssertEqual(known.map { $0["number"] as? Int }, [1, 2, 3])
+        XCTAssertEqual(known[0]["state"] as? String, "draft")
+        XCTAssertEqual(known[1]["checks"] as? String, "running")
+        XCTAssertEqual(known[2]["checks"] as? String, "passed")
+        XCTAssertEqual(Fixtures.decode(PullRequest.self, Fixtures.pullRequestJSON(1, state: "queued", checks: "skipped")).state, .draft)
     }
 
     func testChecksAreSaidOnlyWhileItIsOpen() {

@@ -25,6 +25,7 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import type {
+  EventPayload,
   HookEventName,
   HookIngestRequest,
   HookIngestResponse,
@@ -283,6 +284,14 @@ export class DaemonHookIngest implements HookIngest {
   /** Resolves when every background Stop export started so far has finished (tests, shutdown). */
   async whenIdle(): Promise<void> {
     while (this.background.size > 0) await Promise.allSettled([...this.background]);
+  }
+
+  liveReplies(): EventPayload<"transcript.partial">[] {
+    // A reply cut off (interrupt, API error, crash) gets no Stop: only a turn still on is writing.
+    return this.liveText.whole().filter((p) => {
+      const status = this.deps.store.getThread(p.threadId)?.status;
+      return status === "working" || status === "needs_input";
+    });
   }
 
   /** Shutdown: samples still held go to the store. */

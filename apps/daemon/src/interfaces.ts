@@ -957,6 +957,8 @@ export interface HookContext {
  */
 export interface HookIngest {
   ingest(req: HookIngestRequest, ctx?: HookContext): Promise<HookIngestResponse>;
+  /** The replies being written, whole as far as they were sent (`transcript.partial` with `whole`). */
+  liveReplies?(): EventPayload<"transcript.partial">[];
 }
 
 /** Principle 4: sessions started outside ccx appear in the app as `unmanaged` threads. */

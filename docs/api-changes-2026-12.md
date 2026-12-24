@@ -1355,8 +1355,10 @@ the main agent's text on the way there:
  "text": "Whole lines of Markdown\n", "final": false}}
 ```
 
-- `part` counts from 0 for each message. Append `text` only when `part` is the next one; after a gap (or when you
-  connect halfway) show nothing and wait for the finished message.
+- `part` counts from 0 for each message. Append `text` only when `part` is the next one; after a gap show nothing and
+  wait for the finished message.
+- When you connect halfway through a turn (thread `working` or `needs_input`), the events socket sends you the reply
+  so far once, with `whole: true`: `text` is all of parts 0 to `part`. Replace what you hold with it; the next part is `part` + 1. Older apps drop it as a gap.
 - The finished message still arrives as `transcript.appended` and is the truth. Its `uuid` is unrelated to
   `messageId`: replace the live text when an `assistant_text` starts with it. Either can arrive first.
 - A turn that ends without `final: true` was interrupted: drop the live text.
@@ -1731,6 +1733,8 @@ then it is closed. A draft in the terminal's input box and an open panel are no 
   `transcript.appended` events then carry only `user` and `assistant_text` messages and `omitted: true`; the rest is on the
   transcript route. Send it before you fetch the page, and fetch the page again when an `omitted` event comes for a
   transcript you show. Clients that never send it get everything, as before.
+- The conversation a fork copies into its new transcript at its first turn is not streamed: every client gets one
+  `transcript.appended` with no messages and `omitted: true` instead, and fetches the newest page when it shows that chat.
 
 ## Client checklist
 

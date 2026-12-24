@@ -175,6 +175,28 @@ struct WireCompatibilityTests {
         #expect(DaemonState(snapshot: s).lanes.isEmpty)
     }
 
+    /// A newer daemon's new enum value costs a plain row, not the state, a chat page or an event.
+    @Test func unknownEnumValuesFromANewerDaemonDecode() throws {
+        let s = try decode(StateSnapshot.self, """
+        {"seq":4,"projects":[],"sessions":[],"agents":[],"statuslines":[],"permissions":[],
+         "threads":[{"id":"t1","projectId":"p","title":"t","kind":"some_new_kind","status":"some_new_status","createdAt":1,
+          "updatedAt":2,"pinned":false,"sessionIds":[],"tmuxWindow":"t1"}]}
+        """)
+        #expect(s.threads.first?.status == .idle)
+        #expect(s.threads.first?.kind == .task)
+
+        let status = try decode(Event.self, #"""
+        {"type":"thread.status","seq":5,"ts":1,"payload":{"threadId":"t1","status":"some_new_status"}}
+        """#)
+        guard case .threadStatus("t1", .idle)? = DaemonEvent(event: status) else { Issue.record("dropped"); return }
+
+        let page = try decode(TranscriptPage.self, """
+        {"threadId":"t1","sessionId":"s","messages":[{"kind":"some_new_kind","uuid":"u1","sessionId":"s","ts":1,"text":"new"}]}
+        """)
+        #expect(page.messages.first?.kind == .system)
+        #expect(page.messages.first?.noteText == "new")
+    }
+
     @Test func lanesOfAThreadComeFirst() {
         let state = MockFixture.standard().state
         let lanes = state.lanes(forThread: MockFixture.IDs.billing)

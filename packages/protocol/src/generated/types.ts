@@ -1530,9 +1530,10 @@ export type TranscriptAppendedEventPayload = {
     agentId?: string;
     messages: TranscriptMessage[];
     /**
-     * This client watches other transcripts (its `watch` message): only what you and Claude
-     * wrote is in `messages`, tool calls, results and thoughts are left out. The transcript
-     * route has everything.
+     * Messages were left out: fetch the newest page from the transcript route, which has
+     * everything. Either this client watches other transcripts (its `watch` message), and only
+     * what you and Claude wrote is in `messages`; or a fork copied the conversation it came
+     * from into its new transcript, and `messages` is empty.
      */
     omitted?:  boolean;
     sessionId: string;
@@ -1543,7 +1544,7 @@ export type TranscriptAppendedEventPayload = {
  * Text of a reply Claude is still writing (main agent only), whole lines at a time. Shown
  * until the finished message arrives as `transcript.appended`; never stored. Best effort:
  * `part` counts up from 0 within a message, and a client that missed one waits for the
- * finished message.
+ * finished message. A client that connects gets the text so far once (`whole`).
  */
 export type TranscriptPartialEvent = {
     payload: TranscriptPartialEventPayload;
@@ -1581,6 +1582,12 @@ export type TranscriptPartialEventPayload = {
      */
     text:     string;
     threadId: string;
+    /**
+     * Sent once to a client that just connected, which missed the parts before: `text` is all
+     * of parts 0 to `part`. It replaces what the client holds; the next event is part `part` +
+     * 1.
+     */
+    whole?: boolean;
 }
 
 /**
