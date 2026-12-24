@@ -114,6 +114,11 @@ final class PerformanceTests: XCTestCase {
         return Double(info.phys_footprint) / 1_048_576
     }
 
+    private struct Selected: View {
+        @Environment(AppModel.self) private var model
+        var body: some View { if let tab = model.selectedTab { TabContent(tab: tab) } }
+    }
+
     /// The window's detail side (tab bar, header, chat, agents panel) in a window that is never shown.
     @MainActor private final class Stage {
         let model: AppModel
@@ -135,7 +140,7 @@ final class PerformanceTests: XCTestCase {
                 if sidebar { SidebarView().frame(width: 280) }
                 VStack(spacing: 0) {
                     TabBarView()
-                    TabContent(tab: .thread("thr_0"))
+                    Selected()
                 }
                 InspectorView().frame(width: 260)
             }
@@ -245,6 +250,43 @@ final class PerformanceTests: XCTestCase {
         }
         try await draw("followed")
         stage.window.close()
+    }
+
+    /// Going back and forth between two chats that are loaded. CCX_PERF_PAGES: a folder of transcript pages to use instead.
+    func testSwitchChats() async throws {
+        var chats = [("synthetic", Self.messages(0..<200) + Self.messages(200..<210).filter { $0.kind != .user })]
+        if let folder = ProcessInfo.processInfo.environment["CCX_PERF_PAGES"] {
+            for file in try FileManager.default.contentsOfDirectory(atPath: folder).sorted() where file.hasSuffix(".json") {
+                let data = try Data(contentsOf: URL(fileURLWithPath: folder).appending(path: file))
+                chats.append((file, try JSONDecoder().decode(TranscriptPage.self, from: data).messages))
+            }
+        }
+        for (name, transcript) in chats {
+            let stage = await Stage(snapshot: Self.state(threads: 10, agents: 0), transcript: transcript, defaults: scratchDefaults())
+            let model = stage.model
+            model.open(.thread("thr_1"))
+            model.showChat(try XCTUnwrap(model.store.thread("thr_1")))
+            await model.store.loadTranscript(threadId: "thr_1", agentId: nil)
+            // On screen as far as AppKit goes, out of sight: rows are drawn too.
+            stage.window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+            stage.window.orderBack(nil)
+            for _ in 0..<20 { stage.settle(); try await Task.sleep(for: .milliseconds(20)) }
+            measureCPU("switch, \(name)", n: 12) { i in
+                model.open(.thread("thr_\(i % 2)"))
+                stage.settle()
+                stage.settle()
+            }
+            // Left alone, it gets the rest of its page a few rows at a time: what that takes, and the longest turn of it.
+            var turns: [Double] = []
+            for _ in 0..<120 {
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                try await Task.sleep(for: .milliseconds(5))
+                stage.settle()
+                turns.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+            }
+            report("filling, \(name)", String(format: "%.0f ms, longest turn %.1f ms", turns.reduce(0, +), turns.max() ?? 0))
+            stage.window.close()
+        }
     }
 
     /// The whole window over 100 threads (the first screenful is laid out), a short chat open.

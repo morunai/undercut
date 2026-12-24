@@ -166,6 +166,66 @@ final class ChatFeedTests: XCTestCase {
 
     // MARK: On screen
 
+    /// A chat opens with what fills its window; the rest of the page comes above it, out of sight.
+    func testAChatOpensWithAWindowfulAndFillsItsPageAtTheEnd() async throws {
+        let feed = TranscriptFeed(turnActions: false)
+        feed.merge(page: TranscriptPage(agentID: nil, messages: PerformanceTests.messages(0..<400), nextCursor: nil, sessionID: "s", threadID: "thr_1"), heldAtStart: [])
+        let opened = ChatPage(rows: feed.rows, firstShown: nil, height: 600)
+        XCTAssertTrue((8..<40).contains(opened.shown.count), "\(opened.shown.count)")
+        XCTAssertEqual(opened.shown.last?.id, feed.rows.last?.id)
+        XCTAssertNotNil(opened.earlier)
+        XCTAssertEqual(ChatPage(rows: feed.rows, firstShown: nil).shown.count, ChatPage.limit)
+        XCTAssertEqual(ChatPage(rows: Array(feed.rows.suffix(3)), firstShown: nil, height: 600).shown.count, 3)
+
+        // The reader scrolls up before anything is added, or in the middle of it.
+        for readerLeaves in [nil, 60, 215] {
+            let api = FakeAPI()
+            api.snapshot = PerformanceTests.state(threads: 2, agents: 0)
+            api.transcriptPages = [nil: TranscriptPage(agentID: nil, messages: PerformanceTests.messages(0..<400), nextCursor: nil, sessionID: "s", threadID: "thr_1")]
+            let defaults = scratchDefaults()
+            let model = AppModel(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"]), api: api, defaults: defaults)
+            model.store.load(api.snapshot)
+            let thread = try XCTUnwrap(model.store.thread("thr_1"))
+            await model.store.loadTranscript(threadId: "thr_1", agentId: nil)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = NSHostingView(rootView: ThreadChat(thread: thread).environment(model).environment(TerminalSettings(defaults: defaults))
+                .frame(width: 900, height: 700))
+            window.contentView?.layoutSubtreeIfNeeded()
+            func scrollView(in view: NSView?) -> NSScrollView? {
+                guard let view else { return nil }
+                if let found = view as? NSScrollView, !(found.documentView is NSTextView) { return found }
+                return view.subviews.lazy.compactMap(scrollView).first
+            }
+            let view = try XCTUnwrap(scrollView(in: window.contentView))
+            let start = view.documentView!.frame.height
+            // What each frame showed: after everything of a turn of the run loop.
+            var below: [CGFloat] = []
+            let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 3_000_000) { _, _ in
+                MainActor.assumeIsolated { below.append(view.documentView!.frame.height - view.contentView.bounds.maxY) }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+            if let readerLeaves {
+                try await Task.sleep(for: .milliseconds(readerLeaves))
+                view.contentView.scroll(to: NSPoint(x: 0, y: view.contentView.bounds.minY - 200))
+                view.reflectScrolledClipView(view.contentView)
+                let at = view.contentView.bounds.minY, height = view.documentView!.frame.height
+                try await Task.sleep(for: .milliseconds(900))
+                XCTAssertEqual(view.documentView!.frame.height, height, accuracy: 1, "nothing is added over what the reader looks at")
+                XCTAssertEqual(view.contentView.bounds.minY, at, accuracy: 1)
+                view.contentView.scroll(to: NSPoint(x: 0, y: height - view.contentView.bounds.height))
+                view.reflectScrolledClipView(view.contentView)
+            }
+            below.removeAll()
+            for _ in 0..<200 where view.documentView!.frame.height < 1.5 * start { try await Task.sleep(for: .milliseconds(20)) }
+            try await Task.sleep(for: .milliseconds(600))
+            XCTAssertGreaterThan(view.documentView!.frame.height, 1.5 * start, "the page is filled")
+            XCTAssertLessThan(below.map(abs).max() ?? .infinity, 24, "the end never moves away")
+        }
+    }
+
     /// The chat in a window that is never shown.
     private func chat(_ api: FakeAPI, height: CGFloat = 500) async -> (AppModel, NSWindow, () -> NSScrollView?) {
         let defaults = scratchDefaults()
@@ -184,6 +244,7 @@ final class ChatFeedTests: XCTestCase {
             return nil
         }
         await settle(window)
+        if let scroll = find(host) { await filled(scroll) }
         return (model, window, { find(host) })
     }
 
@@ -191,6 +252,15 @@ final class ChatFeedTests: XCTestCase {
         for _ in 0..<12 {
             window.contentView?.layoutSubtreeIfNeeded()
             try? await Task.sleep(for: .milliseconds(15))
+        }
+    }
+
+    /// Until the chat has its whole page (`ChatColumn.fill`).
+    private func filled(_ scroll: NSScrollView) async {
+        var height: CGFloat = -1
+        while scroll.documentView!.frame.height != height {
+            height = scroll.documentView!.frame.height
+            try? await Task.sleep(for: .milliseconds(300))
         }
     }
 
@@ -416,6 +486,7 @@ final class ChatFeedTests: XCTestCase {
         }
         await settle(window)
         let scroll = try XCTUnwrap(find(host))
+        await filled(scroll)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: 300))
         scroll.reflectScrolledClipView(scroll.contentView)
         await settle(window)

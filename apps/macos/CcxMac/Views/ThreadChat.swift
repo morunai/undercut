@@ -200,11 +200,26 @@ final class ChatGlide {
     var isRunning: Bool { task != nil }
     /// Sent to the end, and not seen there yet: what arrives meanwhile is followed too.
     var isHeading = false
+    /// Now, also when the reader scrolled since the last layout.
+    var isAtEnd: Bool {
+        guard let view, let document = view.documentView else { return false }
+        return document.frame.height - view.contentView.bounds.maxY <= 24
+    }
 
     func stop() {
         task?.cancel()
         task = nil
     }
+
+    /// Rows were added above: they are laid out and the chat is back at its end when this returns.
+    func layOutAdded(to height: CGFloat) {
+        guard let view, let document = view.documentView else { return }
+        for _ in 0..<6 where document.frame.height == height || !isAtEnd { view.window?.contentView?.layoutSubtreeIfNeeded() }
+        isHeading = false
+    }
+
+    var height: CGFloat { view?.documentView?.frame.height ?? 0 }
+    var top: CGFloat { view?.contentView.bounds.minY ?? 0 }
 
     /// False: there is no scroll view to move.
     func start() -> Bool {
@@ -316,6 +331,8 @@ private struct ChatColumn: View {
     /// A turn that ended while the reader was further up in it folds when they are back at the end.
     @State private var lastTurnOpen = false
     @State private var scroll = ScrollState()
+    /// The reader is back at the end of a chat that has not all of its page yet.
+    @State private var returns = 0
 
     /// Where the reader is. Not observed: it changes with every row's height, and nothing is drawn from it.
     @MainActor private final class ScrollState {
@@ -323,6 +340,13 @@ private struct ChatColumn: View {
         let glide = ChatGlide()
         /// The newest row drawn so far: rows behind it have just arrived.
         var newest: String?
+        /// Rows added above the ones it opened with: the first one, where the reader was, and the height with them. SwiftUI may
+        /// tell of them only after the reader has scrolled on.
+        var added: (first: String, from: CGFloat, height: CGFloat)?
+    }
+
+    private struct Fill: Equatable {
+        let isShort: Bool, returns: Int
     }
 
     /// An agent's transcript is one turn: it stays as it is.
@@ -335,7 +359,8 @@ private struct ChatColumn: View {
 
     var body: some View {
         let working = isWorking
-        let page = ChatPage(rows: rows, firstShown: firstShown, wanted: wanted, following: scroll.position?.atBottom == true || scroll.glide.isRunning)
+        let page = ChatPage(rows: rows, firstShown: firstShown, wanted: wanted, following: scroll.position?.atBottom == true || scroll.glide.isRunning,
+                            height: viewport / k)
         let shown = page.shown
         let arrived = ChatPage.arrived(shown, after: scroll.newest)
         let answers = ChatPage.answers(shown, working: working)
@@ -376,11 +401,13 @@ private struct ChatColumn: View {
             scroll.position = new
             if new.atBottom {
                 if end.isAway { end.isAway = false }
+                if old?.atBottom == false { returns += 1 }
                 if lastTurnOpen, !isWorking { lastTurnOpen = false }
             }
             let heading = scroll.glide.isRunning || scroll.glide.isHeading
             if !scroll.glide.isRunning { scroll.glide.isHeading = false }
-            guard !end.isOpening, new.shouldFollow(from: old, gliding: heading) else {
+            let isAdded = new.contentHeight == scroll.added?.height && new.viewport == old?.viewport
+            guard !end.isOpening, !isAdded, new.shouldFollow(from: old, gliding: heading) else {
                 if new.isFarFromEnd, !scroll.glide.isRunning, !end.isAway {
                     end.hasNews = false
                     end.isAway = true
@@ -401,9 +428,30 @@ private struct ChatColumn: View {
         }
         .onChange(of: shown.first?.id, initial: true) { old, new in
             firstShown = new
-            if let old, shown.contains(where: { $0.id == old }) {
+            if let added = scroll.added, new == added.first {
+                if scroll.glide.top == added.from { goToEnd(gliding: false) }
+            } else if let old, shown.contains(where: { $0.id == old }) {
                 proxy.scrollTo(old, anchor: .top)
             }
+        }
+        .task(id: Fill(isShort: page.earlier != nil && shown.count < ChatPage.limit, returns: returns)) { await fill() }
+    }
+
+    /// Building a whole page of rows at once held up every switch between chats: it opens with what fills the window and
+    /// gets the rest a few rows at a time, out of sight above, while the reader is at the end.
+    private func fill() async {
+        try? await Task.sleep(for: .milliseconds(150))
+        while !Task.isCancelled, !loadingOlder, scroll.position?.atBottom == true, scroll.glide.isAtEnd {
+            let rows = rows
+            let page = ChatPage(rows: rows, firstShown: firstShown)
+            guard page.earlier != nil, page.shown.count < ChatPage.limit else { return }
+            let first = rows[max(0, page.shown.startIndex - ChatPage.step)].id, height = scroll.glide.height
+            scroll.added = (first, scroll.glide.top, .nan)
+            firstShown = first
+            // All of it now, back at the end too: a scroll of the reader hardly falls in between.
+            scroll.glide.layOutAdded(to: height)
+            scroll.added?.height = scroll.glide.height
+            try? await Task.sleep(for: .milliseconds(24))
         }
     }
 
@@ -494,22 +542,49 @@ private struct ChatQueue: View {
     }
 }
 
+private extension ChatRowBox {
+    /// About how high it is at least, at the 14 pt design size. Not measured: that is what takes the time.
+    var leastHeight: CGFloat {
+        let text: String? = switch item {
+        case .assistant(let m): m.text
+        // A long one shows its start only.
+        case .user(let m): m.text.map { String($0.prefix(800)) }
+        default: nil
+        }
+        return 24 + CGFloat((text?.utf8.count ?? 0) / 130) * 22
+    }
+}
+
 /// Keep the first row stable as messages arrive. Reveal held rows before asking the store for another page.
 struct ChatPage {
     static let limit = 60
     /// How many rows more than wanted a followed chat grows by before it lets the oldest go.
     static let slack = 20
+    /// How many rows a chat that just opened gets at a time.
+    static let step = 4
     let shown: ArraySlice<ChatRowBox>
     let earlier: String?
 
     /// `following`: the reader is at the end, where rows far above are out of sight. They are let go once `slack` more than
     /// `wanted` are shown, so a chat left open does not grow (and lay out) for hours.
-    init(rows: [ChatRowBox], firstShown: String?, wanted: Int = limit, following: Bool = false) {
+    /// `height`: what a chat that just opened has to fill, at the 14 pt design size.
+    init(rows: [ChatRowBox], firstShown: String?, wanted: Int = limit, following: Bool = false, height: CGFloat = .infinity) {
         // From the end: the first shown row is near it, not near the start of a long transcript.
-        var start = firstShown.flatMap { id in rows.lastIndex { $0.id == id } } ?? max(0, rows.count - Self.limit)
+        var start = firstShown.flatMap { id in rows.lastIndex { $0.id == id } } ?? Self.opening(rows, height: height)
         if following, rows.count - start > wanted + Self.slack { start = rows.count - wanted }
         shown = rows[start...]
         earlier = start > 0 ? rows[max(0, start - Self.limit)].id : nil
+    }
+
+    /// The first row a chat opens with: enough for a window and a half, by a low guess of their heights.
+    static func opening(_ rows: [ChatRowBox], height: CGFloat) -> Int {
+        let first = max(0, rows.count - limit)
+        var start = rows.count, filled: CGFloat = 0
+        while start > first, filled < height * 1.5 || rows.count - start < 8 {
+            start -= 1
+            filled += rows[start].leastHeight
+        }
+        return start
     }
 
     /// The rows behind `newest`, the last one drawn so far. None when it is gone (another session) or nothing was drawn yet.
