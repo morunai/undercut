@@ -107,7 +107,8 @@ final class PtyConnection {
             while !Task.isCancelled {
                 try? await Task.sleep(for: LiveDaemonClient.pingInterval)
                 if Task.isCancelled { return }
-                self?.checkAlive()
+                // Nobody waits for this one: a phone line that stalls for a few seconds is not lost.
+                self?.checkAlive(timeout: .seconds(10))
             }
         }
     }

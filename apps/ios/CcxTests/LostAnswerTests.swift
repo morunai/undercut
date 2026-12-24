@@ -368,6 +368,11 @@ private final class LimitRecorder: URLProtocol {
 
 @Suite("Time limits", .serialized)
 struct TimeLimitTests {
+    @Test func aBigFileGetsTimeForItsSize() {
+        #expect(LiveDaemonClient.uploadTimeout(bytes: 1_000_000) == 120)
+        #expect(LiveDaemonClient.uploadTimeout(bytes: 40_000_000) == 1600)
+    }
+
     /// The daemon allows `git fetch` alone 20 s, then checks out the folder.
     @Test func whatTakesTheMacAWhileMayTakeAWhile() async {
         let config = URLSessionConfiguration.ephemeral
