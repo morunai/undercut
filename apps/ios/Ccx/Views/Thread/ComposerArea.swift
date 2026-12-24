@@ -68,17 +68,10 @@ struct ComposerArea: View {
                 .allowsHitTesting(false)
         }
         .sensoryFeedback(trigger: answer) { _, new in new?.feedback }
-        // A card that comes while the keyboard is up has no room above it. The draft stays.
-        .onChange(of: permission?.id) { _, id in if id != nil { endEditing() } }
-        .onChange(of: thread.awaitingTrust) { _, trust in if trust == true { endEditing() } }
         .animation(.smooth, value: permission?.id)
         .animation(.smooth, value: next?.id)
         .animation(.smooth, value: thread.awaitingTrust)
         .animation(.smooth, value: thread.claudeRunning)
-    }
-
-    private func endEditing() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     /// A terminal tab with no claude in it.
@@ -278,6 +271,10 @@ private struct Composer: View {
             }
         }
         .onChange(of: focused) { _, now in if now { store.warmUp() } }
+        // A card that comes while the keyboard is up has no room above it. The draft stays. Only this field: a terminal
+        // or a sheet over the chat keeps its keyboard.
+        .onChange(of: store.state.pendingPermission(forThread: thread.id)?.id) { _, id in if id != nil { focused = false } }
+        .onChange(of: thread.awaitingTrust) { _, trust in if trust == true { focused = false } }
         .onChange(of: draft.text) {
             store.warmUp()
             store.forgetAnswer(in: thread.id)
