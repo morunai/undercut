@@ -155,7 +155,8 @@ describe("TmuxAdapter (real tmux, private socket)", () => {
     // A process a signal ended has no exit status, only the signal.
     await tmux.newWindow("thr_segv", dir, {}, ["/bin/sh", "-c", "kill -SEGV $$"]);
     const segv = await waitFor(async () => (await tmux.listWindows()).find((w) => w.name === "thr_segv" && w.paneDead));
-    expect(segv).toMatchObject({ paneDeadSignal: "segv" });
+    // Its name, or its number on Linux.
+    expect(["segv", "11"]).toContain(segv.paneDeadSignal as string);
     expect(segv.paneDeadStatus).toBeUndefined();
     await tmux.killWindow("thr_segv");
     const out = join(dir, "respawn.json");
