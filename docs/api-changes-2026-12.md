@@ -1733,8 +1733,9 @@ then it is closed. A draft in the terminal's input box and an open panel are no 
   `transcript.appended` events then carry only `user` and `assistant_text` messages and `omitted: true`; the rest is on the
   transcript route. Send it before you fetch the page, and fetch the page again when an `omitted` event comes for a
   transcript you show. Clients that never send it get everything, as before.
-- The conversation a fork copies into its new transcript at its first turn is not streamed: every client gets one
-  `transcript.appended` with no messages and `omitted: true` instead, and fetches the newest page when it shows that chat.
+- Of the conversation a fork copies into its new transcript at its first turn only the last 50 messages are streamed. After
+  them and the new ones every client gets one `transcript.appended` with no messages and `omitted: true`, and fetches the
+  newest page when it shows that chat.
 
 ## Client checklist
 

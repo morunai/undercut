@@ -2,7 +2,7 @@
  * Glue: tailer → events, AgentTracker, ForkDetector, fork threads (data flow in docs/architecture/daemon.md).
  *
  * - `transcript.appended` for every batch of a session that belongs to a thread (chunked). History copied into a
- *   fork is left out: one empty event with `omitted` says to fetch the newest page.
+ *   fork is left out but for its end: one empty event with `omitted` says to fetch the newest page.
  * - Agent signals from transcripts (D24: rows are created even when hooks were missed): Agent/Task and
  *   background-Bash tool_use lines, toolUseResult ids, `<task-notification>`s (deduped, D22), meta.json
  *   changes and shell `.output` trailers. Lines older than the session's start are history copied into a
