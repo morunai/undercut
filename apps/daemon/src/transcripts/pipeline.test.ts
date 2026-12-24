@@ -10,7 +10,7 @@ import { createStore, type SqliteStore } from "../store";
 import { makeProject, makeSession, makeThread, T0 } from "../store/fixtures";
 import { type CreateTranscriptsOptions, createTranscripts, type Transcripts } from "./create";
 import { createStoreForkSink } from "./fork-sink";
-import type { SessionTitleSink } from "./pipeline";
+import { COPIED_TAIL, type SessionTitleSink } from "./pipeline";
 import {
   AGENTS,
   ASLUG,
@@ -146,7 +146,7 @@ describe("batches → events and agents (D24: hooks missed)", () => {
     expect(store.listAgents()).toEqual([]);
   });
 
-  test("history copied into a fork is left out of the stream: one empty omitted event says to fetch it", async () => {
+  test("history copied into a fork is left out of the stream but for its end: one empty omitted event says to fetch it", async () => {
     await boot([]);
     const sid = "e0000000-0000-4000-8000-000000000003";
     const start = Date.parse("2027-01-01T00:00:00Z");
@@ -161,7 +161,11 @@ describe("batches → events and agents (D24: hooks missed)", () => {
     );
     await settle();
     const appended = events.flatMap((e) => (e.type === "transcript.appended" ? [e.payload] : []));
-    expect(appended.flatMap((p) => p.messages.map((m) => m.uuid))).toEqual(["n0", "n1"]);
+    expect(appended.flatMap((p) => p.messages.map((m) => m.uuid))).toEqual([
+      ...Array.from({ length: COPIED_TAIL }, (_, i) => `c${2000 - COPIED_TAIL + i}`),
+      "n0",
+      "n1",
+    ]);
     expect(appended.filter((p) => p.omitted)).toEqual([
       { threadId: "thr_a", sessionId: sid, messages: [], omitted: true },
     ]);
