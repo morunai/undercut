@@ -202,9 +202,10 @@ extension MockFixture {
     static func addLongThread(to state: inout DaemonState, project: String, now: Date, count: Int = 2000, deepTurns: Bool = false) {
         let nowMs = now.epochMs
         let session = "ses_\(CI.longThread)"
+        // The newest of its project, so it leads the list (rows keep their creation order).
         state.threads.append(Make.thread(
             id: CI.longThread, project: project, title: "Long transcript (2k messages)", kind: .task, status: .idle,
-            createdAt: nowMs - 86_400_000, updatedAt: nowMs - 60_000, branch: "main", cwd: "/Users/me/code/undercut"))
+            createdAt: nowMs - 120_000, updatedAt: nowMs - 60_000, branch: "main", cwd: "/Users/me/code/undercut"))
         var list: [TranscriptMessage] = []
         list.reserveCapacity(count)
         let paragraphs = [
