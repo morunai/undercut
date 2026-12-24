@@ -3523,6 +3523,9 @@ public struct CreateThreadRequest: Codable {
     public let prompt: String?
     /// Absolute path of a git repository or workspace folder.
     public let repoPath: String?
+    /// Only from another thread's Claude (X-Ccx-Thread-Id), else 400: when this thread stops,
+    /// its last message is sent to the calling thread, once.
+    public let reportBack: Bool?
     /// Display title; control characters and newlines are replaced by spaces.
     public let title: String?
     /// Check out the existing branch `branch` in the new worktree instead of creating one
@@ -3555,13 +3558,14 @@ public struct CreateThreadRequest: Codable {
         case projectName = "projectName"
         case prompt = "prompt"
         case repoPath = "repoPath"
+        case reportBack = "reportBack"
         case title = "title"
         case useExistingBranch = "useExistingBranch"
         case worktree = "worktree"
         case worktreePath = "worktreePath"
     }
 
-    public init(baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, home: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
+    public init(baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, home: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, reportBack: Bool?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
         self.baseRef = baseRef
         self.branch = branch
         self.fetch = fetch
@@ -3572,6 +3576,7 @@ public struct CreateThreadRequest: Codable {
         self.projectName = projectName
         self.prompt = prompt
         self.repoPath = repoPath
+        self.reportBack = reportBack
         self.title = title
         self.useExistingBranch = useExistingBranch
         self.worktree = worktree
@@ -3687,6 +3692,9 @@ public struct PromptRequest: Codable {
     /// Send text starting with `/` or `!` as a TUI command (Q10). Default false: a leading `/`
     /// is prefixed with a space so it reaches the model as a prompt.
     public let asCommand: Bool?
+    /// Only from another thread's Claude (X-Ccx-Thread-Id), else 400: when this thread stops,
+    /// its last message is sent to the calling thread, once.
+    public let reportBack: Bool?
     /// Press Enter after pasting (default true).
     public let submit: Bool?
     public let text: String
@@ -3694,13 +3702,15 @@ public struct PromptRequest: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case asCommand = "asCommand"
+        case reportBack = "reportBack"
         case submit = "submit"
         case text = "text"
         case whileWorking = "whileWorking"
     }
 
-    public init(asCommand: Bool?, submit: Bool?, text: String, whileWorking: PromptWhileWorking?) {
+    public init(asCommand: Bool?, reportBack: Bool?, submit: Bool?, text: String, whileWorking: PromptWhileWorking?) {
         self.asCommand = asCommand
+        self.reportBack = reportBack
         self.submit = submit
         self.text = text
         self.whileWorking = whileWorking
@@ -3724,6 +3734,9 @@ public struct ForkThreadRequest: Codable {
     /// title, like CreateThreadRequest.branch.
     public let branch: String?
     public let prompt: String?
+    /// Only from another thread's Claude (X-Ccx-Thread-Id), else 400: when this thread stops,
+    /// its last message is sent to the calling thread, once.
+    public let reportBack: Bool?
     /// Display title; control characters and newlines are replaced by spaces.
     public let title: String?
     /// Give the fork its own worktree (default false = share the parent's). Refused in workspace
@@ -3733,13 +3746,15 @@ public struct ForkThreadRequest: Codable {
     public enum CodingKeys: String, CodingKey {
         case branch = "branch"
         case prompt = "prompt"
+        case reportBack = "reportBack"
         case title = "title"
         case worktree = "worktree"
     }
 
-    public init(branch: String?, prompt: String?, title: String?, worktree: Bool?) {
+    public init(branch: String?, prompt: String?, reportBack: Bool?, title: String?, worktree: Bool?) {
         self.branch = branch
         self.prompt = prompt
+        self.reportBack = reportBack
         self.title = title
         self.worktree = worktree
     }

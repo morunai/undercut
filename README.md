@@ -79,6 +79,8 @@ notifications.
   note, or spawn a fork or a new thread.
 - **Ask one thread about the others.** "What is finished, what is waiting for me?": Claude can list the threads and
   read the end of their conversations, without disturbing them.
+- **Let one thread run the others.** Claude can give another thread work or an answer, and hears by itself when that
+  thread stops.
 - **Worktrees and workspaces.** A thread in a repo can get its own git worktree and branch. In a folder of repos
   (a workspace), the `git worktree`s a session creates show up as *lanes* you can open a shell in.
 - **Live status.** Working, needs input, or idle comes from hooks plus the TUI's own spinner line. Context and

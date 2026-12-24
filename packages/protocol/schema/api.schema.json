@@ -868,6 +868,10 @@
           "type": "boolean",
           "description": "Create a git worktree for the thread (default false: claude runs in repoPath, like a new terminal tab; `branch`/`baseRef`/`useExistingBranch` imply true). The folder is `<worktree root>/<repo>/<branch name as a folder name>` (`feature/login` → `feature-login`, numbered when taken). Workspace projects never get a ccx worktree: true is refused, branch/baseRef/useExistingBranch too (ADR 0003)."
         },
+        "reportBack": {
+          "type": "boolean",
+          "description": "Only from another thread's Claude (X-Ccx-Thread-Id), else 400: when this thread stops, its last message is sent to the calling thread, once."
+        },
         "prompt": {
           "type": "string",
           "description": "Initial prompt sent once claude is ready."
@@ -964,6 +968,10 @@
         "text": {
           "type": "string"
         },
+        "reportBack": {
+          "type": "boolean",
+          "description": "Only from another thread's Claude (X-Ccx-Thread-Id), else 400: when this thread stops, its last message is sent to the calling thread, once."
+        },
         "submit": {
           "type": "boolean",
           "description": "Press Enter after pasting (default true)."
@@ -993,6 +1001,10 @@
           "type": "string",
           "maxLength": 200,
           "description": "Display title; control characters and newlines are replaced by spaces."
+        },
+        "reportBack": {
+          "type": "boolean",
+          "description": "Only from another thread's Claude (X-Ccx-Thread-Id), else 400: when this thread stops, its last message is sent to the calling thread, once."
         },
         "prompt": {
           "type": "string"

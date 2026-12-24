@@ -221,7 +221,7 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
-        let body = PromptRequest(asCommand: asCommand ? true : nil, submit: nil, text: text, whileWorking: whileWorking)
+        let body = PromptRequest(asCommand: asCommand ? true : nil, reportBack: nil, submit: nil, text: text, whileWorking: whileWorking)
         let data = try await send(request("v1/threads/\(escape(threadId))/prompt", method: "POST", body: body))
         return try JSONDecoder().decode(PromptResponse.self, from: data)
     }
@@ -308,7 +308,7 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func forkThread(threadId: String) async throws -> CcxThread {
-        let body = ForkThreadRequest(branch: nil, prompt: nil, title: nil, worktree: nil)
+        let body = ForkThreadRequest(branch: nil, prompt: nil, reportBack: nil, title: nil, worktree: nil)
         let data = try await send(request("v1/threads/\(escape(threadId))/fork", method: "POST", body: body, timeout: Self.slowTimeout))
         return try JSONDecoder().decode(ForkThreadResponse.self, from: data).thread
     }

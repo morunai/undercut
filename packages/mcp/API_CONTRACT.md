@@ -122,6 +122,21 @@ Note: the prompt is sent in the fork request (not via a follow-up
 `POST /v1/threads/:id/prompt`) because only the daemon knows when the new TUI is
 ready to accept `tmux send-keys`.
 
+### `POST /v1/threads/:id/prompt`
+
+Used by `send_to_thread`. `X-Ccx-Thread-Id` is the thread it is from: the daemon says so above the text, lets a thread
+in the middle of a turn read it at its next step, and caps the messages per hour (`429`). `409` while the receiver
+waits for the user.
+
+```jsonc
+{
+  "text": "Add the totals too.",
+  "reportBack": true // OPTIONAL, also in POST /v1/threads and …/fork: when that thread stops, its last message is sent to the caller, once
+}
+```
+
+Response `200`: `{ "ok": true, "delivery": "submitted" | "queued" | "launched" }`.
+
 ### `PATCH /v1/threads/:id` — `ROUTES.updateThread` (`UpdateThreadRequest`)
 
 Used by `rename_thread`, `set_status_note` and `set_icon`. Partial update; absent keys are

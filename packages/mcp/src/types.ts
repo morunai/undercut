@@ -10,6 +10,7 @@ export type {
   ForkThreadResponse,
   GroupResponse,
   Project,
+  PromptRequest,
   RenameBranchRequest,
   StateSnapshot,
   Thread,

@@ -404,6 +404,50 @@ describe("routes", () => {
     expect(bad.status).toBe(400);
   });
 
+  test("X-Ccx-Thread-Id on a prompt is a message between threads; reportBack needs that caller", async () => {
+    const mcp = { ...AUTH, [THREAD_ID_HEADER]: "thr_a" };
+    const got: unknown[] = [];
+    const s = startServer({
+      hostnames: ["127.0.0.1"],
+      port: 0,
+      token: TOKEN,
+      bus,
+      threads,
+      messages: {
+        send: async (...args) => {
+          got.push(args);
+          return { ok: true, delivery: "queued" };
+        },
+        expect: (to, about) => void got.push([to, about]),
+      },
+    });
+    const post = (path: string, body: unknown, headers: Record<string, string>) =>
+      fetch(`${s.urls[0]}${path}`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    try {
+      const prompt = routePath("prompt", { id: "thr_b" });
+      const res = await post(prompt, { text: "hi", reportBack: true }, mcp);
+      expect(await res.json()).toEqual({ ok: true, delivery: "queued" });
+      const made = await post("/v1/threads", { projectId: "prj_1", prompt: "go", reportBack: true }, mcp);
+      const { thread } = (await made.json()) as CreateThreadResponse;
+      expect(got).toEqual([
+        ["thr_a", "thr_b", "hi", true],
+        ["thr_a", thread.id],
+      ]);
+      expect(threads.calls.map((c) => c.method)).toEqual(["createThread"]);
+      threads.calls.length = 0;
+      expect((await post(prompt, { text: "hi", reportBack: true }, AUTH)).status).toBe(400);
+      expect((await post("/v1/threads", { projectId: "prj_1", reportBack: true }, AUTH)).status).toBe(400);
+      expect(threads.calls).toEqual([]);
+    } finally {
+      s.stop();
+    }
+    expect((await call("POST", routePath("prompt", { id: "thr_a" }), { text: "hi" }, mcp)).status).toBe(501);
+  });
+
   test("PATCH /v1/threads/:id (MCP rename_thread / set_status_note)", async () => {
     const path = routePath("updateThread", { id: "thr_a" });
     const res = await call("PATCH", path, { title: "Fix cart", statusNote: "running e2e" });

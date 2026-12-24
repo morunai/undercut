@@ -6,6 +6,7 @@ import type {
   CreateThreadRequest,
   ForkThreadRequest,
   Project,
+  PromptRequest,
   RenameBranchRequest,
   StateSnapshot,
   Thread,
@@ -134,6 +135,12 @@ export class DaemonApi {
     return this.request("POST", routePath("renameBranch", { id: threadId }), body, this.config.timeoutMs).then(
       unwrapThread,
     );
+  }
+
+  /** `POST /v1/threads/:id/prompt` (send_to_thread): how it was delivered (`submitted`, `queued`, `launched`). */
+  async sendPrompt(threadId: string, body: PromptRequest): Promise<string | undefined> {
+    const res = await this.request("POST", routePath("prompt", { id: threadId }), body, this.config.spawnTimeoutMs);
+    return isObject(res) && typeof res.delivery === "string" ? res.delivery : undefined;
   }
 
   /** `GET /v1/threads/:id/transcript` (read_threads): the newest page, or the one before `cursor`. */

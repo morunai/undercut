@@ -183,6 +183,9 @@ export class FakeDaemon {
         this.state.threads.push(t);
         return Response.json({ thread: t }, { status: 201 }); // ForkThreadResponse
       }
+      if (req.method === "POST" && parts[3] === "prompt") {
+        return Response.json({ ok: true, delivery: "submitted" }); // PromptResponse
+      }
       if (req.method === "POST" && parts[3] === "rename-branch") {
         existing.branch = String(body.name);
         return Response.json({ thread: existing }); // UpdateThreadResponse

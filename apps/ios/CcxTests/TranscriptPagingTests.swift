@@ -360,7 +360,7 @@ struct ComposerIntentTests {
     }
 
     @Test func liveClientSendsAsCommandAndExplicitNullParent() throws {
-        let body = PromptRequest(asCommand: true, submit: nil, text: "/clear", whileWorking: nil)
+        let body = PromptRequest(asCommand: true, reportBack: nil, submit: nil, text: "/clear", whileWorking: nil)
         let json = String(data: try JSONEncoder().encode(body), encoding: .utf8) ?? ""
         #expect(json.contains("\"asCommand\":true"))
         let top = String(data: try JSONEncoder().encode(ThreadMoveBody(parentThreadId: nil)), encoding: .utf8)

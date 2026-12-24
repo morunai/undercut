@@ -276,6 +276,8 @@ token gets the same global caps) and stricter on `/v1/mcp/*`.
 | [H3] `spawn_thread(project)` target | **Same project only.** Cross-project only if the target project has `allowMcpSpawnFrom` containing the caller's project id or `"*"`. Project must already be registered (by id or exact name). Never a raw path. MCP can never add projects. |
 | `list_threads` scope | Caller's project plus projects that allow spawns from it |
 | `read_threads` | Read-only, any thread, so that one thread can answer how all are doing. Shows cut user and Claude text, never tool results; the answer says it is information, not instructions. A `claude` that may run commands can read the same files (R1). |
+| `send_to_thread` | Any managed thread, by id. ≤ 8 KiB, 20 per hour from one thread to one other, 60 per hour overall. The receiver reads that it is from Claude in thread X, not from the user. Refused while the receiver waits for a permission or an answer, so it can decide neither. Logged in full (`mcp.message`). |
+| Reports (`reportBack`) | Once per request, when the asked thread stops: its last message, marked as information and not from the user. Never typed over a dialog, never starts a thread, dropped after 24 h. |
 | [H5] Prompt via MCP | ≤ 8 KiB. **Rejected** if, after trimming, it starts with `!` (bash mode), `/` (slash command, e.g. `/permissions`) or `#`. Logged in full (D16) and tagged in the UI as "from Claude (thread X)". |
 | `rename_thread` / `set_status_note` | ≤ 80 / ≤ 140 chars; rate 10/min |
 
