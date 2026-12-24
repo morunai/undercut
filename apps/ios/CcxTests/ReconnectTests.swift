@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import SwiftTerm
 import Testing
 import UIKit
 @testable import Ccx
@@ -198,6 +199,49 @@ struct ReconnectTests {
         terminal.coordinator.disconnect()
     }
 
+    @Test func aTerminalOpenedAgainShowsItsLastScreenUntilTheNewOneComes() async throws {
+        func firstRow(_ view: TerminalView) -> String? { view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true) }
+        let server = try await PtyServer()
+        let first = AttachedTerminal(server, target: .lane("kept"))
+        await until { first.coordinator.link == .ready }
+        server.draw("before")
+        await until { firstRow(first.view) == "before" }
+        first.coordinator.disconnect()
+        first.coordinator.keepScreen()
+
+        let zoom = try #require(LastScreens.shared.take(.lane("kept")))
+        #expect(zoom === first.zoom)
+        #expect(LastScreens.shared.take(.lane("kept")) == nil)
+        let bridge = TerminalBridge()
+        let again = TerminalHostCoordinator(client: SwitchedClient(failing: false, terminal: server.url), target: .lane("kept"),
+                                            bridge: bridge) { _ in }
+        again.show(zoom, isKept: true)
+        #expect(bridge.showsLastScreen && firstRow(zoom.terminal) == "before")
+        // The one that was left no longer has a say.
+        first.coordinator.keepScreen()
+        #expect(LastScreens.shared.take(.lane("kept")) == nil)
+        // Laid out at the size it had before: it still connects.
+        zoom.layoutIfNeeded()
+        await until { again.link == .ready }
+        #expect(server.attaches == 2)
+        #expect(firstRow(zoom.terminal) == "before")
+        server.draw("now")
+        await until { !bridge.showsLastScreen }
+        #expect(!bridge.showsLastScreen && firstRow(zoom.terminal) == "now")
+        again.disconnect()
+    }
+
+    @Test func onlyTheTerminalsLeftLastAreKept() {
+        let screens = LastScreens()
+        func view() -> TerminalZoomView {
+            TerminalZoomView(terminal: SizedTerminalView(frame: .zero, font: .monospacedSystemFont(ofSize: 10, weight: .regular)))
+        }
+        for n in 0...LastScreens.limit { screens.keep(view(), for: .thread("\(n)")) }
+        #expect(screens.take(.thread("0")) == nil)
+        #expect(screens.take(.thread("1")) != nil)
+        #expect(screens.take(.terminal("2")) == nil)
+    }
+
     @Test func aTerminalThatEndedStaysEndedUntilAsked() async throws {
         let server = try await PtyServer()
         let terminal = AttachedTerminal(server)
@@ -228,14 +272,13 @@ private final class AttachedTerminal {
     private(set) var coordinator: TerminalHostCoordinator!
     private(set) var links: [TerminalLink] = []
 
-    init(_ server: PtyServer) {
+    init(_ server: PtyServer, target: PtyTarget = .lane("l")) {
         zoom = TerminalZoomView(terminal: view)
         let client = SwitchedClient(failing: false, terminal: server.url)
-        coordinator = TerminalHostCoordinator(client: client, target: .lane("l"), bridge: bridge) { [weak self] in
+        coordinator = TerminalHostCoordinator(client: client, target: target, bridge: bridge) { [weak self] in
             self?.links.append($0)
         }
-        coordinator.view = view
-        coordinator.zoom = zoom
+        coordinator.show(zoom, isKept: false)
         coordinator.connect()
     }
 }
@@ -290,6 +333,11 @@ private final class PtyServer {
 
     func send(_ text: String) {
         let context = NWConnection.ContentContext(identifier: "text", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+        connections.last?.send(content: Data(text.utf8), contentContext: context, completion: .idempotent)
+    }
+
+    func draw(_ text: String) {
+        let context = NWConnection.ContentContext(identifier: "bytes", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)])
         connections.last?.send(content: Data(text.utf8), contentContext: context, completion: .idempotent)
     }
 
