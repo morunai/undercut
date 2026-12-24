@@ -566,8 +566,10 @@ final class TerminalPool {
                 onUploadProblem?("“\(url.lastPathComponent)” is a folder: only files can be sent to another Mac.")
                 continue
             }
+            var tries = 0
             guard let path = await sends.send(url, with: { file, progress in
-                try await client.upload(file, threadId: target.id, progress: progress)
+                tries += 1
+                return try await client.upload(file, threadId: target.id, onKeptConnection: tries.isMultiple(of: 2), progress: progress)
             }) else { continue }
             paths.append(path)
         }

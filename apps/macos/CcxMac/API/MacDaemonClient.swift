@@ -21,7 +21,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         current = session()
     }
 
-    private var session: URLSession { lock.withLock { current } }
+    var session: URLSession { lock.withLock { current } }
 
     /// Only over the network; what is under way ends by itself on the old session.
     func renewConnections() {
@@ -310,7 +310,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     /// Silence allowed during an upload. macOS takes megabytes into its send buffer at once and reports nothing more
     /// while they trickle out, so a healthy upload over a slow relay looks silent: the limit grows with the file
     /// (25 KB/s at worst), and Cancel is there for the rest.
-    static func uploadTimeout(bytes: Int64) -> TimeInterval { max(120, Double(bytes) / 25_000) }
+    static func uploadTimeout(bytes: Int64) -> TimeInterval { max(30, Double(bytes) / 25_000) }
 
     /// A session of its own for each upload: a kept connection may have died with a network change or sleep, and an
     /// upload sent into it only fails when it times out.

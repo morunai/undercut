@@ -329,6 +329,12 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertEqual(items.first { $0.name == "name" }?.value, "shot 1.png")
         XCTAssertEqual(items.first { $0.name == "threadId" }?.value, "thr_1")
         XCTAssertEqual(up.value(forHTTPHeaderField: "Authorization"), "Bearer ccxd_dev_a.secret")
+        // Not through a session of its own: the connections this client has open.
+        let stub = client.uploadSessionOverride
+        client.uploadSessionOverride = nil
+        let kept = try await client.upload(file, threadId: "thr_1", onKeptConnection: true)
+        client.uploadSessionOverride = stub
+        XCTAssertEqual(kept, path)
 
         let listing = try await client.listFolder("~", hidden: true)
         XCTAssertEqual(listing.entries.map(\.name), ["code", "a.txt"])
