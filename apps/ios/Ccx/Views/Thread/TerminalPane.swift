@@ -113,7 +113,11 @@ struct TerminalPane: View {
                     .accessibilityIdentifier("terminal.lostInput")
             }
         case .attaching:
-            progress("Attaching…")
+            if bridge.showsLastScreen {
+                AfterAWhile { progress("Attaching…") }
+            } else {
+                progress("Attaching…")
+            }
         case .reattaching:
             progress(bridge.lostInput == nil ? "Reconnecting…" : "Reconnecting… typing isn't sent")
         case .ended(let why):
@@ -377,6 +381,8 @@ final class TerminalBridge {
         guard let match = topRow?.firstMatch(of: /\[(\d+)\/\d+\]$/) else { return false }
         return (Int(match.1) ?? 0) > 0
     }
+    /// What shows is from the last time this terminal was open, until the Mac sends its screen.
+    var showsLastScreen = false
     /// When typing last went to a connection that was gone.
     var lostInput: Date?
     /// The controller before this iPhone took the size (to give it back).
@@ -445,6 +451,14 @@ private struct TerminalHost: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> TerminalZoomView {
+        let kept = LastScreens.shared.take(target)
+        let zoom = kept ?? newView()
+        zoom.terminal.onTyped = { [bridge] in if !bridge.typed { bridge.typed = true } }
+        context.coordinator.show(zoom, isKept: kept != nil)
+        return zoom
+    }
+
+    private func newView() -> TerminalZoomView {
         let regular = UIFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
         let strong = UIFont.monospacedSystemFont(ofSize: 10.5, weight: .semibold)
         func italic(_ font: UIFont) -> UIFont {
@@ -453,7 +467,6 @@ private struct TerminalHost: UIViewRepresentable {
         }
         let view = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), font: regular)
         view.setFonts(normal: regular, bold: strong, italic: italic(regular), boldItalic: italic(strong))
-        view.terminalDelegate = context.coordinator
         view.nativeBackgroundColor = UIColor(CCXTerminal.background)
         view.nativeForegroundColor = UIColor(CCXTerminal.foreground)
         view.caretColor = UIColor(CCXTerminal.cursor)
@@ -467,12 +480,8 @@ private struct TerminalHost: UIViewRepresentable {
         // Steady cursor: a blinking caret is a never-ending animation (battery, and UI tests never see the app idle).
         view.getTerminal().setCursorStyle(.steadyBlock)
         view.accessibilityIdentifier = "terminal.view"
-        view.onTyped = { [bridge] in if !bridge.typed { bridge.typed = true } }
         let zoom = TerminalZoomView(terminal: view)
         zoom.backgroundColor = UIColor(CCXTerminal.background)
-        zoom.onFirstLayout = { [weak coordinator = context.coordinator] in coordinator?.connect() }
-        context.coordinator.zoom = zoom
-        context.coordinator.view = view
         return zoom
     }
 
@@ -480,6 +489,48 @@ private struct TerminalHost: UIViewRepresentable {
 
     static func dismantleUIView(_ view: TerminalZoomView, coordinator: TerminalHostCoordinator) {
         coordinator.disconnect()
+        coordinator.keepScreen()
+    }
+}
+
+/// The terminals left last, with what they showed: opening one again shows that at once, also when the Mac is far away.
+@MainActor
+final class LastScreens {
+    static let shared = LastScreens()
+    static let limit = 4
+    /// The one left last at the end.
+    private var kept: [(target: PtyTarget, view: TerminalZoomView)] = []
+
+    init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.kept.removeAll() }
+        }
+    }
+
+    func keep(_ view: TerminalZoomView, for target: PtyTarget) {
+        kept.removeAll { $0.target == target }
+        kept.append((target, view))
+        if kept.count > Self.limit { kept.removeFirst() }
+    }
+
+    func take(_ target: PtyTarget) -> TerminalZoomView? {
+        guard let at = kept.firstIndex(where: { $0.target == target }) else { return nil }
+        return kept.remove(at: at).view
+    }
+}
+
+/// Shows its content only when it is still there after a moment.
+private struct AfterAWhile<Content: View>: View {
+    @ViewBuilder var content: Content
+    @State private var shows = false
+
+    var body: some View {
+        ZStack { if shows { content } }
+            .task {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { shows = true }
+            }
     }
 }
 
@@ -527,6 +578,26 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         return .viewer
     }
 
+    /// Takes the view: a new one, or one kept with the last screen of this terminal.
+    func show(_ zoom: TerminalZoomView, isKept: Bool) {
+        self.zoom = zoom
+        view = zoom.terminal
+        zoom.terminal.terminalDelegate = self
+        zoom.startOver { [weak self] in self?.connect() }
+        screenUsed = isKept
+        bridge.showsLastScreen = isKept
+        if isKept { scheduleScreenDump() }
+    }
+
+    /// This terminal was left: what it shows is there when it opens again.
+    func keepScreen() {
+        guard screenUsed, let zoom, zoom.terminal.terminalDelegate === self else { return }
+        zoom.terminal.terminalDelegate = nil
+        zoom.terminal.onTyped = nil
+        zoom.removeFromSuperview()
+        LastScreens.shared.keep(zoom, for: target)
+    }
+
     func connect() {
         guard connection == nil, let view else { return }
         nextTry?.cancel()
@@ -545,6 +616,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
                 view.feed(text: "\u{1b}c")
             }
             self.screenUsed = true
+            if self.bridge.showsLastScreen { self.bridge.showsLastScreen = false }
             view.feed(byteArray: bytes)
             self.scheduleScreenDump()
         }
@@ -773,7 +845,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
 final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
     let terminal: SizedTerminalView
     private(set) var grid: TerminalSizing.Grid?
-    var onFirstLayout: (() -> Void)?
+    private var onFirstLayout: (() -> Void)?
     private var laidOutFor: (CGSize, TerminalSizing.Grid?)?
     private var userZoomed = false
 
@@ -801,6 +873,13 @@ final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
 
     /// Nothing to pan up or down: a drag is for the terminal.
     var fitsHeight: Bool { contentSize.height <= bounds.height + 1 }
+
+    /// In a new place: laid out afresh, then `then`.
+    func startOver(then: @escaping () -> Void) {
+        onFirstLayout = then
+        laidOutFor = nil
+        setNeedsLayout()
+    }
 
     func setGrid(_ new: TerminalSizing.Grid?) {
         guard new != grid else { return }
