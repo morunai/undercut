@@ -122,10 +122,24 @@ export async function planWorktree(
     const named = splitRemote(base);
     if (named) await git.fetch(repo, named.remote, named.branch);
     else if (remotes.includes("origin") && (await git.localBranchExists(repo, base))) {
-      // A local base stays local (its unpushed commits count); its origin counterpart is refreshed when it exists.
-      await git.fetch(repo, "origin", base).catch((err: unknown) => {
-        if (!(err instanceof CcxError && err.code === "not_found")) throw err;
-      });
+      // A local base with unpushed commits stays the base; its origin counterpart is refreshed when it exists.
+      const fetched = await git.fetch(repo, "origin", base).then(
+        () => true,
+        (err: unknown) => {
+          if (!(err instanceof CcxError && err.code === "not_found")) throw err;
+          return false;
+        },
+      );
+      // Only behind origin: start from origin, which holds every local commit too.
+      const local = `refs/heads/${base}`;
+      const remote = `refs/remotes/origin/${base}`;
+      if (
+        fetched &&
+        (await git.commitOf(repo, local)) !== (await git.commitOf(repo, remote)) &&
+        (await git.isAncestor(repo, local, remote))
+      ) {
+        base = `origin/${base}`;
+      }
     }
   }
   let branch = req.branch?.trim();

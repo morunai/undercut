@@ -183,6 +183,14 @@ struct SidebarModel: Equatable, Sendable {
     /// Thread id → its icon and status, as its row shows them (tabs, palette, pickers).
     var marks: [String: ThreadMark] = [:]
 
+    /// Whether marking this thread done moves its row to Done: a root and its forks go there together, once all are done.
+    func movesToDone(_ id: String) -> Bool {
+        for tree in projects.flatMap({ $0.groups.flatMap(\.trees) + $0.ungrouped }) where tree.rows.contains(where: { $0.id == id }) {
+            return tree.rows.allSatisfy { $0.id == id || $0.status == .done }
+        }
+        return true
+    }
+
     // MARK: Build
 
     static func build(state: DaemonState, groups: [GroupInfo], worktrees: [String: [ProjectWorktree]] = [:],
@@ -254,7 +262,8 @@ struct SidebarModel: Equatable, Sendable {
                 } else if t.awaitingTrust == true {
                     live = SidebarLive(verb: "Trust this folder?", detail: "", waiting: true)
                 } else {
-                    live = SidebarLive(verb: t.statusNote.flatMap { $0.isEmpty ? nil : $0 } ?? "Needs your input", detail: "", waiting: true)
+                    // Not the status note: it is from earlier work, not the reason for this wait.
+                    live = SidebarLive(verb: "Needs your input", detail: "", waiting: true)
                 }
             }
             var exitTag: String?
@@ -277,7 +286,7 @@ struct SidebarModel: Equatable, Sendable {
                               lanes: lanes, runningAgents: background.count - shells, runningShells: shells,
                               background: background.map { firstLine($0.label) }, backgroundSince: background.first?.startedAt,
                               awaitsAgents: awaitingAgents, pinned: t.pinned,
-                              unread: t.unread != nil && [.idle, .shell, .exited, .failed].contains(glyph),
+                              unread: t.unread != nil && [.idle, .shell, .dormant, .exited, .failed].contains(glyph),
                               unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
                               branch: t.branch, pullRequests: state.pullRequests[t.id] ?? [])
         }

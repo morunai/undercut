@@ -339,6 +339,8 @@ struct MoveToGroupSheet: View {
     let thread: CcxThread
 
     @State private var path: [String] = []
+    /// The row tapped, until the Mac has moved the thread ("" for No group).
+    @State private var moving: String?
 
     var body: some View {
         let groups = store.state.groups(inProject: thread.projectID)
@@ -350,10 +352,10 @@ struct MoveToGroupSheet: View {
             List {
                 Section {
                     ForEach(groups) { g in
-                        row(selected: current == g.id) { GroupChip(name: g.name, color: g.color) } action: { move(to: g.id) }
+                        row(g.id, selected: current == g.id) { GroupChip(name: g.name, color: g.color) } action: { move(to: g.id) }
                             .accessibilityIdentifier("moveGroup.\(g.name)")
                     }
-                    row(selected: current == nil) {
+                    row("", selected: current == nil) {
                         Text("No group").font(CCXFont.body).foregroundStyle(Color.ccxTextSecondary)
                     } action: { move(to: nil) }
                         .accessibilityIdentifier("moveGroup.none")
@@ -390,12 +392,14 @@ struct MoveToGroupSheet: View {
         .accessibilityIdentifier("moveGroup.sheet")
     }
 
-    private func row(selected: Bool, @ViewBuilder label: () -> some View, action: @escaping () -> Void) -> some View {
+    private func row(_ key: String, selected: Bool, @ViewBuilder label: () -> some View, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 label()
                 Spacer()
-                if selected {
+                if moving == key {
+                    ProgressView()
+                } else if selected {
                     Image(systemName: "checkmark").font(.system(size: Metrics.glyphRegular, weight: .semibold))
                         .foregroundStyle(Color.ccxTextPrimary)
                 }
@@ -404,12 +408,13 @@ struct MoveToGroupSheet: View {
         }
         .buttonStyle(.plain)
         .listRowBackground(Color.ccxFillHover)
-        .disabled(store.isOffline)
+        .disabled(store.isOffline || moving != nil)
     }
 
     private func move(to groupId: String?) {
+        moving = groupId ?? ""
         Task {
-            if await store.moveThread(thread.id, toGroup: groupId) { dismiss() }
+            if await store.moveThread(thread.id, toGroup: groupId) { dismiss() } else { moving = nil }
         }
     }
 }

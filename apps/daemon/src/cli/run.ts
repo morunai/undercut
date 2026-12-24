@@ -1,5 +1,5 @@
 import pkg from "../../package.json" with { type: "json" };
-import { DAEMON_BUILD } from "../version";
+import { DAEMON_BUILD, DAEMON_BUILT_AT } from "../version";
 import { ATTACH_USAGE, attachCommand, SSH_ATTACH_USAGE, sshAttachCommand } from "./attach";
 import { DaemonClient } from "./client";
 import type { CliContext, CliDeps, CliIO, WsFactory, WsLike } from "./context";
@@ -11,7 +11,7 @@ import { LANES_USAGE, lanesCommand } from "./lanes";
 import { PROJECT_USAGE, projectCommand } from "./project";
 import { mcpCommand, SETUP_USAGE, setupCommand } from "./setup";
 import { THREAD_USAGE, threadCommand } from "./thread";
-import { tokenCommand } from "./token";
+import { TOKEN_USAGE, tokenCommand } from "./token";
 import { watchCommand } from "./watch";
 
 export type { CliDeps, CliIO, DaemonRunner, DaemonRunOptions, WsFactory, WsLike } from "./context";
@@ -41,7 +41,7 @@ commands:
   lanes [thread] [--json]                 worktrees observed in workspace projects (ADR 0003)
   ssh-attach                              SSH forced command: attach for SSH_ORIGINAL_COMMAND="attach <id>"
   watch [--json]                          stream daemon events
-  token [--show] | token rotate           print the token file path / replace the token
+  token [--path] | token rotate           print the token (--path: its file) / replace the token
   install [--apply] [--settings <path>] [--claude-md <path>]
                                           add hooks, statusline wrapper, CLAUDE.md line, MCP config (dry run by default)
   uninstall [--apply]                     remove exactly what install added
@@ -109,8 +109,12 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
     case "version":
     case "--version":
     case "-v":
-      // Plain version for scripts; `--json` adds the build id (what GET /v1/health reports).
-      ctx.io.out(rest.includes("--json") ? JSON.stringify({ version: pkg.version, build: DAEMON_BUILD }) : pkg.version);
+      // Plain version for scripts; `--json` adds the build id and time (what GET /v1/health reports).
+      ctx.io.out(
+        rest.includes("--json")
+          ? JSON.stringify({ version: pkg.version, build: DAEMON_BUILD, builtAt: DAEMON_BUILT_AT })
+          : pkg.version,
+      );
       return EXIT.ok;
     case "daemon":
       return daemonCommand(ctx, rest);
@@ -154,6 +158,7 @@ function helpFor(topic: string | undefined): string {
   if (topic === "attach") return ATTACH_USAGE;
   if (topic === "lanes") return LANES_USAGE;
   if (topic === "ssh-attach") return SSH_ATTACH_USAGE;
+  if (topic === "token") return TOKEN_USAGE;
   return USAGE;
 }
 

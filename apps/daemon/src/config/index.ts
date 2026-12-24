@@ -90,6 +90,21 @@ export function parsePort(raw: string | undefined): number {
   return port;
 }
 
+/**
+ * Origin of a loopback http URL, else undefined. Clients on this Mac send the token only there (ADR 0002 D14, as the
+ * hooks and the MCP server do), even when CCX_DAEMON_URL comes from a repository's `.claude/settings.json`.
+ */
+export function loopbackOrigin(raw: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  const loopback = url.hostname === LOOPBACK_V4 || url.hostname === "localhost" || url.hostname === "[::1]";
+  return url.protocol === "http:" && loopback && !url.username && !url.password ? url.origin : undefined;
+}
+
 export interface LoadConfigOptions {
   env?: EnvSource;
   /** Override Tailscale detection (tests). Default: enabled unless CCX_TAILSCALE=off. */

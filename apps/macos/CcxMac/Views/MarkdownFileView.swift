@@ -88,16 +88,21 @@ struct MarkdownFileView: View {
             let now = await Task.detached { MarkdownFileContent.stamp(file) }.value
             if content == nil || now != stamp {
                 stamp = now
-                content = await Task.detached { MarkdownFileContent.load(file) }.value
+                content = await Task.detached { MarkdownFileContent.loadReady(file) }.value
             }
             try? await Task.sleep(for: .seconds(1))
         }
     }
 
     /// A link in the document: another Markdown file (relative to this one) opens in the card, or in its own tab from a
-    /// tab; web links go to the browser; other files to their app.
+    /// tab; web and mail links open; another app's address is shown first; other files go to their app, or to Finder
+    /// when opening one would run it.
     private func open(_ link: URL) -> OpenURLAction.Result {
-        guard link.scheme == nil || link.isFileURL else { return .systemAction }
+        guard link.scheme == nil || link.isFileURL else {
+            if LinkRule.opens(link) { return .systemAction }
+            model.store.toast = LinkRule.asks(link)
+            return .handled
+        }
         let path = link.isFileURL ? link.path : link.path.removingPercentEncoding ?? link.path
         guard !path.isEmpty else { return .discarded }
         if let file = MarkdownLink.file(for: path, in: [url.deletingLastPathComponent().path]) {
@@ -106,7 +111,7 @@ struct MarkdownFileView: View {
         }
         let other = URL(fileURLWithPath: path, relativeTo: url.deletingLastPathComponent())
         if FileManager.default.fileExists(atPath: other.path) {
-            NSWorkspace.shared.open(other)
+            LinkRule.show(other)
         } else {
             model.store.toast = Toast(message: "File not found: \(path)")
         }

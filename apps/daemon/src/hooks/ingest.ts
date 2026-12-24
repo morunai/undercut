@@ -11,7 +11,8 @@
  * and audited.
  *
  * Status (§3.4 table, Q4, Q8): UserPromptSubmit → working; PermissionRequest → needs_input; Notification
- * permission_prompt → needs_input (backup, push only when no card is pending); PreToolUse / PostToolUse /
+ * permission_prompt → needs_input (backup, push only when no card is pending); Notification elicitation_dialog
+ * → needs_input when no card is pending; PreToolUse / PostToolUse /
  * a decision / a hook disconnect leave needs_input once nothing is pending; Stop and idle_prompt → idle (a Stop
  * after a prompt sent mid-turn only once the screen agrees: a queued prompt's turn begins without a hook);
  * /compact: PreCompact → working, PostCompact → idle;
@@ -24,6 +25,7 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import type {
+  EventPayload,
   HookEventName,
   HookIngestRequest,
   HookIngestResponse,
@@ -120,6 +122,8 @@ export interface HookIngestServiceDeps {
   onClaudePid?: (pid: number, sessionId: string) => void;
   /** A turn finished with an assistant message (Stop): claude reached its backend (prerequisites: signed in). */
   onTurnCompleted?: (threadId: string) => void;
+  /** A turn stopped at an API error or a usage limit (StopFailure); `text`: what Claude Code says about it. */
+  onTurnFailed?: (threadId: string, text: string, at: number) => void;
   /** Let the screen tell whether Claude goes on after this (NeedsInputWatcher.recheck). False: it cannot. */
   recheckTurn?: (threadId: string, opts: { ended: boolean }) => boolean;
   /** Pending permission cards per thread beyond which PermissionRequest answers `{}`. Default 16. */
@@ -251,6 +255,10 @@ export class DaemonHookIngest implements HookIngest {
         this.liveText.drop(thread.id);
         this.onStop(thread, sid as string, p, now);
         break;
+      case "StopFailure":
+        this.liveText.drop(thread.id);
+        this.onStopFailure(thread, sid as string, p, now);
+        break;
       case "PreToolUse":
         this.onPreToolUse(thread, sid as string, p, now);
         break;
@@ -276,6 +284,14 @@ export class DaemonHookIngest implements HookIngest {
   /** Resolves when every background Stop export started so far has finished (tests, shutdown). */
   async whenIdle(): Promise<void> {
     while (this.background.size > 0) await Promise.allSettled([...this.background]);
+  }
+
+  liveReplies(): EventPayload<"transcript.partial">[] {
+    // A reply cut off (interrupt, API error, crash) gets no Stop: only a turn still on is writing.
+    return this.liveText.whole().filter((p) => {
+      const status = this.deps.store.getThread(p.threadId)?.status;
+      return status === "working" || status === "needs_input";
+    });
   }
 
   /** Shutdown: samples still held go to the store. */
@@ -568,13 +584,16 @@ export class DaemonHookIngest implements HookIngest {
     } catch (err) {
       this.deps.log?.("interrupting agents failed", err);
     }
+    this.liveText.drop(thread.id);
     // /clear and /branch end the session but not the claude process.
     if (reason === "clear" || reason === "resume") return;
     const current = store.getThread(thread.id);
     if (current && (!current.activeSessionId || current.activeSessionId === sid)) {
       // What ended: claude (a terminal tab's shell stays). The pane monitor adds the exit code if the pane dies.
+      // Its status note ends with it.
       const ended = store.updateThread(thread.id, {
         lastExit: { what: "claude", at: now, ...(reason ? { reason } : {}) },
+        statusNote: null,
       });
       bus.publish("thread.updated", { thread: ended }, thread.id);
       if (current.kind === "terminal") {
@@ -600,7 +619,11 @@ export class DaemonHookIngest implements HookIngest {
       // D16: a real prompt means any open card of the main agent was answered in the terminal.
       this.deps.permissions?.cancelForSession(sid, "answered_in_terminal", { agentId: null });
       if (this.deps.store.getThread(thread.id)?.status === "working") this.midTurn.add(thread.id);
-      else this.midTurn.delete(thread.id);
+      else {
+        this.midTurn.delete(thread.id);
+        // A reply cut off in the turn before got no Stop: it is not the one being written now.
+        this.liveText.drop(thread.id);
+      }
       this.setStatus(thread.id, "working");
       // The first prompt titles a thread that still has its placeholder ("New thread", "Terminal").
       if (prompt && !thread.unmanaged && !p.agent_id)
@@ -625,6 +648,11 @@ export class DaemonHookIngest implements HookIngest {
       if ((current.status === "working" || current.status === "needs_input") && pending === 0) {
         this.setStatus(thread.id, "idle");
       }
+    } else if (type === "elicitation_dialog") {
+      // An MCP server asks for input mid-turn; no other hook tells. NeedsInputWatcher then reads the dialog.
+      if ((current.status === "working" || current.status === "needs_input") && pending === 0) {
+        this.setStatus(thread.id, "needs_input");
+      }
     }
   }
 
@@ -643,6 +671,17 @@ export class DaemonHookIngest implements HookIngest {
       this.background.add(job);
       void job.finally(() => this.background.delete(job));
     }
+  }
+
+  /** The turn ended with an API error (a usage limit, an overloaded or unreachable API): no Stop follows. */
+  private onStopFailure(thread: Thread, sid: string, p: Payload, now: number): void {
+    this.deps.permissions?.cancelForSession(sid, "answered_in_terminal", { agentId: null });
+    this.turnEnded(thread.id, this.midTurn.delete(thread.id));
+    const error = str(p, "error", 256) ?? "";
+    // Not the user's own Esc, should a version of Claude Code report that here.
+    if (/abort|interrupt|cancel/i.test(error)) return;
+    const text = str(p, "last_assistant_message", BIG) ?? str(p, "error_details", BIG) ?? error.replaceAll("_", " ");
+    this.deps.onTurnFailed?.(thread.id, text, now);
   }
 
   private onPreToolUse(thread: Thread, sid: string, p: Payload, now: number): void {

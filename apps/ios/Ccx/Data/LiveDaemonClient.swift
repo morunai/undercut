@@ -70,6 +70,13 @@ final class LiveDaemonClient: DaemonClient {
         }
     }
 
+    func eventsAnswer(within timeout: Duration) async -> Bool {
+        guard let socket = link.withLock({ $0.socket }), socket.state == .running,
+              await SocketPing.ping(socket, timeout: timeout) else { return false }
+        heard()
+        return true
+    }
+
     static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
@@ -219,13 +226,17 @@ final class LiveDaemonClient: DaemonClient {
         return try JSONDecoder().decode(PromptResponse.self, from: data)
     }
 
+    /// A big file leaves the send buffer in silence on a slow line: time for 25 KB a second, as on the Mac.
+    static func uploadTimeout(bytes: Int) -> TimeInterval { max(slowTimeout, Double(bytes) / 25_000) }
+
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String {
         var query = [URLQueryItem(name: "name", value: name)]
         if let threadId { query.append(URLQueryItem(name: "threadId", value: threadId)) }
         var req = try request("v1/uploads", method: "POST", query: query)
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         // 50 MB over a phone link takes longer than the 15 s of ordinary requests.
-        req.timeoutInterval = Self.slowTimeout
+        let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        req.timeoutInterval = Self.uploadTimeout(bytes: bytes)
         let (data, response) = try await session.upload(for: req, fromFile: file)
         return try JSONDecoder().decode(UploadResponse.self, from: try check(data, response)).path
     }
@@ -332,6 +343,10 @@ final class LiveDaemonClient: DaemonClient {
         return try JSONDecoder().decode(SizeControlResponse.self, from: data)
     }
 
+    func scrollToLive(threadId: String) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))/scroll", method: "POST", body: ["to": "live"]))
+    }
+
     func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview {
         let query = force ? [URLQueryItem(name: "force", value: "true")] : []
         return try JSONDecoder().decode(ThreadDeletePreview.self,
@@ -355,6 +370,10 @@ final class LiveDaemonClient: DaemonClient {
 
     func markThreadRead(threadId: String) async throws {
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: ["read": true]))
+    }
+
+    func setThreadDone(threadId: String, done: Bool) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: ["done": done]))
     }
 
     func moveThread(threadId: String, parentThreadId: String?) async throws {

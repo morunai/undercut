@@ -30,6 +30,19 @@ final class SidebarModelTests: XCTestCase {
 
     private func rows(_ trees: [SidebarTree]) -> [String] { trees.flatMap { $0.rows.map(\.id) } }
 
+    func testADropOnDoneIsOnlyTakenWhenTheRowWouldMoveThere() {
+        let s = state([
+            t("thr_root"), t("thr_fork", parent: "thr_root"),
+            t("thr_r2"), t("thr_f2", status: "done", parent: "thr_r2"),
+            t("thr_alone", group: "grp_a"),
+        ])
+        let m = SidebarModel.build(state: s, groups: [auth])
+        XCTAssertFalse(m.movesToDone("thr_root"), "its fork is still open")
+        XCTAssertFalse(m.movesToDone("thr_fork"), "its root is still open")
+        XCTAssertTrue(m.movesToDone("thr_r2"), "the last open thread of its tree")
+        XCTAssertTrue(m.movesToDone("thr_alone"))
+    }
+
     // MARK: Grouping
 
     func testThreadsGoIntoTheirGroupsInGroupOrderAndForksFollowTheirRoot() {
@@ -82,6 +95,14 @@ final class SidebarModelTests: XCTestCase {
         // thr_01's subtree waits (its fork thr_06), so it rises with thr_04; then pinned thr_02, then newest first.
         XCTAssertEqual(p.ungrouped.map(\.id), ["thr_04", "thr_01", "thr_02", "thr_03"])
         XCTAssertEqual(p.ungrouped[1].rows.map(\.id), ["thr_01", "thr_06", "thr_05"], "forks oldest first under their root")
+    }
+
+    func testAnUnreadReplyKeepsItsDotWhenTheThreadGoesDormant() {
+        let unread: [String: Any] = ["unread": ["at": 5, "text": "All tests pass."]]
+        let p = SidebarModel.build(state: state([t("thr_1", status: "dormant", extra: unread), t("thr_2", status: "dormant")]),
+                                   groups: []).projects[0]
+        let rows = Dictionary(uniqueKeysWithValues: p.ungrouped.flatMap(\.rows).map { ($0.id, $0.unread) })
+        XCTAssertEqual(rows, ["thr_1": true, "thr_2": false], "after a restart it still says which ones were not read")
     }
 
     func testRowsDoNotJumpWhenAThreadIsUpdated() {
@@ -204,6 +225,7 @@ final class SidebarModelTests: XCTestCase {
                                        "updatedAt": 20_000, "startedAt": 10_000, "elapsedSec": 10]
         let s = state([
             t("thr_wait", status: "needs_input"),
+            t("thr_note", status: "needs_input", extra: ["statusNote": "running e2e tests"]),
             t("thr_work", status: "working"),
             t("thr_fail", status: "failed", extra: ["exitCode": 1]),
             t("thr_exit", status: "exited"),
@@ -216,6 +238,8 @@ final class SidebarModelTests: XCTestCase {
                               uniquingKeysWith: { a, _ in a })
         XCTAssertEqual(rows["thr_wait"]?.glyph, .waiting)
         XCTAssertEqual(rows["thr_wait"]?.live, SidebarLive(verb: "Bash", detail: "pnpm db:migrate --env stg", waiting: true))
+        XCTAssertEqual(rows["thr_note"]?.live, SidebarLive(verb: "Needs your input", detail: "", waiting: true),
+                       "an old status note is not the reason for the wait")
         XCTAssertEqual(rows["thr_work"]?.glyph, .working)
         XCTAssertEqual(rows["thr_work"]?.live?.verb, "Refactoring")
         XCTAssertEqual(rows["thr_work"]?.workingSince, 10_000)

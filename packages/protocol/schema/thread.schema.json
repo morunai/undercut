@@ -227,6 +227,10 @@
         "text": {
           "type": "string",
           "description": "The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent: there was no reply."
+        },
+        "failed": {
+          "type": "boolean",
+          "description": "true: the turn did not finish, it stopped at an API error or a usage limit, and `text` is the error's last line (\"You've hit your limit · resets 3pm\"). Say \"stopped\", not \"done\". Absent on older daemons, which leave such a turn unmarked."
         }
       }
     },
@@ -471,6 +475,10 @@
         "code": {
           "type": "integer",
           "description": "Exit status when known (the pane's process); claude inside a shell reports none."
+        },
+        "signal": {
+          "type": "string",
+          "description": "The signal that ended the pane's process, by tmux's name for it (`segv`, `abrt`, `term`, `kill`, …). Absent when it exited by itself or nothing says."
         },
         "reason": {
           "type": "string",

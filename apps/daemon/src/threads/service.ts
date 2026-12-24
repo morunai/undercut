@@ -123,7 +123,14 @@ import {
   terminalClaudes,
 } from "./foreground";
 import { ThreadGroups } from "./groups";
-import { forkSourceSession, type LaunchContext, threadCwd } from "./launch";
+import {
+  dropPromptFile,
+  forkSourceSession,
+  HISTORY_REMOVED_NOTE,
+  historyRemoved,
+  type LaunchContext,
+  threadCwd,
+} from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
 import { claudeGone } from "./monitor";
@@ -829,6 +836,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     try {
       this.deps.store.insertThread(thread, record);
     } catch (err) {
+      dropPromptFile(spec);
       await undo().catch((e) => this.deps.log?.(`rollback of ${thread.id} failed`, e));
       throw err;
     }
@@ -840,6 +848,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         return this.storePaneRef(thread.id, false);
       });
     } catch (err) {
+      dropPromptFile(spec);
       this.deps.store.deleteThread(thread.id);
       await undo().catch((e) => this.deps.log?.(`rollback of ${thread.id} failed`, e));
       throw err;
@@ -1303,17 +1312,22 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const cleared = this.deps.store.updateThread(thread.id, { claudeRunning: false });
       this.deps.bus.publish("thread.updated", { thread: cleared }, thread.id);
     }
-    await folderGate().require(spec.cwd);
-    if (!existsSync(spec.cwd)) {
-      throw new CcxError("conflict", `worktree ${spec.cwd} of thread ${thread.id} no longer exists`);
-    }
-    await this.deps.tmux.ensureSession();
-    await beforeLaunch?.();
-    if (win.kind === "missing") {
-      await this.deps.tmux.newWindow(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
-    } else {
-      // A live pane here is a placeholder (lazy or legacy dormant): replace it; a dead pane is respawned.
-      await this.deps.tmux.respawnPane(win.paneId, spec, { kill: win.kind !== "dead" });
+    try {
+      await folderGate().require(spec.cwd);
+      if (!existsSync(spec.cwd)) {
+        throw new CcxError("conflict", `worktree ${spec.cwd} of thread ${thread.id} no longer exists`);
+      }
+      await this.deps.tmux.ensureSession();
+      await beforeLaunch?.();
+      if (win.kind === "missing") {
+        await this.deps.tmux.newWindow(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
+      } else {
+        // A live pane here is a placeholder (lazy or legacy dormant): replace it; a dead pane is respawned.
+        await this.deps.tmux.respawnPane(win.paneId, spec, { kill: win.kind !== "dead" });
+      }
+    } catch (err) {
+      dropPromptFile(spec);
+      throw err;
     }
     this.afterStart(thread.id);
   }
@@ -1353,6 +1367,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       // cannot be resumed ("No conversation found with session ID"), so the thread starts a new one.
       const resumable = !exists || (await exists(thread.activeSessionId).catch(() => true));
       if (resumable) return { kind: "resume", sessionId: thread.activeSessionId };
+      historyRemoved(this.deps, thread);
     }
     return { kind: "new" };
   }
@@ -2074,13 +2089,20 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return thread;
   }
 
-  /** Claude finished a turn with this reply: unread until an app shows the thread (Thread.unread). */
-  turnFinished(threadId: string, reply: string, at: number): void {
+  /**
+   * Claude finished a turn with this reply: unread until an app shows the thread (Thread.unread). `failed`: the turn
+   * stopped at an API error or a usage limit, and `reply` is that error.
+   */
+  turnFinished(threadId: string, reply: string, at: number, failed = false): void {
     const before = this.deps.store.getThread(threadId);
     // An outside session is read in its own terminal.
     if (!before || before.unmanaged || before.status === "done") return;
+    // The hook and the transcript both tell of one failure: once is enough.
+    if (failed && before.unread?.failed) return;
     const text = lastLine(reply);
-    const thread = this.deps.store.updateThread(threadId, { unread: { at, ...(text ? { text } : {}) } });
+    const thread = this.deps.store.updateThread(threadId, {
+      unread: { at, ...(text ? { text } : {}), ...(failed ? { failed: true } : {}) },
+    });
     this.deps.bus.publish("thread.updated", { thread }, threadId);
   }
 
@@ -2146,8 +2168,16 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
   }
 
-  /** UserPromptSubmit (a real prompt): the first one titles a thread that still has its placeholder. */
+  /**
+   * UserPromptSubmit (a real prompt): the first one titles a thread that still has its placeholder. A status note
+   * belongs to the work before it; the one that says the history is gone stays until this claude ends.
+   */
   promptSubmitted(threadId: string, prompt: string): void {
+    const note = this.deps.store.getThread(threadId)?.statusNote;
+    if (note && note !== HISTORY_REMOVED_NOTE) {
+      const updated = this.deps.store.updateThread(threadId, { statusNote: null });
+      this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+    }
     const title = promptTitle(prompt);
     if (title) this.autoTitle(threadId, title, "prompt");
   }

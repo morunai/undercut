@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing";
+import { ensureMcpConfig } from "./installer";
 import { OutsideSessions } from "./outside";
 
 test("off by default; enabling adds ccx's hooks next to the user's own (backup first); disabling restores", async () => {
@@ -43,6 +44,17 @@ test("off by default; enabling adds ccx's hooks next to the user's own (backup f
   expect(JSON.stringify(restored)).not.toContain("ccx-hook");
   expect(JSON.stringify(restored.hooks.Stop)).toContain("/usr/local/bin/my-own-hook");
   expect(restored.theme).toBe("dark");
+});
+
+test("turning it on and off never removes the MCP config the daemon passes to every claude it starts", async () => {
+  const home = tempDir("outside-home3-");
+  const ccxHome = join(tempDir("outside-ccx3-"), "ccx");
+  const mcp = ensureMcpConfig(ccxHome);
+  const outside = new OutsideSessions({ home, ccxHome, env: {} });
+  await outside.set(true);
+  const off = await outside.set(false);
+  expect(existsSync(mcp)).toBe(true);
+  expect(off.changes.some((c) => c.path === mcp)).toBe(false);
 });
 
 test("a missing settings file is created on enable and reported", async () => {

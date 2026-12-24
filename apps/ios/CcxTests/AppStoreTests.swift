@@ -93,6 +93,28 @@ private struct StoppingClient: DaemonClient {
     }
 }
 
+/// Pictures that take a while; counts the downloads.
+private actor SlowMediaClient: DaemonClient {
+    nonisolated let label = "Slow media"
+    private(set) var fetches = 0
+
+    func fetchState() async throws -> StateSnapshot { throw DaemonClientError.unsupported }
+    func events() async -> AsyncStream<DaemonEvent> { AsyncStream { $0.finish() } }
+    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data {
+        fetches += 1
+        try await Task.sleep(for: .milliseconds(300))
+        return Data("png".utf8)
+    }
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse { throw DaemonClientError.unsupported }
+    func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {}
+    func openThread(threadId: String) async throws {}
+    func trustThread(threadId: String) async throws {}
+    func adoptThread(threadId: String, force: Bool) async throws {}
+    func openLaneShell(laneId: String) async throws {}
+    nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { nil }
+}
+
 @Suite("AppStore errors and offline")
 @MainActor
 struct AppStoreTests {
@@ -125,6 +147,37 @@ struct AppStoreTests {
         for _ in 0..<100 where store.state.thread(a.id)?.unread != nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(store.state.thread(a.id)?.unread == nil)
         #expect(store.state.thread(b.id)?.unread != nil)
+    }
+
+    /// A picture whose view went away halfway is not fetched again from the start.
+    @Test func aPictureDownloadOutlivesItsView() async throws {
+        let client = SlowMediaClient()
+        let store = AppStore(client: client, autoReconnect: false)
+        let first = Task { await store.media(threadId: "t", agentId: nil, uuid: "u", index: 0, source: .block) }
+        try await Task.sleep(for: .milliseconds(100))
+        first.cancel()
+        let data = await store.media(threadId: "t", agentId: nil, uuid: "u", index: 0, source: .block)
+        #expect(data == Data("png".utf8))
+        #expect(await client.fetches == 1)
+    }
+
+    /// Done from the phone puts the thread in the Done section; Reopen takes it out.
+    @Test func aThreadIsMarkedDoneAndReopened() async throws {
+        let client = MockDaemonClient(options: .init(script: .none))
+        let store = AppStore(client: client)
+        let state = try await client.fetchState()
+        store.apply(.snapshot(state))
+        let events = await client.events()
+        let pump = Task { for await e in events { store.apply(e) } }
+        defer { pump.cancel() }
+        let id = try #require(state.threads.first { $0.status == .idle && $0.unread == nil }).id
+        await store.setDone(id, true)
+        for _ in 0..<100 where store.state.thread(id)?.status != .done { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.thread(id).map(HomeFeed.kind) == .done)
+        await store.setDone(id, false)
+        for _ in 0..<100 where store.state.thread(id)?.status == .done { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.thread(id).map(HomeFeed.kind) == .recent)
+        #expect(store.lastError == nil)
     }
 
     /// The screen of a terminal closes with the terminal: it stays when the Mac could not stop it.
@@ -213,8 +266,8 @@ struct AppStoreTests {
 
     @Test func unknownPermissionIsRefusedWithoutCallingTheDaemon() async {
         let store = AppStore(client: FlakyClient())
-        let ok = await store.resolve("prm_x", .allow)
-        #expect(!ok)
+        let held = await store.resolve("prm_x", .allow)
+        #expect(held == nil)
         #expect(store.lastError?.contains("already answered") == true)
     }
 
@@ -223,7 +276,7 @@ struct AppStoreTests {
         let store = AppStore(client: client)
         let task = Task { await store.run() }
         for _ in 0..<100 where store.state.permissions.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(await store.resolve(MockFixture.IDs.lazyPermission, .deny))
+        #expect(await store.resolve(MockFixture.IDs.lazyPermission, .deny) == .deny)
         #expect(await client.currentState.permissions.isEmpty)
         task.cancel()
     }

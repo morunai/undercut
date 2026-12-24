@@ -36,9 +36,11 @@ export const SETUP_USAGE = `usage: ccx setup [--json] [--no-start] [--global-hoo
   Daemon settings in the environment (${PERSISTED_SETTINGS.join(", ")}) are written into the
   LaunchAgent; unset ones keep the installed agent's value, an empty one removes it.
   --uninstall       unload and remove all of the above, only for this installation (its label, plist and
-                    $CCX_HOME); only files setup installed, directories only when empty
-  --purge           with --uninstall: also delete ccx's data in $CCX_HOME (database, token, logs, exports),
-                    only when ccx provably owns that folder (keeps $CCX_HOME data, tmux and claude sessions)
+                    $CCX_HOME); only files setup installed, directories only when empty. The hook scripts
+                    stay for claude sessions still running
+  --purge           with --uninstall: also delete ccx's data in $CCX_HOME (database, token, logs, exports,
+                    uploads, hook scripts), only when ccx provably owns that folder (keeps $CCX_HOME data, tmux
+                    and claude sessions)
   --json            print the report as JSON (exit code 0 when ok)`;
 
 export async function setupCommand(ctx: CliContext, argv: readonly string[]): Promise<number> {

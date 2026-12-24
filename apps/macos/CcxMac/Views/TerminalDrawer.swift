@@ -6,6 +6,13 @@ import SwiftUI
 struct ThreadTerminalArea: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
+    @State private var pane: CGSize = .zero
+
+    /// The most the drawer may take of a pane this wide (or high): the main terminal keeps `main`, or half of a pane
+    /// too small for that. The saved size is not changed, so the drawer is itself again on a larger screen.
+    static func mostDrawer(of pane: CGFloat, main: CGFloat, upTo: CGFloat) -> CGFloat {
+        pane > 0 ? min(upTo, max(pane - main, pane / 2)) : upTo
+    }
 
     // As on a tab switch, only detach the host. The pool keeps the view, PTY and scrollback alive.
     @ViewBuilder private var mainPane: some View {
@@ -26,6 +33,7 @@ struct ThreadTerminalArea: View {
         let onRight = model.drawerOnRight
         // One structure for every state of the drawer: the main pane stays the same view, so a chat keeps its place.
         let layout = onRight ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        let widest = Self.mostDrawer(of: pane.width, main: 240, upTo: 1200), highest = Self.mostDrawer(of: pane.height, main: 160, upTo: 900)
         layout {
             mainPane
                 .padding(.trailing, drawerVisible && onRight ? -8 : 0)
@@ -33,15 +41,16 @@ struct ThreadTerminalArea: View {
             if drawerVisible {
                 if onRight {
                     TerminalDrawer(thread: thread)
-                        .frame(width: model.drawerWidth)
-                        .overlay(alignment: .leading) { DrawerWidthHandle(width: $model.drawerWidth) }
+                        .frame(width: min(model.drawerWidth, widest))
+                        .overlay(alignment: .leading) { DrawerWidthHandle(width: $model.drawerWidth, most: widest) }
                 } else {
                     TerminalDrawer(thread: thread)
-                        .frame(height: model.drawerHeight)
-                        .overlay(alignment: .top) { DrawerHeightHandle(height: $model.drawerHeight) }
+                        .frame(height: min(model.drawerHeight, highest))
+                        .overlay(alignment: .top) { DrawerHeightHandle(height: $model.drawerHeight, most: highest) }
                 }
             }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { pane = $0 }
         // Also when its last terminal went away by itself: the keyboard would be left nowhere.
         .onChange(of: drawerVisible) { _, visible in
             if !visible, model.activeThread?.id == thread.id { model.focusMain(thread.id) }
@@ -244,6 +253,7 @@ private struct DrawerConnectionOverlay: View {
 /// Drag the drawer's top edge to resize it (kept across launches).
 private struct DrawerHeightHandle: View {
     @Binding var height: CGFloat
+    var most: CGFloat = 900
     @State private var start: CGFloat?
     @State private var hover = false
 
@@ -260,9 +270,9 @@ private struct DrawerHeightHandle: View {
             }
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { v in
-                    let base = start ?? height
-                    if start == nil { start = height }
-                    height = min(max(base - v.translation.height, 90), 900)
+                    let base = start ?? min(height, most)
+                    if start == nil { start = base }
+                    height = min(max(base - v.translation.height, 90), most)
                 }
                 .onEnded { _ in start = nil })
             .help("Drag to resize")
@@ -271,6 +281,7 @@ private struct DrawerHeightHandle: View {
 
 struct DrawerWidthHandle: View {
     @Binding var width: CGFloat
+    var most: CGFloat = 1200
     @State private var start: CGFloat?
     @State private var hover = false
 
@@ -287,9 +298,9 @@ struct DrawerWidthHandle: View {
             }
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { v in
-                    let base = start ?? width
-                    if start == nil { start = width }
-                    width = min(max(base - v.translation.width, 240), 1200)
+                    let base = start ?? min(width, most)
+                    if start == nil { start = base }
+                    width = min(max(base - v.translation.width, 240), most)
                 }
                 .onEnded { _ in start = nil })
     }

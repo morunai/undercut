@@ -180,7 +180,7 @@ struct EmptyState<Actions: View>: View {
 
 /// What the window itself has to say above the tab, the most urgent first.
 enum WindowNotice: Hashable, CaseIterable {
-    case stalled, reconnecting, foreign, folders, readiness, recovery, signIn
+    case stalled, reconnecting, foreign, newer, folders, readiness, recovery, signIn
 
     /// `present`, in order. While the open thread waits for a permission, only the connection matters more than that.
     static func shown(_ present: Set<WindowNotice>, permissionWaits: Bool) -> [WindowNotice] {
@@ -192,9 +192,12 @@ enum WindowNotice: Hashable, CaseIterable {
         guard !daemon.showsOnboarding else { return [] }
         var out: Set<WindowNotice> = []
         if daemon.phase == .ready {
-            if store.hasLoaded, store.serviceStalled { out.insert(.stalled) } else if store.isReconnecting { out.insert(.reconnecting) }
+            // Another Mac that stops answering is asleep or out of reach: nothing says that its service hangs.
+            if store.hasLoaded, store.serviceStalled { out.insert(daemon.isRemote ? .reconnecting : .stalled) }
+            else if store.isReconnecting { out.insert(.reconnecting) }
         }
         if daemon.foreign != nil { out.insert(.foreign) }
+        if daemon.newerService { out.insert(.newer) }
         if !daemon.foldersNeedingAccess.isEmpty { out.insert(.folders) }
         if daemon.installComplete || daemon.phase == .ready {
             if model.showsSignInUnverified { out.insert(.signIn) }
@@ -244,12 +247,29 @@ struct WindowNotices: View {
             }
             .accessibilityIdentifier("banner.serviceStalled")
         case .reconnecting:
-            Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusNeedsInputDot, title: "Reconnecting…",
-                   detail: "Claude keeps running in the background.", compact: true) {
-                Button("Retry Now") { model.store.retryNow() }.buttonStyle(SecondaryButtonStyle())
+            // Out of reach only once another Mac stopped answering; a short drop is an ordinary reconnect.
+            let unreachable = daemon.isRemote && model.store.serviceStalled
+            Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusNeedsInputDot,
+                   title: unreachable ? "Can't reach \(daemon.remoteName ?? "it")" : "Reconnecting…",
+                   detail: unreachable ? "Check that it's awake and that Tailscale is on." : "Claude keeps running in the background.",
+                   compact: true) {
+                Button("Retry Now") {
+                    if daemon.isRemote { Task { await model.store.checkHealth() } }
+                    model.store.retryNow()
+                }
+                .buttonStyle(SecondaryButtonStyle())
             }
         case .foreign:
             ForeignDaemonBanner()
+        case .newer:
+            Banner(symbol: "arrow.up.circle", tint: daemon.installError == nil ? .ccxStatusWorkingDot : .ccxStatusFailedDot,
+                   title: "A newer \(Brand.name) service is running",
+                   detail: daemon.installError ?? "This copy of \(Brand.name) is older. Update it, or replace the service with this copy's.",
+                   compact: true) {
+                Button("Not Now") { daemon.dismissNewerService() }.buttonStyle(SecondaryButtonStyle())
+                Button("Replace") { Task { await daemon.replaceNewerService() } }.buttonStyle(SecondaryButtonStyle())
+            }
+            .accessibilityIdentifier("banner.newerService")
         case .folders:
             let folders = daemon.foldersNeedingAccess
             Banner(symbol: "folder.badge.questionmark", tint: .ccxStatusNeedsInputDot,
@@ -258,7 +278,7 @@ struct WindowNotices: View {
             }
             .accessibilityIdentifier("banner.folderAccess")
         case .readiness:
-            if let tool = daemon.blockingTools.first { ReadinessBanner(tool: tool) }
+            if let tool = daemon.blockingTools.first { ReadinessBanner(tool: tool, backendInShell: daemon.backendOnlyInShell) }
         case .recovery:
             if let r = model.recoveryToShow { RecoveryBanner(recovery: r) }
         case .signIn:
@@ -341,6 +361,13 @@ private struct ToastView: View {
                     HStack(spacing: 12) {
                         if let path = toast.revealPath {
                             Button("Reveal in Finder") { model.revealInFinder(path) }.disabled(!model.canRevealInFinder).buttonStyle(.link).font(.system(size: 11.5))
+                        }
+                        if let link = toast.link {
+                            Button("Open Link") {
+                                NSWorkspace.shared.open(link)
+                                model.store.toast = nil
+                            }
+                            .buttonStyle(.link).font(.system(size: 11.5))
                         }
                         if toast.kind == .error {
                             Button("Copy") { copy([toast.message, toast.details].compactMap { $0 }.joined(separator: "\n")) }

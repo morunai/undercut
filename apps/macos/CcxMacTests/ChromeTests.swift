@@ -6,6 +6,37 @@ import XCTest
 /// The window around the terminal and the chat: menu commands, notifications, notices, header, tabs, palette, sheets.
 @MainActor
 final class ChromeTests: XCTestCase {
+    func testADoubleClickOnTheTabBarDoesWhatTheSystemSettingSays() {
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "Minimize"), .minimize)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "None"), .nothing)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "Maximize"), .zoom)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "Fill"), .zoom)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: nil), .zoom, "never set")
+    }
+
+    func testTabsScrollWhereTheyDoNotFit() {
+        XCTAssertFalse(TabBarView.scrolls(tabs: 6, width: 956), "the default window")
+        XCTAssertTrue(TabBarView.scrolls(tabs: 6, width: 636), "with the Info panel open")
+        XCTAssertFalse(TabBarView.scrolls(tabs: 3, width: 636))
+        XCTAssertTrue(TabBarView.scrolls(tabs: 5, width: 600), "the smallest window")
+        XCTAssertTrue(TabBarView.scrolls(tabs: 5, width: 700, sidebarHidden: true))
+        XCTAssertTrue(TabBarView.scrolls(tabs: 7, width: 3000), "past a handful, as before")
+        XCTAssertFalse(TabBarView.scrolls(tabs: 6, width: 0), "not measured yet")
+        XCTAssertFalse(TabBarView.scrolls(tabs: 0, width: 100))
+        // Before the tabs' own least width (about 103 pt each) could push the window wider.
+        for n in 1...6 { XCTAssertTrue(TabBarView.scrolls(tabs: n, width: CGFloat(n) * 103 + 138)) }
+    }
+
+    func testTheTerminalDrawerLeavesRoomForTheMainTerminal() {
+        // A split pane of the default window, the drawer on the right at its 420 pt.
+        XCTAssertEqual(min(420, ThreadTerminalArea.mostDrawer(of: 477, main: 240, upTo: 1200)), 238.5)
+        XCTAssertEqual(min(420, ThreadTerminalArea.mostDrawer(of: 1400, main: 240, upTo: 1200)), 420, "as dragged where it fits")
+        // Sized on a large display, then shown in a 700 pt high window.
+        XCTAssertEqual(min(900, ThreadTerminalArea.mostDrawer(of: 700, main: 160, upTo: 900)), 540)
+        XCTAssertEqual(ThreadTerminalArea.mostDrawer(of: 200, main: 160, upTo: 900), 100, "half of a pane too small for both")
+        XCTAssertEqual(ThreadTerminalArea.mostDrawer(of: 0, main: 160, upTo: 900), 900, "not measured yet")
+    }
+
     private let base = Int(Date.now.timeIntervalSince1970 * 1000)
 
     private func model(_ api: FakeAPI) -> AppModel {
@@ -59,6 +90,39 @@ final class ChromeTests: XCTestCase {
         XCTAssertFalse(TextEditing.deleteToLineStart(in: nil))
     }
 
+    func testFindNeedsAnAttachedTerminal() {
+        let m = model(FakeAPI())
+        let elsewhere: [String: Any] = ["pid": 5, "pids": [5], "sessionId": "s", "duplicate": false, "since": 1]
+        m.store.load(snapshot([t("a"), t("u", "idle", ["unmanaged": true]), t("e", "idle", ["openElsewhere": elsewhere])]))
+        for id in ["u", "e"] {
+            m.open(.thread(id))
+            XCTAssertFalse(m.canFind(m.store.thread(id)!), id)
+            m.openFind()
+            m.findNext(backwards: false)
+            XCTAssertFalse(m.history(id).findOpen, "\(id): no terminal to draw a Find bar in")
+        }
+        m.open(.thread("a"))
+        XCTAssertTrue(m.canFind(m.store.thread("a")!))
+        m.findNext(backwards: false)
+        XCTAssertTrue(m.history("a").findOpen)
+        m.history("a").close()
+    }
+
+    func testCommandDeleteInATerminalClearsTheLineInsteadOfDeletingTheThread() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let terminal = CcxTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let sink = TerminalInputTests.Sink()
+        terminal.terminalDelegate = sink
+        window.contentView?.addSubview(terminal)
+        XCTAssertTrue(window.makeFirstResponder(terminal))
+        XCTAssertTrue(TextEditing.deleteToLineStart(in: window))
+        XCTAssertEqual(sink.sent, [0x15], "⌃U")
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(TextEditing.deleteToLineStart(in: window))
+        XCTAssertEqual(sink.sent, [0x15])
+    }
+
     func testThreadCommandsDoNotReachTheMainWindowBehindSettings() {
         let main = model(FakeAPI()), other = model(FakeAPI())
         let window = NSWindow(), settings = NSWindow()
@@ -91,6 +155,23 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(n.posted.map(\.kind), [.permission])
     }
 
+    func testAQuestionInTheThreadOnScreenIsToldOnceNobodyIsAtTheMac() {
+        let store = MacStore(api: FakeAPI())
+        store.load(snapshot([t("thr_1", "working")]))
+        let n = notifier(store, key: true)
+        n.isOnScreen = { _ in true }
+        var away = false
+        n.isUserAway = { away }
+        n.handle(.daemon(.permission(Fixtures.decode(PermissionRequest.self, permission("thr_1", id: "prm_1")))), statusBefore: nil, store: store)
+        XCTAssertTrue(n.posted.isEmpty, "its banner is in front of the user")
+        away = true
+        n.handle(.daemon(.permission(Fixtures.decode(PermissionRequest.self, permission("thr_1", id: "prm_2")))), statusBefore: nil, store: store)
+        XCTAssertEqual(n.posted.map(\.kind), [.permission])
+        // A finished turn stays the unread dot's to say.
+        n.handle(.daemon(.threadUpserted(Fixtures.thread(t("thr_1", title: "Fix login", ["unread": ["at": 5, "text": "All tests pass."]])))), statusBefore: .working, store: store)
+        XCTAssertEqual(n.posted.map(\.kind), [.permission])
+    }
+
     func testDoneIsToldWhenATurnFinishedNotWhenItWasStopped() {
         let store = MacStore(api: FakeAPI())
         store.load(snapshot([t("thr_1", title: "Fix login")]))
@@ -104,6 +185,20 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(n.posted.map(\.body), ["All tests pass."])
         n.handle(.daemon(.threadUpserted(Fixtures.thread(t("thr_1")))), statusBefore: .idle, store: store)
         XCTAssertEqual(n.withdrawn, ["done-thr_1"], "read: the notification goes too")
+    }
+
+    func testATurnThatAUsageLimitEndedIsToldAsStoppedNotDone() {
+        let store = MacStore(api: FakeAPI())
+        store.load(snapshot([t("thr_1", "working", title: "Fix login")]))
+        let n = notifier(store)
+        store.onEvent = { n.handle($0, statusBefore: $1, store: store) }
+        let limit: [String: Any] = ["unread": ["at": 5, "text": "You've hit your limit · resets 3pm", "failed": true]]
+        store.apply(.daemon(.threadUpserted(Fixtures.thread(t("thr_1", "working", title: "Fix login", limit)))))
+        store.apply(.daemon(.threadStatus(threadId: "thr_1", status: .idle)))
+        store.apply(.daemon(.threadUpserted(Fixtures.thread(t("thr_1", title: "Fix login", limit)))))
+        XCTAssertEqual(n.posted.map(\.title), ["Fix login stopped"])
+        XCTAssertEqual(n.posted.map(\.body), ["Usage limit reached. Resets 3pm."])
+        XCTAssertEqual(Inbox.build(store.state.current).needsYou.map(\.text), ["Usage limit reached. Resets 3pm."])
     }
 
     func testNothingIsDoneWhileItsAgentsStillRun() {

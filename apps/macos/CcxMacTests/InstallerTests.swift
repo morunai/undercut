@@ -19,6 +19,34 @@ final class InstallerTests: XCTestCase {
         return DaemonConfig.fromEnvironment(env, userHome: dir)
     }
 
+    func testAProgramNeverHoldsTheAppUp() async {
+        let started = Date.now
+        let background = await ProcessRunner().run("/bin/sh", ["-c", "sleep 20 & echo out; echo err >&2; exit 3"])
+        XCTAssertEqual(background, .init(status: 3, stdout: "out\n", stderr: "err\n"))
+        // As an interactive zsh does with a .zshrc that hangs.
+        let deaf = await ProcessRunner().run("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 0.1; done"], timeout: 0.2)
+        XCTAssertFalse(deaf.ok)
+        let long = await ProcessRunner().run("/bin/sh", ["-c", "yes 0123456789 | head -n 50000"], timeout: 5)
+        XCTAssertEqual(long.stdout.count, 550_000)
+        XCTAssertLessThan(Date.now.timeIntervalSince(started), 10)
+    }
+
+    func testThePathIsAskedInTheShellsOwnLanguage() {
+        XCTAssertEqual(DaemonInstaller.pathProbe(shell: nil).shell, "/bin/zsh")
+        XCTAssertEqual(DaemonInstaller.pathProbe(shell: "/bin/bash").shell, "/bin/bash")
+        XCTAssertTrue(DaemonInstaller.pathProbe(shell: "/bin/bash").script.hasSuffix("done"))
+        let fish = DaemonInstaller.pathProbe(shell: "/opt/homebrew/bin/fish")
+        XCTAssertEqual(fish.shell, "/opt/homebrew/bin/fish")
+        XCTAssertTrue(fish.script.hasSuffix("end"))
+        // Whether a backend is set is asked without its value ever being written out.
+        XCTAssertTrue(DaemonInstaller.pathProbe(shell: "/bin/zsh").script.contains(#"[ -n "${ANTHROPIC_API_KEY:+1}${ANTHROPIC_AUTH_TOKEN:+1}${CLAUDE_CODE_USE_BEDROCK:+1}${CLAUDE_CODE_USE_VERTEX:+1}" ] && echo __CCX_BACKEND__;"#))
+        XCTAssertTrue(fish.script.contains("if set -q ANTHROPIC_API_KEY; or set -q ANTHROPIC_AUTH_TOKEN; or set -q CLAUDE_CODE_USE_BEDROCK; or set -q CLAUDE_CODE_USE_VERTEX; echo __CCX_BACKEND__; end;"))
+        for script in [fish.script, DaemonInstaller.pathProbe(shell: nil).script] {
+            for name in DaemonInstaller.backendVariables { XCTAssertFalse(script.contains("$\(name)"), "never its value") }
+        }
+        XCTAssertEqual(DaemonInstaller.pathProbe(shell: "/opt/homebrew/bin/nu").shell, "/bin/zsh", "it speaks neither")
+    }
+
     func testConfigDefaultsAndOverrides() {
         let d = DaemonConfig.fromEnvironment([:], userHome: URL(fileURLWithPath: "/Users/me"))
         XCTAssertEqual(d.home.path, "/Users/me/.ccx")
@@ -188,6 +216,11 @@ final class InstallerTests: XCTestCase {
         XCTAssertTrue(r.ok)
         XCTAssertEqual(r.launchAgent?.action, "bootstrap")
         XCTAssertNil(r.foreignDaemon)
+        XCTAssertEqual(r.cli?.line, "/l")
+        let offPath = #"{"ok":true,"cli":{"path":"/Users/me/.local/bin/ccx","target":"/x","status":"created","onPath":false},"notes":["~/.local/bin is not on PATH"]}"#
+        XCTAssertEqual(DaemonInstaller.parseReport(offPath)?.cli?.line, "~/.local/bin/ccx · its folder is not on your PATH")
+        let none = #"{"ok":true,"cli":{"target":"/x","status":"conflict","onPath":false},"notes":[]}"#
+        XCTAssertNil(try XCTUnwrap(DaemonInstaller.parseReport(none)).cli?.line, "no command was linked")
         let foreign = #"{"ok":false,"version":"0.2.0","build":"b1","launchAgent":{"path":"/p","status":"unchanged","action":"none"},"daemon":{"url":"http://127.0.0.1:47800","healthy":true,"version":"0.0.0","pid":4242},"notes":["a daemon not started by launchd is serving http://127.0.0.1:47800 (pid 4242); stop it, then run setup again"]}"#
         let f = try XCTUnwrap(DaemonInstaller.parseReport(foreign))
         XCTAssertEqual(f.foreignDaemon?.pid, 4242)
@@ -469,6 +502,98 @@ final class DaemonManagerTests: XCTestCase {
         h.executable = nil
         XCTAssertTrue(m.isManagedAndCurrent(h), "older daemons do not report it")
         XCTAssertFalse(m.isManagedAndCurrent(HealthInfo(version: "0.1.0", build: "b1")))
+    }
+
+    /// An older copy of the app was opened: it uses the newer service and replaces it only when asked.
+    func testANewerRunningServiceIsLeftAlone() async {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-mgr-home", "CCX_PORT": "47902"])
+        var bundled = BundledDaemon(executable: URL(fileURLWithPath: "/x/ccxd"), version: "0.2.0", build: "b1")
+        bundled.builtAt = 2_000
+        func running(_ version: String, at: Int?) -> HealthInfo {
+            var h = HealthInfo(version: version, build: "b2")
+            h.builtAt = at
+            return h
+        }
+        XCTAssertTrue(bundled.isOlder(than: running("0.3.0", at: nil)))
+        XCTAssertTrue(bundled.isOlder(than: running("0.2.0", at: 3_000)))
+        XCTAssertFalse(bundled.isOlder(than: running("0.2.0", at: 1_000)))
+        XCTAssertFalse(bundled.isOlder(than: running("0.2.0", at: nil)), "a build that does not say when counts as older")
+        XCTAssertFalse(bundled.isOlder(than: running("0.1.9", at: 9_000)))
+        var unstamped = bundled
+        unstamped.builtAt = nil
+        XCTAssertFalse(unstamped.isOlder(than: running("0.2.0", at: 3_000)), "compared only when both say when")
+
+        for health in [running("0.3.0", at: nil), running("0.2.0", at: 3_000)] {
+            let api = FakeAPI()
+            api.healthResult = health
+            let m = DaemonManager(config: config, api: api, bundled: bundled, defaults: scratchDefaults())
+            await m.start()
+            XCTAssertEqual(m.phase, .ready)
+            XCTAssertTrue(m.newerService)
+            XCTAssertNil(m.lastReport, "setup did not run")
+            XCTAssertNil(m.installError)
+            XCTAssertEqual(m.runningVersion, health.version)
+            m.dismissNewerService()
+            XCTAssertFalse(m.newerService)
+        }
+
+        // A newer daemon that launchd did not start is not ours to keep or replace: setup offers the switch-over.
+        var own = running("0.3.0", at: nil)
+        let m = DaemonManager(config: config, api: FakeAPI(), bundled: bundled, defaults: scratchDefaults())
+        XCTAssertTrue(m.isManaged(own), "older daemons do not say what they run")
+        own.executable = "/tmp/ccx-mgr-home/bin/ccx"
+        XCTAssertTrue(m.isManaged(own))
+        own.executable = "/opt/homebrew/bin/bun"
+        XCTAssertFalse(m.isManaged(own))
+    }
+
+    private func tools(tmux: Bool, claudeSignedIn: Bool = true) -> PrerequisitesResponse {
+        let tmuxJSON = tmux ? #"{"name":"tmux","ok":true,"path":"/opt/local/bin/tmux","version":"3.6a"}"#
+            : #"{"name":"tmux","ok":false,"problem":"tmux is not installed."}"#
+        let json = #"{"prerequisites":{"tmux":\#(tmuxJSON),"claude":{"name":"claude","ok":true,"path":"/Users/me/.local/bin/claude","signedIn":\#(claudeSignedIn)},"git":{"name":"git","ok":true,"path":"/usr/bin/git"},"checkedAt":1},"ready":{"service":true,"claude":\#(tmux && claudeSignedIn)}}"#
+        return try! JSONDecoder().decode(PrerequisitesResponse.self, from: Data(json.utf8))
+    }
+
+    /// tmux was installed after setup, where the service's PATH does not look: Recheck asks the login shell again.
+    func testRecheckAsksTheLoginShellAgainWhileAToolIsMissing() async {
+        let api = FakeAPI()
+        let m = DaemonManager(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-mgr-home", "CCX_PORT": "47902"]), api: api,
+                              bundled: nil, defaults: scratchDefaults())
+        await m.start()
+        var probes = 0
+        let inShell = LocalTools(tmux: "/opt/local/bin/tmux", git: "/usr/bin/git", claude: nil, bun: nil, path: ["/opt/local/bin", "/usr/bin"])
+        m.shellProbe = { probes += 1; return inShell }
+        api.prerequisitesResult = tools(tmux: true)
+        await m.recheckPrerequisites()
+        XCTAssertEqual(probes, 0, "nothing is missing")
+        api.prerequisitesResult = tools(tmux: false)
+        await m.recheckPrerequisites()
+        XCTAssertEqual(probes, 1)
+        XCTAssertEqual(m.prerequisites, inShell)
+        XCTAssertNil(m.lastReport)
+
+        // Signed out as the service sees it, with a key in the shell profile: said as that, not as "isn't signed in".
+        XCTAssertFalse(m.backendOnlyInShell)
+        var withKey = inShell
+        withKey.backendInShell = true
+        m.shellProbe = { withKey }
+        api.prerequisitesResult = tools(tmux: true, claudeSignedIn: false)
+        await m.recheckPrerequisites()
+        XCTAssertTrue(m.backendOnlyInShell)
+        let claude = tools(tmux: true, claudeSignedIn: false).prerequisites.claude
+        XCTAssertEqual(ToolCopy.title(claude), "Claude Code isn't signed in")
+        XCTAssertEqual(ToolCopy.title(claude, backendInShell: true), "\(Brand.name) can't see Claude Code's sign-in")
+        XCTAssertTrue(ToolCopy.detail(claude, backendInShell: true).contains("~/.claude/settings.json"))
+        XCTAssertTrue(ToolCopy.detail(claude).contains("~/.claude/settings.json"))
+        api.prerequisitesResult = tools(tmux: true)
+        await m.recheckPrerequisites()
+        XCTAssertFalse(m.backendOnlyInShell, "signed in now")
+
+        let missing = tools(tmux: false).prerequisites
+        XCTAssertTrue(DaemonManager.shellFinds(inShell, missingFrom: missing))
+        XCTAssertFalse(DaemonManager.shellFinds(LocalTools(path: ["/usr/bin"]), missingFrom: missing), "still not installed")
+        XCTAssertFalse(DaemonManager.shellFinds(inShell, missingFrom: tools(tmux: true).prerequisites))
+        XCTAssertFalse(DaemonManager.shellFinds(inShell, missingFrom: nil))
     }
 }
 

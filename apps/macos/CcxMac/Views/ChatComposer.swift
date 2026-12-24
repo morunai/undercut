@@ -186,18 +186,56 @@ final class ChatEditor: NSTextView, ObservableObject {
     /// Esc; false when there was nothing to stop.
     var escape: () -> Bool = { false }
 
+    /// A sent message that is still at the start of the text: taking it out would break the word being composed after it.
+    private var sent: String?
+
+    /// The draft's text, as the view hands it down.
+    func show(_ text: String) {
+        guard string != text else { return }
+        if hasMarkedText() {
+            let all = string as NSString, kept = (text as NSString).length
+            if kept > 0, all.hasSuffix(text) { sent = all.substring(to: all.length - kept) }
+            return
+        }
+        sent = nil
+        string = text
+        // A programmatic change leaves typing undo pointing at the old text (⌘Z would raise a range exception).
+        undoManager?.removeAllActions()
+    }
+
+    /// The text without the sent message that waits to be taken out.
+    private var unsent: String {
+        guard let sent, (string as NSString).hasPrefix(sent) else { return string }
+        return (string as NSString).substring(from: (sent as NSString).length)
+    }
+
+    /// Once the word is done.
+    private func dropSent() {
+        guard let sent, !hasMarkedText() else { return }
+        self.sent = nil
+        let count = (sent as NSString).length, at = selectedRange()
+        guard (string as NSString).hasPrefix(sent), let textStorage else { return }
+        textStorage.replaceCharacters(in: NSRange(location: 0, length: count), with: "")
+        let start = max(0, at.location - count)
+        setSelectedRange(NSRange(location: start, length: max(0, NSMaxRange(at) - count) - start))
+        undoManager?.removeAllActions()
+    }
+
     override func didChangeText() {
         super.didChangeText()
-        edit(string)
+        dropSent()
+        edit(unsent)
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-        edit(self.string)
+        edit(unsent)
     }
 
     func submit(now: Bool = false) {
-        edit(TextComposition.commit(in: self))
+        TextComposition.commit(in: self)
+        dropSent()
+        edit(string)
         send(now)
     }
 
@@ -227,6 +265,9 @@ final class ChatEditor: NSTextView, ObservableObject {
         }
     }
 
+    /// Esc with nothing to stop would open the list of word completions, and the next Return would pick one of them.
+    override func complete(_ sender: Any?) {}
+
     /// What the composer takes in as files. Its own `readablePasteboardTypes` stay text.
     static let fileTypes = [.fileURL, .png, .tiff] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
 
@@ -234,20 +275,26 @@ final class ChatEditor: NSTextView, ObservableObject {
         sender.draggingPasteboard.availableType(from: Self.fileTypes) != nil
     }
 
+    /// A tab or sidebar row let go over the composer: not text for it.
+    private func isInternal(_ sender: any NSDraggingInfo) -> Bool { TerminalDrop.isInternal(sender.draggingPasteboard) }
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        offersFiles(sender) ? .copy : super.draggingEntered(sender)
+        if isInternal(sender) { return [] }
+        return offersFiles(sender) ? .copy : super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        offersFiles(sender) ? .copy : super.draggingUpdated(sender)
+        if isInternal(sender) { return [] }
+        return offersFiles(sender) ? .copy : super.draggingUpdated(sender)
     }
 
     override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        offersFiles(sender) || super.prepareForDragOperation(sender)
+        !isInternal(sender) && (offersFiles(sender) || super.prepareForDragOperation(sender))
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let pasteboard = sender.draggingPasteboard
+        if isInternal(sender) { return false }
         // The floating thumbnail of a screenshot promises its file.
         return insertFiles(from: pasteboard) || PromisedDrop.receive(from: pasteboard) { [weak self] in self?.insertFiles($0) }
             || insertPicture(from: pasteboard) || super.performDragOperation(sender)
@@ -356,11 +403,7 @@ private struct PromptField: NSViewRepresentable {
         editor.edit = edit
         editor.send = send
         editor.escape = escape
-        if editor.string != text && !editor.hasMarkedText() {
-            editor.string = text
-            // A programmatic change leaves typing undo pointing at the old text (⌘Z would raise a range exception).
-            editor.undoManager?.removeAllActions()
-        }
+        editor.show(text)
         if editor.font?.pointSize != fontSize { editor.font = .systemFont(ofSize: fontSize) }
     }
 

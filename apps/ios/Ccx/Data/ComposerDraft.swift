@@ -360,6 +360,8 @@ extension ComposerDraft {
             return .ready(Staged(file: file, name: file.lastPathComponent, thumbnail: await VideoShrinker.thumbnail(file)))
         } catch VideoShrinker.Failure.tooLong {
             return .problem("Couldn't send \(copy.lastPathComponent): it's too long. Trim it and try again.")
+        } catch VideoShrinker.Failure.notMade {
+            return .problem("Couldn't prepare \(copy.lastPathComponent). Keep the app open and try again.")
         } catch {
             return .problem("Couldn't read \(copy.lastPathComponent).")
         }

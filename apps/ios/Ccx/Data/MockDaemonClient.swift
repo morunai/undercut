@@ -165,6 +165,11 @@ actor MockDaemonClient: DaemonClient {
         emit(.threadUpserted(thread.patched(["unread": nil])))
     }
 
+    func setThreadDone(threadId: String, done: Bool) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        emit(.threadUpserted(thread.with(status: done ? .done : .idle, at: Date.now.epochMs)))
+    }
+
     func moveThread(threadId: String, parentThreadId: String?) async throws {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
         if let parentThreadId {
@@ -722,7 +727,13 @@ actor MockDaemonClient: DaemonClient {
 
     private func startScriptIfNeeded() {
         if let after = options.offlineAfter, scriptTask == nil {
+            let steps = options.script.steps
             scriptTask = Task { [weak self] in
+                // The script's steps first, then the connection goes.
+                for step in steps {
+                    try? await Task.sleep(for: step.after)
+                    await self?.run(step)
+                }
                 try? await Task.sleep(for: after)
                 await self?.goOffline()
             }
@@ -861,6 +872,11 @@ struct MockScript: Sendable {
     var statuslineTick: Duration?
 
     static let none = MockScript(steps: [], statuslineTick: nil)
+
+    /// Another thread starts to wait for an answer.
+    static let waitsElsewhere = MockScript(steps: [
+        Step(after: .seconds(1)) { _ in [.threadStatus(threadId: MockFixture.IDs.passkeys, status: .needsInput)] },
+    ], statuslineTick: nil)
 
     static var demo: MockScript {
         typealias I = MockFixture.IDs

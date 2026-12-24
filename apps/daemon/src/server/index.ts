@@ -141,6 +141,7 @@ export function startServer(opts: ServerOptions): RunningServer {
   const events = new EventStream({
     bus: opts.bus,
     threads: opts.threads,
+    ...(opts.hooks?.liveReplies ? { liveReplies: () => opts.hooks?.liveReplies?.() ?? [] } : {}),
     clock,
     heartbeatMs: opts.heartbeatMs,
     onError: (err) => log("event stream failed", err),
@@ -271,7 +272,7 @@ export function startServer(opts: ServerOptions): RunningServer {
 }
 
 /** One Bun.serve has one websocket handler: dispatch PTY sockets (data.kind === "pty") and event streams. */
-function combinedWebSocket(
+export function combinedWebSocket(
   events: WebSocketHandler<WsData>,
   pty: WebSocketHandler<PtyWsData> | undefined,
 ): WebSocketHandler<AnyWsData> {
@@ -283,6 +284,8 @@ function combinedWebSocket(
     // The larger of the two limits; EventStream closes a lagging events client itself (1013).
     backpressureLimit: Math.max(events.backpressureLimit ?? 0, pty?.backpressureLimit ?? 0) || undefined,
     closeOnBackpressureLimit: true,
+    // Offered to every client, but only sockets from another device are sent compressed (`remote`).
+    perMessageDeflate: true,
     idleTimeout: Math.max(events.idleTimeout ?? 60, pty?.idleTimeout ?? 0),
     sendPings: true,
     open(ws) {

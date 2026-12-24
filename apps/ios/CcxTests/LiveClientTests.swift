@@ -42,6 +42,10 @@ struct LiveClientWiringTests {
         let thread = try #require(client.ptyRequest(.thread("thr_a"), cols: 66, rows: 5000, role: .viewer))
         #expect(thread.url?.absoluteString == "ws://127.0.0.1:47800/v1/threads/thr_a/pty?cols=66&rows=1000&role=viewer&lineScroll=true")
         #expect(thread.value(forHTTPHeaderField: "Authorization") == "Bearer tok123")
+        // An ended thread is shown without being started again.
+        let only = thread.attachingOnly
+        #expect(only.url?.absoluteString == "ws://127.0.0.1:47800/v1/threads/thr_a/pty?cols=66&rows=1000&role=viewer&lineScroll=true&open=false")
+        #expect(only.value(forHTTPHeaderField: "Authorization") == "Bearer tok123")
         let lane = try #require(client.ptyRequest(.lane("lane_0123456789abcdef"), cols: 0, rows: 24, role: .primary))
         #expect(lane.url?.absoluteString == "ws://127.0.0.1:47800/v1/lanes/lane_0123456789abcdef/pty?cols=1&rows=24&role=primary&lineScroll=true")
         // Never a token in the URL (ADR 0002 C11).
@@ -169,6 +173,28 @@ struct WireCompatibilityTests {
         #expect(s.lanes == nil)
         #expect(s.projects.first?.isWorkspace == false)
         #expect(DaemonState(snapshot: s).lanes.isEmpty)
+    }
+
+    /// A newer daemon's new enum value costs a plain row, not the state, a chat page or an event.
+    @Test func unknownEnumValuesFromANewerDaemonDecode() throws {
+        let s = try decode(StateSnapshot.self, """
+        {"seq":4,"projects":[],"sessions":[],"agents":[],"statuslines":[],"permissions":[],
+         "threads":[{"id":"t1","projectId":"p","title":"t","kind":"some_new_kind","status":"some_new_status","createdAt":1,
+          "updatedAt":2,"pinned":false,"sessionIds":[],"tmuxWindow":"t1"}]}
+        """)
+        #expect(s.threads.first?.status == .idle)
+        #expect(s.threads.first?.kind == .task)
+
+        let status = try decode(Event.self, #"""
+        {"type":"thread.status","seq":5,"ts":1,"payload":{"threadId":"t1","status":"some_new_status"}}
+        """#)
+        guard case .threadStatus("t1", .idle)? = DaemonEvent(event: status) else { Issue.record("dropped"); return }
+
+        let page = try decode(TranscriptPage.self, """
+        {"threadId":"t1","sessionId":"s","messages":[{"kind":"some_new_kind","uuid":"u1","sessionId":"s","ts":1,"text":"new"}]}
+        """)
+        #expect(page.messages.first?.kind == .system)
+        #expect(page.messages.first?.noteText == "new")
     }
 
     @Test func lanesOfAThreadComeFirst() {

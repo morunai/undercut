@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { LAUNCH_HOOKS_ENV } from "@ccx/protocol";
 import type { LaunchMode } from "../interfaces";
+import { tempDir } from "../testing";
 import {
   buildLaunch,
   dormantCommand,
+  dropPromptFile,
   FORBIDDEN_CLAUDE_FLAGS,
   launchArgs,
+  MAX_FILE_PROMPT_BYTES,
   MAX_LAUNCH_PROMPT_BYTES,
   wrapLaunchCommand,
 } from "./launch";
@@ -110,6 +115,37 @@ describe("launch", () => {
       "--help me",
     ]);
     expect(() => launchArgs("claude", { kind: "new" }, "x".repeat(MAX_LAUNCH_PROMPT_BYTES + 1))).toThrow(/exceeds/);
+  });
+
+  test("a long prompt goes through a private file that the command reads and deletes", () => {
+    const home = tempDir("long-prompt-");
+    const out = join(home, "argv");
+    const claudeBin = join(home, "claude");
+    // Writes its last argument and the one before it, NUL-separated.
+    writeFileSync(claudeBin, `#!/bin/sh\nfor a; do b=$c; c=$a; done\nprintf '%s\\0%s' "$b" "$c" > '${out}'\n`, {
+      mode: 0o755,
+    });
+    const long = { ...ctx, claudeBin, home, scrubEnv: {} };
+    const line = "Vietnamese: Tiếng Việt có dấu, \"quotes\" 'and' $(touch /nope) `id` $HOME \\n\n";
+    for (const prompt of [line.repeat(200), `-${line.repeat(200)}`, `${"x".repeat(MAX_LAUNCH_PROMPT_BYTES)}\n\n`]) {
+      const spec = buildLaunch(long, thread, { kind: "new" }, prompt);
+      const file = spec.promptFile as string;
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(readFileSync(file, "utf8")).toBe(prompt);
+      expect(Buffer.byteLength(spec.cmd.join(" "))).toBeLessThan(MAX_LAUNCH_PROMPT_BYTES);
+      expect(spec.cmd.join(" ")).not.toContain("Tiếng");
+      const r = Bun.spawnSync([...spec.cmd], { env: { PATH: "/usr/bin:/bin" } });
+      expect(r.exitCode).toBe(0);
+      expect(existsSync(file)).toBe(false);
+      const [before, last] = readFileSync(out, "utf8").split("\0");
+      expect(last).toBe(prompt);
+      expect(before).toBe(prompt.startsWith("-") ? "--" : "");
+    }
+    const failed = buildLaunch(long, thread, { kind: "new" }, "y".repeat(MAX_LAUNCH_PROMPT_BYTES + 1));
+    dropPromptFile(failed);
+    expect(existsSync(failed.promptFile as string)).toBe(false);
+    expect(() => buildLaunch(long, thread, { kind: "new" }, "z".repeat(MAX_FILE_PROMPT_BYTES + 1))).toThrow(/exceeds/);
+    expect(buildLaunch(long, thread, { kind: "new" }, "short").promptFile).toBeUndefined();
   });
 
   test("Q10: leading / gets a space, leading ! needs asCommand", () => {

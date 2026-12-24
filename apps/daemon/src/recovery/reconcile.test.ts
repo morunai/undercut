@@ -9,10 +9,11 @@ import type { ThreadStatus } from "@ccx/protocol";
 import { systemClock } from "../clock";
 import { type BusEvent, InMemoryEventBus } from "../events";
 import { createStore, type SqliteStore } from "../store";
-import { makeAgent, makeProject, makeThread } from "../store/fixtures";
+import { makeAgent, makeProject, makeSession, makeThread } from "../store/fixtures";
 import { tempDir } from "../testing";
 import type { LaunchContext } from "../threads/launch";
 import { terminalPaths } from "../threads/terminal";
+import { unreadAfter } from "../threads/unread";
 import { type CliTmuxServer, createTmuxServer } from "../tmux/server";
 import { killTestServer, privateSocket, tmuxRaw, waitUntil, writeFakeTui } from "../tmux/testkit";
 import { createRecovery, type RecoveryDeps } from "./reconcile";
@@ -42,7 +43,8 @@ function threadsDep(): RecoveryDeps["threads"] {
   return {
     setStatus(id: string, status: ThreadStatus) {
       const before = store.getThread(id);
-      const thread = store.updateThread(id, { status });
+      const unread = before ? unreadAfter(before, status, Date.now()) : undefined;
+      const thread = store.updateThread(id, { status, ...(unread !== undefined ? { unread } : {}) });
       if (before && before.status !== status) {
         bus.publish("thread.status", { threadId: id, status, previousStatus: before.status }, id);
       }
@@ -209,6 +211,9 @@ describe("lazy recovery (D29)", () => {
     expect(await tmux.hasWindow("thr_gone")).toBe(true);
     expect(store.getThread(ids.idle)?.status).toBe("exited");
     expect(store.getThread(ids.idle)?.exitCode).toBe(3);
+    // It crashed while no daemon ran: told as such.
+    expect(store.getThread(ids.idle)?.lastExit).toMatchObject({ what: "claude", code: 3 });
+    expect(store.getThread(ids.idle)?.unread).toBeDefined();
     expect(store.getThread(ids.pendingFork)?.status).toBe("dormant");
     expect(dormantMarks).toContain(ids.pendingFork);
     // The pinned thread's claude is alive: its agent is left alone; the others are handed to the agents module.
@@ -272,6 +277,10 @@ describe("lazy recovery (D29)", () => {
     const tab = { kind: "terminal", claudeRunning: true, status: "working" } as const;
     add("thr_tab", { ...tab, activeSessionId: "empty-tab" });
     add("thr_tab_used", { ...tab, activeSessionId: "used-tab" });
+    // Had messages, but Claude Code removed its transcript since.
+    add("thr_gone", { activeSessionId: "gone" });
+    store.upsertSession(makeSession({ id: "gone", threadId: "thr_gone" }));
+    store.markSessionHasMessages("gone");
     ctx = { ...ctx, shell: "/bin/sh", terminal: terminalPaths(tempDir("n-home-")) };
     await createRecovery(deps({ sessionExists: async (sid) => sid.startsWith("used") })).reconcile();
     await tmux.release("thr_empty");
@@ -279,6 +288,9 @@ describe("lazy recovery (D29)", () => {
     await waitUntil(() => launches("thr_empty").length === 1 && launches("thr_used").length === 1);
     expect(launches("thr_empty")).toEqual([""]);
     expect(launches("thr_used")).toEqual(["--resume used"]);
+    expect(store.getThread("thr_gone")).toMatchObject({ resumable: false });
+    expect(store.getThread("thr_gone")?.statusNote).toContain("history");
+    expect(store.getThread("thr_empty")?.statusNote).toBeUndefined();
     expect(store.getThread("thr_tab")).toMatchObject({ status: "dormant" });
     expect(store.getThread("thr_tab")?.claudeRunning).toBeFalsy();
     expect(store.getThread("thr_tab_used")?.claudeRunning).toBe(true);

@@ -138,13 +138,17 @@ final class AppModel {
     var drawerWidth: CGFloat {
         didSet { defaults.set(Double(drawerWidth), forKey: "ccx.drawerWidth") }
     }
-    /// Settings → "Show terminals on the right" (beside the main terminal instead of under it).
+    /// Settings every window shares, another Mac's too: a change shows in all of them at once.
+    @ObservationIgnored private let settings: TerminalSettings
     /// Settings: running agents and shells as a small count beside a thread's title, not on a line of their own under it.
     var compactBackground: Bool {
-        didSet { defaults.set(compactBackground, forKey: "ccx.compactBackground") }
+        get { settings.compactBackground }
+        set { settings.compactBackground = newValue }
     }
+    /// Settings → "Show terminals on the right" (beside the main terminal instead of under it).
     var drawerOnRight: Bool {
-        didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") }
+        get { settings.drawerOnRight }
+        set { settings.drawerOnRight = newValue }
     }
     /// A Markdown file peeking over the right of the selected tab: a floating card that leaves the terminal as it is
     /// (its own tab is in the tab bar too, for reading it full size).
@@ -175,10 +179,11 @@ final class AppModel {
     @ObservationIgnored private(set) var storeReactions = 0
 
     init(config: DaemonConfig, api: any DaemonAPI, daemon: DaemonManager? = nil, defaults: UserDefaults = .standard,
-         remote: RemoteMac? = nil) {
+         remote: RemoteMac? = nil, settings: TerminalSettings? = nil) {
         self.config = config
         self.remote = remote
         self.defaults = defaults
+        self.settings = settings ?? TerminalSettings(defaults: defaults)
         store = MacStore(api: api)
         self.api = api
         pairing = PairingModel(api: api)
@@ -189,8 +194,6 @@ final class AppModel {
         drawerHeight = h >= 80 && h <= 2000 ? h : 220
         let w = defaults.double(forKey: "ccx.drawerWidth")
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
-        drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
-        compactBackground = defaults.bool(forKey: "ccx.compactBackground")
         let pw = defaults.double(forKey: "ccx.peekWidth")
         peekWidth = pw >= 320 && pw <= 1400 ? pw : 560
         chatThreads = Set(defaults.stringArray(forKey: Self.stateKey("ccx.chatThreads", remote)) ?? [])
@@ -201,6 +204,9 @@ final class AppModel {
         let manager = self.daemon
         store.supportsHomeTerminals = { manager.supports("terminals.home") }
         store.onUnavailable = { Task { await manager.refreshHealth() } }
+        // Said at the first refusal: the terminals' own retries would soon get this Mac's address blocked for minutes,
+        // and the window would call the other Mac offline.
+        if remote != nil { store.onUnauthorized = { [weak self] in self?.remoteWasRevoked() } }
         terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
         terminals.onLink = { [weak self] link, target in self?.openTerminalLink(link, from: target) ?? false }
         terminals.isScrolledBack = { [weak self] target in
@@ -292,7 +298,7 @@ final class AppModel {
         let api = MacDaemonClient(config: config, remote: mac.endpoint)
         let daemon = DaemonManager(config: config, api: api, bundled: nil, defaults: sharedDefaults)
         daemon.remoteName = mac.name
-        return AppModel(config: config, api: api, daemon: daemon, defaults: sharedDefaults, remote: mac)
+        return AppModel(config: config, api: api, daemon: daemon, defaults: sharedDefaults, remote: mac, settings: .shared)
     }
 
     static func live() -> AppModel {
@@ -300,7 +306,7 @@ final class AppModel {
         let suite = Self.defaults(for: config)
         let api = MacDaemonClient(config: config)
         return AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, defaults: suite),
-                        defaults: suite)
+                        defaults: suite, settings: .shared)
     }
 
     func start() {
@@ -320,9 +326,9 @@ final class AppModel {
         if isRemote {
             measureLatency()
             let store = store
-            network = NetworkWatcher(online: { _ in }, changed: { store.wake() })
-            wakes = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { store.wake() }
+            network = NetworkWatcher(online: { _ in }, changed: { [weak store] in store?.wake() })
+            wakes = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak store] _ in
+                MainActor.assumeIsolated { store?.wake() }
             }
         }
     }
@@ -340,6 +346,11 @@ final class AppModel {
         latencyTask?.cancel()
         store.stop()
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+        stopWaitingForInput()
+        // Else the notification center keeps the block, and with it this window's whole store.
+        if let wakes { NSWorkspace.shared.notificationCenter.removeObserver(wakes) }
+        wakes = nil
+        network = nil
         notifier.uninstall()
         daemon.stopRemote()
         for s in terminals.all { terminals.close(s.target) }
@@ -362,19 +373,20 @@ final class AppModel {
                 } catch {}
                 let elapsed = ContinuousClock.now - start
                 guard let self else { return }
-                if revoked {
-                    // Not worth retrying: the key is gone for good. Stop and offer pairing again.
-                    self.remoteRevoked = true
-                    self.store.stop()
-                    self.daemon.stopRemote()
-                    for s in self.terminals.all { self.terminals.close(s.target) }
-                    return
-                }
+                if revoked { return self.remoteWasRevoked() }
                 let ms = Int((Double(elapsed.components.attoseconds) / 1e15).rounded()) + Int(elapsed.components.seconds) * 1000
                 self.latencyMs = ok ? ms : nil
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+    }
+
+    /// The other Mac removed this one. Not worth retrying: the key is gone for good. Stop and offer pairing again.
+    private func remoteWasRevoked() {
+        remoteRevoked = true
+        store.stop()
+        daemon.stopRemote()
+        for s in terminals.all { terminals.close(s.target) }
     }
 
     private func installNotifier() {
@@ -388,6 +400,8 @@ final class AppModel {
             return NSApp.isActive && (window.isKeyWindow || window.attachedSheet?.isKeyWindow == true)
         }
         notifier.isOnScreen = { [weak self] id in self?.isOnScreen(id) ?? false }
+        // Three minutes, not the one after which a thread stays unread: reading a long reply is not being away.
+        notifier.isUserAway = { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) >= 180 }
         notifier.tellsFinished = { [weak self] in self?.daemon.supports("thread.unread") ?? false }
         notifier.showWindow = { [weak self] in self?.window?.makeKeyAndOrderFront(nil) }
         notifier.install()
@@ -468,7 +482,7 @@ final class AppModel {
     }
 
     /// How many threads wait for you, the sidebar's Input count; none while disconnected (the count would be stale).
-    var waitingCount: Int { store.isConnected ? store.sidebar.counts.input : 0 }
+    var waitingCount: Int { store.isConnected ? store.waitingInput : 0 }
 
     var dockBadge: String? { waitingCount > 0 ? "\(waitingCount)" : nil }
 
@@ -525,8 +539,18 @@ final class AppModel {
     func close(_ tab: TabID) {
         if case .file(let path) = tab, peekFile == path { peekFile = nil }
         tabs.close(tab)
-        if let target = tab.ptyTarget { terminals.close(target) }
+        closeTerminals(of: tab)
         focusSelectedTerminal()
+    }
+
+    /// A closed tab lets go of its terminal, a thread's also of the ones in its drawer: nobody sees them, and they
+    /// would stay attached and fed. tmux keeps them; opening the tab again attaches again.
+    private func closeTerminals(of tab: TabID) {
+        guard let target = tab.ptyTarget else { return }
+        terminals.close(target)
+        if case .thread(let id) = tab {
+            for t in store.terminals(forThread: id) { terminals.close(.terminal(t.id)) }
+        }
     }
 
     /// Back to the selected tab, from a landing page or the Inbox.
@@ -536,18 +560,42 @@ final class AppModel {
         inboxOpen = false
     }
 
+    /// A project's or worktree's page covers the selected tab.
+    var landingShown: Bool { projectLanding != nil || worktreeLanding != nil }
+
+    /// ⌘W closes what is in front: the Inbox, a landing page, else the tab of the pane in use.
     func closeSelectedTab() {
         if inboxOpen { return toggleInbox() }
-        if let sel = tabs.selected { close(sel) } else { NSApp.keyWindow?.performClose(nil) }
+        if landingShown {
+            projectLanding = nil
+            worktreeLanding = nil
+            return focusSelectedTerminal()
+        }
+        if let tab = activeTab ?? tabs.selected { close(tab) } else { NSApp.keyWindow?.performClose(nil) }
     }
 
     func closeOtherTabs(_ tab: TabID) {
-        for t in tabs.tabs where t != tab { if let target = t.ptyTarget { terminals.close(target) } }
+        for t in tabs.tabs where t != tab { closeTerminals(of: t) }
         tabs.closeOthers(tab)
         focusSelectedTerminal()
     }
 
     func moveTab(_ tab: TabID, to index: Int) { tabs.move(tab, to: index) }
+
+    /// The tab being dragged in the tab bar: the drop mark of the tab under it is drawn on the edge it will land at.
+    var draggedTab: TabID?
+
+    /// A tab dropped on `target` lands after it when it came from its left, else before it: every place can be reached.
+    func dropsAfter(_ target: TabID, dragged: TabID) -> Bool {
+        guard let from = tabs.tabs.firstIndex(of: dragged), let to = tabs.tabs.firstIndex(of: target) else { return false }
+        return from < to
+    }
+
+    func dropTab(_ tab: TabID, on target: TabID) {
+        draggedTab = nil
+        guard let to = tabs.tabs.firstIndex(of: target) else { return }
+        tabs.move(tab, to: dropsAfter(target, dragged: tab) ? to + 1 : to)
+    }
     func selectNextTab() { select { $0.selectNext() } }
     func selectPreviousTab() { select { $0.selectPrevious() } }
     func selectTab(number: Int) { select { $0.select(number: number) } }
@@ -621,8 +669,8 @@ final class AppModel {
         focusMain(selected)
     }
 
-    /// The tab keyboard commands act on (the focused pane of a split); none while the Inbox covers it.
-    var activeTab: TabID? { inboxOpen ? nil : splitFocused ? (split ?? tabs.selected) : tabs.selected }
+    /// The tab keyboard commands act on (the focused pane of a split); none while the Inbox or a landing page covers it.
+    var activeTab: TabID? { inboxOpen || landingShown ? nil : splitFocused ? (split ?? tabs.selected) : tabs.selected }
 
     var activeThread: CcxThread? {
         if case .thread(let id) = activeTab { return store.thread(id) }
@@ -663,7 +711,32 @@ final class AppModel {
             return id
         }
         guard !shown.isEmpty else { return }
+        // The window is only in front and nobody is there: the phone still has to show the thread as unread.
+        guard isUserPresent() else { return readShownOnNextInput() }
         Task { await store.markRead(shown, quiet: true) }
+    }
+
+    /// Someone is at this Mac: a key, a click or the mouse within the last minute. Tests replace it.
+    @ObservationIgnored var isUserPresent: @MainActor () -> Bool = {
+        isUnitTestHost || CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 60
+    }
+    @ObservationIgnored private var inputMonitor: Any?
+
+    /// Back at the Mac: the first key, click or scroll in the app reads what is on screen.
+    private func readShownOnNextInput() {
+        guard inputMonitor == nil else { return }
+        inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .scrollWheel, .mouseMoved]) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.stopWaitingForInput()
+                self?.readShown()
+            }
+            return event
+        }
+    }
+
+    private func stopWaitingForInput() {
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+        inputMonitor = nil
     }
 
     // MARK: Chat
@@ -744,13 +817,19 @@ final class AppModel {
         return s
     }
 
+    /// Find needs the thread's terminal on screen: not its chat, not a notice in the terminal's place.
+    func canFind(_ t: CcxThread) -> Bool {
+        if case .terminal = ThreadPaneContent.of(t) { return !showsChat(t) }
+        return false
+    }
+
     func openFind() {
-        guard let t = activeThread, !t.isUnmanaged, !showsChat(t) else { return }
+        guard let t = activeThread, canFind(t) else { return }
         history(t.id).open()
     }
 
     func findNext(backwards: Bool) {
-        guard let t = activeThread, !showsChat(t) else { return }
+        guard let t = activeThread, canFind(t) else { return }
         let h = history(t.id)
         if !h.findOpen { h.open() }
         backwards ? h.previous() : h.next()
@@ -788,7 +867,7 @@ final class AppModel {
     }
 
     func jumpToLive() {
-        guard let t = activeThread, !showsChat(t) else { return }
+        guard let t = activeThread, canFind(t) else { return }
         let h = history(t.id)
         Task { await h.jumpToLive() }
         terminals.existing(.thread(t.id))?.scrolledBack = false
@@ -959,7 +1038,7 @@ final class AppModel {
             case .file: true
             }
         }
-        for t in before where !tabs.tabs.contains(t) { if let target = t.ptyTarget { terminals.close(target) } }
+        for t in before where !tabs.tabs.contains(t) { closeTerminals(of: t) }
     }
 
     private func persistTabs() {
@@ -989,7 +1068,7 @@ final class AppModel {
         if kind == .worktree, store.project(pid)?.isWorkspace == true {
             store.info(store.project(pid)?.isPlainFolder == true
                 ? "Worktrees need git. After git init, add this folder again."
-                : "In a workspace, Claude's skills create a worktree per repository when needed. Start a Claude thread instead.")
+                : "This folder holds several repositories, so its threads run in the folder itself. For a thread with its own worktree, add the repository as its own project.")
             return
         }
         if kind == .worktree, daemon.supports("branches") {
@@ -1007,9 +1086,9 @@ final class AppModel {
 
     // MARK: Groups (§10)
 
-    /// The group the selected thread is in (new threads from the palette go there).
+    /// The group the thread of the pane in use is in (the palette's group commands).
     var currentGroupId: String? {
-        guard let t = selectedThread else { return nil }
+        guard let t = activeThread else { return nil }
         return ThreadGroupingRules.root(of: t, in: store.state.threads).groupID
     }
 
@@ -1080,7 +1159,7 @@ final class AppModel {
         }
     }
 
-    func groupColor(forThread id: String) -> GroupColor? { store.sidebar.threadColors[id] }
+    func groupColor(forThread id: String) -> GroupColor? { store.threadColors[id] }
 
     // MARK: Markdown files
 

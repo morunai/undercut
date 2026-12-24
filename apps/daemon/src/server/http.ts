@@ -61,6 +61,7 @@ import type { HistoryQuery, HistoryService } from "../threads/history";
 import type { ModelList } from "../threads/models";
 import type { ModelChoice } from "../tmux/inject";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
+import { DAEMON_BUILT_AT } from "../version";
 import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
 import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
 import { type Match, PARAM_RE, Router } from "./router";
@@ -383,6 +384,7 @@ export function createFetchHandler(deps: HttpDeps) {
         startedAt: deps.health.startedAt,
         executable: process.execPath,
         ...(deps.health.build ? { build: deps.health.build } : {}),
+        ...(DAEMON_BUILT_AT !== undefined ? { builtAt: DAEMON_BUILT_AT } : {}),
         ...(deps.health.capabilities ? { capabilities: deps.health.capabilities } : {}),
         ...(deps.folderAccess ? { folderAccess: deps.folderAccess.list() } : {}),
         ...fullDiskAccessField(deps.fullDiskAccess?.()),
@@ -410,6 +412,7 @@ export function createFetchHandler(deps: HttpDeps) {
       const protocol = selectSubprotocol(req.headers.get("sec-websocket-protocol"));
       const data: WsData = {
         since: parseSince(url.searchParams.get(WS_SINCE_PARAM)),
+        ...(local ? {} : { remote: true }),
         ...(cred.kind === "device" ? { deviceId: cred.deviceId } : {}),
       };
       const ok = server.upgrade(req, { data, headers: protocol ? { "sec-websocket-protocol": protocol } : {} });
@@ -856,7 +859,7 @@ export function createFetchHandler(deps: HttpDeps) {
     if (!local && deps.peerCheck) {
       const verdict = await deps.peerCheck(addr).catch((): PeerVerdict => "unavailable");
       if (verdict === "forbidden")
-        return errorResponse(new CcxError("forbidden", "this Tailscale peer is not allowed"));
+        return errorResponse(new CcxError("peer_forbidden", "this Tailscale peer is not allowed"));
       if (verdict === "unavailable") {
         return errorResponse(new CcxError("unavailable", "cannot verify the Tailscale peer"), { "retry-after": "5" });
       }
@@ -901,7 +904,9 @@ export function createFetchHandler(deps: HttpDeps) {
       const e = toCcxError(err);
       if (e.code === "internal") {
         deps.log?.(`${ctx.req.method} ${ctx.url.pathname} failed`, err);
-        return errorResponse(new CcxError("internal", "internal error"));
+        // A CcxError thrown on purpose says what failed (git's or tmux's words); any other error stays hidden.
+        const told = err instanceof CcxError && ctx.cred.kind !== "none";
+        return errorResponse(new CcxError("internal", told ? e.message.slice(0, 500) : "internal error"));
       }
       return errorResponse(e);
     }

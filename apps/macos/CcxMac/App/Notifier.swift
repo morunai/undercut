@@ -2,7 +2,7 @@ import AppKit
 import UserNotifications
 
 /// macOS notifications for what the user can't see: a permission request (with Allow / Deny when the daemon can
-/// resolve it) and a thread waiting for input unless that thread is on screen; a finished turn and a phone asking to
+/// resolve it) and a thread waiting for input unless that thread is on screen with somebody at the Mac; a finished turn and a phone asking to
 /// pair while the window is not key (in it, the unread dot and the sheet say so). One goes away once it is dealt with.
 /// Clicking one brings the window forward on that thread.
 @MainActor
@@ -19,6 +19,8 @@ final class Notifier {
     var decide: (_ permissionId: String, _ threadId: String, _ digest: String, _ allow: Bool) async -> Void = { _, _, _, _ in }
     /// Whether the user is looking at ccx right now (no notification then).
     var isWindowKey: () -> Bool = { NSApp.isActive && NSApp.keyWindow != nil }
+    /// Nobody has touched this Mac for some minutes: a window in front is not being looked at.
+    var isUserAway: () -> Bool = { false }
     /// Whether the thread's pane is showing in that window.
     var isOnScreen: (String) -> Bool = { _ in false }
     /// The daemon says itself when a turn finished (`Thread.unread`; not for a turn the user stopped).
@@ -37,7 +39,8 @@ final class Notifier {
     private static var byScope: [String: Weak] = [:]
     private static let router = Router()
 
-    private var notifiedPermissions: Set<String> = []
+    /// Permission id → its thread, for each request that was told.
+    private var notifiedPermissions: [String: String] = [:]
     /// Thread id → the finish (`unread.at`) that was already told.
     private var finishes: [String: Int] = [:]
     private var center: UNUserNotificationCenter? {
@@ -46,8 +49,8 @@ final class Notifier {
         #endif
         return AppModel.isUnitTestHost ? nil : UNUserNotificationCenter.current()
     }
-    /// Notifications that would have been posted (tests, and a record for the debug automation).
-    private(set) var posted: [(kind: Kind, title: String, body: String)] = []
+    /// Notifications that would have been posted, kept only where none is (tests, the debug automation).
+    private(set) var posted: [(kind: Kind, title: String, body: String, category: String?)] = []
     private(set) var withdrawn: [String] = []
 
     func install() {
@@ -67,19 +70,23 @@ final class Notifier {
         switch event {
         case .daemon(.permission(let p)):
             if p.status == .pending {
-                guard !notifiedPermissions.contains(p.id) else { return }
-                notifiedPermissions.insert(p.id)
+                guard notifiedPermissions[p.id] == nil else { return }
+                notifiedPermissions[p.id] = p.threadID
                 let thread = store.thread(p.threadID)?.title ?? "Claude"
-                // A question is answered in the terminal and a plan is read first: those only open the thread.
+                // A question is answered in the terminal and a plan is read first: those only open the thread. So does
+                // a request the one line does not say whole: its banner offers Review.
                 let (title, said, category): (String, String?, String?) = switch PermissionAsk(p) {
                 case .question(let questions): ("Claude has a question", questions.first?.text, nil)
                 case .plan: ("Claude proposes a plan", nil, nil)
-                case .tool(let name): ("Claude wants to use \(name)", p.summary, Self.permissionCategory)
+                case .tool(let name):
+                    ("Claude wants to use \(name)", p.summary, PermissionDetail(p).omitted ? nil : Self.permissionCategory)
                 }
                 post(.permission, id: "perm-\(p.id)", title: title, body: [thread, said].compactMap { $0 }.joined(separator: " — "),
                      info: ["threadId": p.threadID, "permissionId": p.id, "digest": p.inputDigest], category: category)
             } else {
+                notifiedPermissions[p.id] = nil
                 withdraw("perm-\(p.id)")
+                if p.status == .expired { stillWaits(p.threadID, store: store) }
             }
         case .daemon(.threadStatus(let id, let status)):
             statusChanged(id, from: statusBefore, to: status, store: store)
@@ -88,6 +95,15 @@ final class Notifier {
         case .daemon(.threadUpserted(let t)):
             statusChanged(t.id, from: statusBefore, to: t.status, store: store)
             noteFinish(t, store: store)
+        case .daemon(.threadRemoved(let id)):
+            // Its notifications could only fail now: nothing is left to answer or to open.
+            for (permission, thread) in notifiedPermissions where thread == id {
+                notifiedPermissions[permission] = nil
+                withdraw("perm-\(permission)")
+            }
+            finishes[id] = nil
+            withdraw("input-\(id)")
+            withdraw("done-\(id)")
         case .pairingRequested(let claim):
             post(.pairing, id: "pair-\(claim.id)", title: "Allow “\(claim.deviceName)” to control \(Brand.name)?",
                  body: "A phone is asking to pair with this Mac. Open \(Brand.name) to allow or deny it.", info: ["pairing": claim.id])
@@ -103,14 +119,25 @@ final class Notifier {
     func reloaded(from before: DaemonState?, store: MacStore) {
         let now = store.state.current
         let pending = now.permissions.filter { $0.status == .pending }
-        for id in notifiedPermissions.subtracting(pending.map(\.id)) { withdraw("perm-\(id)") }
+        for id in Set(notifiedPermissions.keys).subtracting(pending.map(\.id)) {
+            withdraw("perm-\(id)")
+            if let p = now.permissions.first(where: { $0.id == id }), p.status == .expired { stillWaits(p.threadID, store: store) }
+            notifiedPermissions[id] = nil
+        }
         guard let before else {
-            notifiedPermissions.formUnion(pending.map(\.id))
+            for p in pending { notifiedPermissions[p.id] = p.threadID }
             for t in now.threads { finishes[t.id] = t.unread?.at }
             return
         }
         for p in pending { handle(.daemon(.permission(p)), statusBefore: nil, store: store) }
         for t in now.threads { handle(.daemon(.threadUpserted(t)), statusBefore: before.thread(t.id)?.status, store: store) }
+    }
+
+    /// A request ran out while Claude still asks in its terminal: said plainly, and without a sound (it was told once).
+    private func stillWaits(_ id: String, store: MacStore) {
+        guard let t = store.thread(id), t.status == .needsInput, store.state.pendingPermission(forThread: id) == nil else { return }
+        post(.needsInput, id: "input-\(id)", title: "\(t.title) needs your input", body: "Claude is waiting for an answer in its terminal.",
+             info: ["threadId": id], quiet: true)
     }
 
     /// Its turn is not the end: it works, or it goes on when its background agents report.
@@ -127,6 +154,11 @@ final class Notifier {
         // Not recorded: told once that is over.
         guard !goesOn(t, store: store) else { return }
         guard finishes.updateValue(unread.at, forKey: t.id) != unread.at else { return }
+        if unread.failed == true {
+            // An API error or a usage limit ended the turn: not done.
+            post(.finished, id: "done-\(t.id)", title: "\(t.title) stopped", body: ChatError.notice(unread.text), info: ["threadId": t.id])
+            return
+        }
         let failed = unread.text == nil && (t.status == .failed || t.status == .exited)
         post(.finished, id: "done-\(t.id)", title: failed ? "\(t.title) stopped" : "\(t.title) is done",
              body: failed ? "Claude ended with an error." : unread.text ?? "Claude finished its turn.", info: ["threadId": t.id])
@@ -148,26 +180,28 @@ final class Notifier {
         }
     }
 
-    private func post(_ kind: Kind, id: String, title: String, body: String, info: [String: String], category: String? = nil) {
+    private func post(_ kind: Kind, id: String, title: String, body: String, info: [String: String], category: String? = nil,
+                      quiet: Bool = false) {
         if isWindowKey() {
-            guard kind == .permission || kind == .needsInput, let thread = info["threadId"], !isOnScreen(thread) else { return }
+            // What waits for an answer is told for the thread on screen too once nobody is at the Mac.
+            guard kind == .permission || kind == .needsInput, let thread = info["threadId"], !isOnScreen(thread) || isUserAway()
+            else { return }
         }
         let title = titlePrefix.map { "\($0): \(title)" } ?? title
-        posted.append((kind, title, body))
-        guard let center else { return }
+        guard let center else { return posted.append((kind, title, body, category)) }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.userInfo = info.merging(["scope": scope]) { a, _ in a }
-        content.sound = kind == .finished ? nil : .default
+        content.sound = kind == .finished || quiet ? nil : .default
         if let category { content.categoryIdentifier = category }
         content.threadIdentifier = info["threadId"] ?? kind.rawValue
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
     private func withdraw(_ id: String) {
-        withdrawn.append(id)
-        center?.removeDeliveredNotifications(withIdentifiers: [id])
+        guard let center else { return withdrawn.append(id) }
+        center.removeDeliveredNotifications(withIdentifiers: [id])
     }
 
     /// The window closed: its notifications go (an answer could no longer reach that Mac).

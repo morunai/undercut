@@ -6,9 +6,16 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { routePath } from "@ccx/protocol";
-import { type EnvSource, parsePort, resolvePaths } from "../config";
+import { type EnvSource, loopbackOrigin, parsePort, resolvePaths } from "../config";
 import { tailscaleFromCli, tailscaleFromInterfaces } from "../config/bind";
-import { type CcxInstallOptions, claudeConfigDir, defaultHookBins, installStatus } from "./installer";
+import { exec } from "../tmux/exec";
+import {
+  type CcxInstallOptions,
+  claudeConfigDir,
+  defaultHookBins,
+  installStatus,
+  launchSettingsPath,
+} from "./installer";
 
 /** The Claude Code docs/architecture/claude-code.md was last checked with, and the tmux ADR 0001 was. */
 export const TESTED_CLAUDE_VERSION = "2.1.357";
@@ -51,14 +58,15 @@ export interface DoctorDeps {
   timeoutMs?: number;
 }
 
+/** 124 when it did not end in time. */
 export const defaultExec: ExecLike = async (argv, opts = {}) => {
-  const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: opts.timeoutMs ?? 5000 });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { code, stdout, stderr };
+  try {
+    return await exec(argv, { timeoutMs: opts.timeoutMs ?? 5000 });
+  } catch (err) {
+    const message = (err as Error).message;
+    if (message.endsWith("timed out")) return { code: 124, stdout: "", stderr: message };
+    throw err;
+  }
 };
 
 /** Compare dotted versions numerically ("3.6a" → 3.6, suffix letters compare after numbers). */
@@ -143,8 +151,15 @@ function installChecks(opts: CcxInstallOptions): DoctorCheck[] {
   const outdated = st.events.filter((e) => e.installed && !e.current).map((e) => e.event);
   const fix = "ccx install --apply";
   const checks: DoctorCheck[] = [];
-  if (missing.length) {
-    checks.push({ name: "hooks", level: "fail", detail: `missing in ${st.settingsPath}: ${missing.join(", ")}`, fix });
+  if (missing.length === st.events.length) {
+    // Off by default: claude started by Undercut gets its hooks from $CCX_HOME (launchChecks).
+    checks.push({
+      name: "hooks",
+      level: "info",
+      detail: `not in ${st.settingsPath}; optional, only for claude started outside Undercut`,
+    });
+  } else if (missing.length) {
+    checks.push({ name: "hooks", level: "warn", detail: `missing in ${st.settingsPath}: ${missing.join(", ")}`, fix });
   } else if (outdated.length) {
     checks.push({
       name: "hooks",
@@ -155,17 +170,19 @@ function installChecks(opts: CcxInstallOptions): DoctorCheck[] {
   } else {
     checks.push({ name: "hooks", level: "ok", detail: `${st.events.length} hooks in ${st.settingsPath}` });
   }
-  checks.push(
-    st.statusline === "wrapped"
-      ? { name: "statusline", level: "ok", detail: "wrapped by ccx-statusline" }
-      : { name: "statusline", level: "warn", detail: `statusLine ${st.statusline}`, fix },
-  );
+  if (missing.length < st.events.length) {
+    checks.push(
+      st.statusline === "wrapped"
+        ? { name: "statusline", level: "ok", detail: "wrapped by ccx-statusline" }
+        : { name: "statusline", level: "warn", detail: `statusLine ${st.statusline}`, fix },
+    );
+  }
   checks.push(
     st.mcpConfig === "current"
       ? { name: "mcp config", level: "ok", detail: "$CCX_HOME/mcp.json is current" }
       : { name: "mcp config", level: "warn", detail: `$CCX_HOME/mcp.json is ${st.mcpConfig}`, fix },
   );
-  if (st.claudeMd !== null) {
+  if (st.claudeMd !== null && missing.length < st.events.length) {
     checks.push(
       st.claudeMd === "present"
         ? { name: "CLAUDE.md", level: "ok", detail: "rename_thread line present" }
@@ -175,14 +192,48 @@ function installChecks(opts: CcxInstallOptions): DoctorCheck[] {
   return checks;
 }
 
+/** The hooks of every claude Undercut starts: `$CCX_HOME/launch-settings.json` and the scripts it runs. */
+function launchCheck(ccxHome: string): DoctorCheck {
+  const path = launchSettingsPath(ccxHome);
+  let settings: { hooks?: Record<string, { hooks?: { command?: unknown }[] }[]>; statusLine?: { command?: unknown } };
+  try {
+    settings = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return { name: "launch hooks", level: "warn", detail: `${path} not written yet`, fix: "ccx setup" };
+  }
+  const commands = [
+    ...Object.values(settings.hooks ?? {}).flatMap((groups) => groups.flatMap((g) => g.hooks ?? [])),
+    settings.statusLine ?? {},
+  ].flatMap((h) => (typeof h.command === "string" ? [h.command] : []));
+  // The scripts the commands run: words ending in /ccx-…, bare or single-quoted (shq).
+  const scripts = new Set<string>();
+  for (const command of commands) {
+    for (const m of command.matchAll(/'((?:[^']|'\\'')*)'|(\S+)/g)) {
+      const word = m[1] !== undefined ? m[1].replaceAll("'\\''", "'") : (m[2] ?? "");
+      if (/\/ccx-(hook|permission-hook|statusline)$/.test(word)) scripts.add(word);
+    }
+  }
+  const gone = [...scripts].filter((f) => !existsSync(f));
+  if (gone.length) {
+    return { name: "launch hooks", level: "fail", detail: `missing: ${gone.join(", ")}`, fix: "ccx setup" };
+  }
+  return { name: "launch hooks", level: "ok", detail: `${path} (${scripts.size} scripts)` };
+}
+
 async function daemonCheck(deps: DoctorDeps, timeoutMs: number): Promise<DoctorCheck> {
   const { tokenPath } = resolvePaths(deps.env);
-  let base: string;
+  let base: string | undefined;
   try {
-    base = deps.env.CCX_DAEMON_URL || `http://127.0.0.1:${parsePort(deps.env.CCX_PORT)}`;
-    base = new URL(base).origin;
+    base = loopbackOrigin(deps.env.CCX_DAEMON_URL || `http://127.0.0.1:${parsePort(deps.env.CCX_PORT)}`);
   } catch (err) {
     return { name: "daemon", level: "fail", detail: (err as Error).message };
+  }
+  if (base === undefined) {
+    return {
+      name: "daemon",
+      level: "fail",
+      detail: "CCX_DAEMON_URL must be a loopback http URL (http://127.0.0.1:<port>); the token was not sent",
+    };
   }
   let token: string;
   try {
@@ -192,7 +243,7 @@ async function daemonCheck(deps: DoctorDeps, timeoutMs: number): Promise<DoctorC
       name: "daemon",
       level: "fail",
       detail: `no token at ${tokenPath}`,
-      fix: "start the daemon once: ccx daemon",
+      fix: "ccx setup",
     };
   }
   try {
@@ -211,7 +262,7 @@ async function daemonCheck(deps: DoctorDeps, timeoutMs: number): Promise<DoctorC
       name: "daemon",
       level: "fail",
       detail: `not reachable at ${base} (${(err as Error).message})`,
-      fix: "ccx daemon (or load the launchd agent)",
+      fix: "ccx setup",
     };
   }
 }
@@ -230,7 +281,7 @@ function permsCheck(deps: DoctorDeps): DoctorCheck {
       name: "token",
       level: "warn",
       detail: `${home} does not exist yet`,
-      fix: "start the daemon once: ccx daemon",
+      fix: "ccx setup",
     };
   }
   check(home, 0o700);
@@ -239,7 +290,7 @@ function permsCheck(deps: DoctorDeps): DoctorCheck {
       name: "token",
       level: "warn",
       detail: `no token at ${tokenPath} yet`,
-      fix: "start the daemon once: ccx daemon",
+      fix: "ccx setup",
     };
   }
   check(tokenPath, 0o600);
@@ -278,7 +329,7 @@ async function launchdCheck(deps: DoctorDeps, timeoutMs: number): Promise<Doctor
       name: "launchd",
       level: "warn",
       detail: `${plist} not installed (the daemon will not restart on its own)`,
-      fix: "bun scripts/install-launchd.ts --apply",
+      fix: "ccx setup",
     };
   }
   const target = `gui/${deps.uid}/${LAUNCHD_LABEL}`;
@@ -311,10 +362,12 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorCheck[]> {
     tailscaleCheck(deps),
     launchdCheck(deps, timeoutMs),
   ]);
+  const install = deps.install ?? defaultInstallOptions(deps.env);
   return [
     claude,
     tmux,
-    ...installChecks(deps.install ?? defaultInstallOptions(deps.env)),
+    launchCheck(install.ccxHome),
+    ...installChecks(install),
     daemon,
     permsCheck(deps),
     tailscale,

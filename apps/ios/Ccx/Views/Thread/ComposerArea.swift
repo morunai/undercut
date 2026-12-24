@@ -271,6 +271,10 @@ private struct Composer: View {
             }
         }
         .onChange(of: focused) { _, now in if now { store.warmUp() } }
+        // A card that comes while the keyboard is up has no room above it. The draft stays. Only this field: a terminal
+        // or a sheet over the chat keeps its keyboard.
+        .onChange(of: store.state.pendingPermission(forThread: thread.id)?.id) { _, id in if id != nil { focused = false } }
+        .onChange(of: thread.awaitingTrust) { _, trust in if trust == true { focused = false } }
         .onChange(of: draft.text) {
             store.warmUp()
             store.forgetAnswer(in: thread.id)

@@ -1099,7 +1099,7 @@ The new-worktree flow is a filterable branch combobox: pick an existing branch, 
 | `branch` | New branch name, validated with `git check-ref-format --branch` (400 `invalid branch name "…"`); 409 `branch X already exists (choose it as an existing branch instead)`. Default: `<CCX_BRANCH_PREFIX><title slug>` (no prefix by default: "Fix login redirect" → `fix-login-redirect`), numbered (`-2`, `-3`) when taken locally or on a remote |
 | `baseRef` | Where the new branch starts (default: the project folder's HEAD). Not with `useExistingBranch` |
 | `useExistingBranch` (new) | Check out the existing branch `branch` instead of creating one. A local branch as is: 409 `branch X is already checked out in <path>` when a worktree (or the project folder) has it. A remote-tracking branch (`origin/x`, or plain `x` when exactly one remote has it and no local `x` exists): a local `x` that tracks it is created (409 `a local branch x already exists: choose it instead of origin/x`; 409 when several remotes have it). **ccx owns the worktree but never that branch**: deleting the thread never deletes it |
-| `fetch` (new) | `git fetch <remote> <branch>` first (at most 20 s, never prompts): the base `origin/x`, or the remote branch for `useExistingBranch`. Without `baseRef` the new branch starts from the freshly fetched `origin/<default branch>`; a local base (`main`) stays local (its `origin/main` is refreshed too). Offline / a failed fetch → **503 `unavailable`** "could not fetch origin/main (…): check the network, or create it without fetch; nothing was created"; a branch the remote does not have → 404 |
+| `fetch` (new) | `git fetch <remote> <branch>` first (at most 20 s, never prompts): the base `origin/x`, or the remote branch for `useExistingBranch`. Without `baseRef` the new branch starts from the freshly fetched `origin/<default branch>`; a local base (`main`) is refreshed as `origin/main` too, and the new branch starts from `origin/main` when the local `main` is only behind it; with commits of its own the local `main` stays the base. Offline / a failed fetch → **503 `unavailable`** "could not fetch origin/main (…): check the network, or create it without fetch; nothing was created"; a branch the remote does not have → 404 |
 | `worktreePath` (new) | Open the thread in an existing worktree of the repository (made outside ccx, or the project folder itself). See "Worktrees made outside ccx" below |
 
 `branch` / `baseRef` / `useExistingBranch` imply `worktree: true`; with `worktree: false` they (and `fetch`) are 400.
@@ -1355,8 +1355,10 @@ the main agent's text on the way there:
  "text": "Whole lines of Markdown\n", "final": false}}
 ```
 
-- `part` counts from 0 for each message. Append `text` only when `part` is the next one; after a gap (or when you
-  connect halfway) show nothing and wait for the finished message.
+- `part` counts from 0 for each message. Append `text` only when `part` is the next one; after a gap show nothing and
+  wait for the finished message.
+- When you connect halfway through a turn (thread `working` or `needs_input`), the events socket sends you the reply
+  so far once, with `whole: true`: `text` is all of parts 0 to `part`. Replace what you hold with it; the next part is `part` + 1. Older apps drop it as a gap.
 - The finished message still arrives as `transcript.appended` and is the truth. Its `uuid` is unrelated to
   `messageId`: replace the live text when an `assistant_text` starts with it. Either can arrive first.
 - A turn that ends without `final: true` was interrupted: drop the live text.
@@ -1731,6 +1733,9 @@ then it is closed. A draft in the terminal's input box and an open panel are no 
   `transcript.appended` events then carry only `user` and `assistant_text` messages and `omitted: true`; the rest is on the
   transcript route. Send it before you fetch the page, and fetch the page again when an `omitted` event comes for a
   transcript you show. Clients that never send it get everything, as before.
+- Of the conversation a fork copies into its new transcript at its first turn only the last 50 messages are streamed. After
+  them and the new ones every client gets one `transcript.appended` with no messages and `omitted: true`, and fetches the
+  newest page when it shows that chat.
 
 ## Client checklist
 
@@ -1827,9 +1832,10 @@ question to its answer, which is the label of the chosen option, several joined 
 - `skipPermissions`: `--dangerously-skip-permissions`. `skipLastChecks`: also
   `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`; without `skipPermissions` it is stored and answered as `false`.
 - Claude Code ignores that variable for `rm` where a PermissionRequest hook is installed. With `skipLastChecks` the daemon
-  answers `allow` itself, at once and without a card, for a `Bash` command with `rm` in a thread whose mode is
-  `bypassPermissions`, also one that runs already or was typed in a terminal. Not when a settings file has an `ask` rule
-  for commands.
+  answers `allow` itself, at once and without a card, for a `Bash` command that runs `rm` or `rmdir` (not one that only
+  names it, as `git rm` or `docker run --rm`) in a thread whose mode is `bypassPermissions`, also one that runs already
+  or was typed in a terminal. Not when a settings file has an `ask` rule for commands. That a PreToolUse hook of
+  the user's own answered "ask" cannot be told from the request, so such a hook has to deny.
 - `PUT` works only on the Mac itself with the main token (403 for a paired device and on the Tailscale listener).
 - Used from the next start of a thread's claude on: new threads, forks, resumes. Terminal threads are not changed.
 
@@ -1848,3 +1854,36 @@ question to its answer, which is the label of the chosen option, several joined 
 - `PATCH /v1/threads/:id { "projectId": "prj_…" | null }` moves a terminal to another project, or out of every project
   (`null`). With `groupId`: into that group of the new project; otherwise it is ungrouped. The shell goes on in the folder
   it is in. 409 for any other kind of thread, a thread with its own worktree, and one with threads below it.
+
+## Attaching a terminal without starting what ended
+
+- `WS …/pty?open=false` only attaches: a thread whose Claude or shell ended is not started again, and its last screen
+  stays readable. `POST /v1/threads/:id/open` starts it, and the attached terminal shows it. An older daemon ignores the
+  parameter and starts it as before.
+
+## Turns that an API error or a usage limit ended (`Thread.unread.failed`)
+
+- Such a turn gets no `Stop` from Claude Code. The daemon now marks its thread unread too, with `unread.failed: true` and
+  the error's last line as `unread.text` ("You've hit your limit · resets 3pm"). It learns of it from Claude Code's
+  `StopFailure` hook (threads Undercut launched, Claude Code 2.1.152 or newer), and otherwise from the `api_error` line
+  of the transcript once the screen shows Claude at its prompt. An error Claude Code tries again after, and a turn the
+  user stopped, are not marked.
+- Clients say "stopped", never "done": for a usage limit "Usage limit reached" with the reset time when the text has
+  one, else the error's own words. `failed` is optional: an older daemon leaves such a turn unmarked, and an older
+  client shows the text as a finished turn's.
+
+## An older copy of the app no longer replaces a newer service (`builtAt`)
+
+- `GET /v1/health` and `ccxd version --json` report `builtAt`: when the binary was built (epoch ms). Absent from source
+  and on older daemons.
+- The Mac app runs `ccxd setup` by itself only when the running daemon is older than the one it ships, or of the same
+  build time. A daemon with a higher version, or with the same version and a later `builtAt`, is used as it is; a notice
+  offers "Replace". The times are compared only when both are known: a running daemon that does not say when it was
+  built counts as older, as before.
+
+## A device on another Tailscale account (`peer_forbidden`)
+
+- The remote listener refuses a device whose Tailscale login is not the Mac's own (nor one in `CCX_TAILSCALE_LOGINS`)
+  with 403 and the error code `peer_forbidden`, before any route. A phone can say "signed in to Tailscale with a
+  different account" instead of "That code didn't match". An older daemon sends `forbidden`; an older iPhone app, which
+  cannot decode the new code, treats it as any 403, as before.

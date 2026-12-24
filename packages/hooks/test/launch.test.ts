@@ -92,10 +92,27 @@ describe("renderLaunchSettings", () => {
   test("the live text hook is there only when asked for, and never in what `ccx install` writes", () => {
     const hooks = JSON.parse(renderLaunchSettings(opts, undefined, true)).hooks;
     expect(hooks.MessageDisplay).toEqual([
-      { hooks: [{ type: "command", command: `/bin/sh ${HOOK} MessageDisplay ${LAUNCH_HOOK_ARG}`, timeout: 2 }] },
+      {
+        hooks: [
+          {
+            type: "command",
+            command: `[ ! -r ${HOOK} ] || exec /bin/sh ${HOOK} MessageDisplay ${LAUNCH_HOOK_ARG}`,
+            timeout: 2,
+          },
+        ],
+      },
     ]);
     expect(JSON.parse(renderLaunchSettings(opts)).hooks.MessageDisplay).toBeUndefined();
     expect(HOOK_EVENTS.map((e) => e.event)).not.toContain("MessageDisplay");
+  });
+
+  test("so is the hook of a turn that an API error ended: an older claude may not know the event", () => {
+    const hooks = JSON.parse(renderLaunchSettings(opts, undefined, true)).hooks;
+    expect(hooks.StopFailure).toEqual([
+      { hooks: [{ type: "command", command: launchHookCommand(opts, "StopFailure"), timeout: 5 }] },
+    ]);
+    expect(JSON.parse(renderLaunchSettings(opts)).hooks.StopFailure).toBeUndefined();
+    expect(HOOK_EVENTS.map((e) => e.event)).not.toContain("StopFailure");
   });
 
   test("launch commands carry the marker and never equal the globally installed command", () => {
@@ -104,9 +121,24 @@ describe("renderLaunchSettings", () => {
       expect(cmd.endsWith(LAUNCH_HOOK_ARG)).toBe(true);
       expect(cmd).not.toBe(hookCommand(opts, spec.event));
     }
-    expect(launchHookCommand(opts, "PermissionRequest")).toBe(`/bin/sh ${PERMISSION_HOOK} ${LAUNCH_HOOK_ARG}`);
-    expect(launchHookCommand(opts, "Stop")).toBe(`/bin/sh ${HOOK} Stop ${LAUNCH_HOOK_ARG}`);
+    expect(launchHookCommand(opts, "PermissionRequest")).toBe(
+      `[ ! -r ${PERMISSION_HOOK} ] || exec /bin/sh ${PERMISSION_HOOK} ${LAUNCH_HOOK_ARG}`,
+    );
+    expect(launchHookCommand(opts, "Stop")).toBe(`[ ! -r ${HOOK} ] || exec /bin/sh ${HOOK} Stop ${LAUNCH_HOOK_ARG}`);
     expect(launchSettingsPath("/h")).toBe(`/h/${LAUNCH_SETTINGS_FILE}`);
+  });
+
+  test("with the scripts gone (an uninstall, a deleted checkout) every command exits 0 and prints nothing", async () => {
+    const gone = { binDir: "/nonexistent/ccx dir/bin", shell: "/bin/dash" };
+    const parsed = JSON.parse(renderLaunchSettings(gone, undefined, true)) as Settings;
+    const commands = [
+      ...Object.keys(parsed.hooks).flatMap((event) => commandsOf(parsed, event)),
+      launchStatuslineCommand(gone),
+    ];
+    for (const command of commands) {
+      const r = await run(["/bin/sh", "-c", command], { stdin: payload, env: env({ [LAUNCH_HOOKS_ENV]: "1" }) });
+      expect({ command, code: r.code, out: r.stdout.length + r.stderr.length }).toEqual({ command, code: 0, out: 0 });
+    }
   });
 });
 
@@ -150,7 +182,8 @@ describe("launch statusline: the relay runs the user's own statusLine", () => {
     const r = launchStatusline(opts, user);
     expect(r.statusLine).toEqual({ type: "command", command: relay, padding: 0 });
     expect(r.originalCommand).toBe("~/.claude/my-line.sh");
-    expect(relay).toBe(`/bin/sh ${join(BIN, "ccx-statusline")} ${LAUNCH_HOOK_ARG}`);
+    const script = join(BIN, "ccx-statusline");
+    expect(relay).toBe(`[ ! -r ${script} ] || exec /bin/sh ${script} ${LAUNCH_HOOK_ARG}`);
     const rendered = JSON.parse(renderLaunchSettings(opts, r.statusLine)) as { statusLine: unknown; hooks: unknown };
     expect(rendered.statusLine).toEqual(r.statusLine);
     expect(rendered.hooks).toBeDefined();

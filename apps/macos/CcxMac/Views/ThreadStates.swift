@@ -201,7 +201,7 @@ struct ProjectLanding: View {
             }
             .padding(.top, 6)
             if project.isWorkspace, !project.isPlainFolder {
-                Text("A workspace holds several repositories. Claude's skills create a worktree (a lane) per repository as it needs one; they appear under the thread.")
+                Text("This folder holds several repositories, so threads here run in the folder itself. For a thread with its own worktree, add the repository as its own project. Worktrees that Claude makes itself show up under the thread as lanes.")
                     .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).multilineTextAlignment(.center).frame(maxWidth: 440)
             }
         }
@@ -302,13 +302,17 @@ private struct LandingChoice: View {
 /// Claude can't start on this Mac (tmux missing, claude signed out…): said once above the tabs, with the fix.
 struct ReadinessBanner: View {
     var tool: Prerequisite
+    /// The shell profile sets a Claude backend that the service does not get: said in place of the daemon's words.
+    var backendInShell = false
 
     var body: some View {
         // One slim row, and the detail only when it says more than the title (QA 2026-12-15 P2: two lines saying
         // "isn't signed in" twice took a terminal row and a half).
         Banner(symbol: "exclamationmark.circle", tint: .ccxStatusNeedsInputDot,
-               title: tool.name == .claude && tool.ok ? "Claude Code isn't signed in" : "\(tool.displayName) is needed to start Claude",
-               detail: tool.problem.map { ErrorText.humanize($0).sentence }, compact: true) {
+               title: backendInShell && tool.name == .claude ? ToolCopy.title(tool, backendInShell: true)
+                   : tool.name == .claude && tool.ok ? "Claude Code isn't signed in" : "\(tool.displayName) is needed to start Claude",
+               detail: backendInShell && tool.name == .claude ? ToolCopy.shellBackend : tool.problem.map { ErrorText.humanize($0).sentence },
+               compact: true) {
             PrerequisiteActions(tool: tool, compact: true)
         }
         .accessibilityIdentifier("banner.readiness")

@@ -4,11 +4,28 @@ import SwiftUI
 /// "+" opens the new-thread menu.
 struct TabBarView: View {
     @Environment(AppModel.self) private var model
+    @State private var width: CGFloat = 0
+    /// The window fills the screen: no traffic lights to keep clear of.
+    @State private var fullScreen = false
+
+    /// Whether the tabs scroll: past a handful, and before that when the bar has less than about 130 pt for each
+    /// (a narrow window, the Info panel open): with less, only a letter or two of a title is left.
+    /// `width` is the whole bar's, 0 before it is measured.
+    static func scrolls(tabs: Int, width: CGFloat, sidebarHidden: Bool = false) -> Bool {
+        if tabs > 6 { return true }
+        // Beside the tabs: +, the room to drag the window, the Info button; with the sidebar hidden also its button.
+        let room = width - 138 - (sidebarHidden ? 110 : 0)
+        return width > 0 && CGFloat(tabs) * 130 > max(room, 0)
+    }
+
+    private var scrolls: Bool {
+        Self.scrolls(tabs: model.tabs.tabs.count, width: width, sidebarHidden: model.columnVisibility == .detailOnly)
+    }
 
     private var tabStrip: some View {
         HStack(spacing: 3) {
             ForEach(Array(model.tabs.tabs.enumerated()), id: \.element) { index, tab in
-                TabItem(tab: tab, index: index, compact: model.tabs.tabs.count > 6).id(tab)
+                TabItem(tab: tab, index: index, compact: scrolls).id(tab)
             }
         }
     }
@@ -39,11 +56,11 @@ struct TabBarView: View {
         HStack(spacing: 6) {
             if model.columnVisibility == .detailOnly {
                 // Sidebar hidden: keep clear of the traffic lights.
-                Color.clear.frame(width: 70, height: 1)
+                if !fullScreen { Color.clear.frame(width: 70, height: 1) }
                 BarButton(symbol: "sidebar.left", help: "Show Sidebar (⌃⌘S)") { model.toggleSidebar() }
             }
-            // Tabs shrink like Safari's; past a handful they scroll instead of pushing the window wider than it is.
-            if model.tabs.tabs.count <= 6 {
+            // Tabs shrink like Safari's; where they no longer fit they scroll instead of pushing the window wider than it is.
+            if !scrolls {
                 tabStrip
                     .padding(.vertical, 5)
                     .layoutPriority(1)
@@ -74,6 +91,14 @@ struct TabBarView: View {
         .padding(.leading, 8)
         .frame(height: 40)
         .background(WindowDragArea())
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onAppear { fullScreen = model.window?.styleMask.contains(.fullScreen) == true }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
+            if (note.object as? NSWindow) === model.window { fullScreen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            if (note.object as? NSWindow) === model.window { fullScreen = false }
+        }
     }
 }
 
@@ -142,7 +167,8 @@ private struct TabItem: View {
     @State private var draft = ""
 
     var body: some View {
-        let selected = model.selectedTab == tab && !model.inboxOpen
+        let selected = model.selectedTab == tab && !model.inboxOpen && !model.landingShown
+        let dropAfter = dropTarget && model.draggedTab.map { model.dropsAfter(tab, dragged: $0) } == true
         HStack(spacing: 7) {
             icon
             if editing {
@@ -183,9 +209,9 @@ private struct TabItem: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(selected ? Color.white.opacity(0.07) : .clear)
         )
-        .overlay(alignment: .leading) {
+        .overlay(alignment: dropAfter ? .trailing : .leading) {
             if dropTarget {
-                Capsule().fill(Color.ccxAccentDefault).frame(width: 2).offset(x: -2.5)
+                Capsule().fill(Color.ccxAccentDefault).frame(width: 2).offset(x: dropAfter ? 2.5 : -2.5)
             }
         }
         .overlay(MiddleClickCatcher { model.close(tab) })
@@ -196,10 +222,11 @@ private struct TabItem: View {
         .onHover { hover = $0 }
         .draggable(TabDrag.encode(tab)) {
             Text(title).font(.system(size: 12.5)).padding(6).background(.regularMaterial, in: .rect(cornerRadius: 6))
+                .onAppear { model.draggedTab = tab }
         }
         .dropDestination(for: String.self) { items, _ in
             guard let dragged = items.first.flatMap(TabDrag.decode), dragged != tab else { return false }
-            model.moveTab(dragged, to: index)
+            model.dropTab(dragged, on: tab)
             return true
         } isTargeted: { dropTarget = $0 }
         .contextMenu {

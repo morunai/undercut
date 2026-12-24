@@ -91,6 +91,8 @@ final class WorkingIndicatorTests: XCTestCase {
 
     func testFormatting() {
         XCTAssertEqual(WorkingIndicator.duration(17), "17s")
+        XCTAssertEqual(WorkingIndicator(phase: .working, verb: "Composing", elapsed: 17, tokens: 7700).shorterTexts,
+                       ["Composing… 17s · ↓ 7.7k tokens", "Composing… 17s", "17s"])
         XCTAssertEqual(WorkingIndicator.duration(125), "2m 05s")
         XCTAssertEqual(WorkingIndicator.duration(3725), "1h 02m")
         XCTAssertEqual(WorkingIndicator.tokens(980), "980")
@@ -168,6 +170,17 @@ final class PaletteSearchTests: XCTestCase {
         PaletteItem(id: title, kind: .action(title), title: title, subtitle: sub, symbol: "x")
     }
 
+    func testTheHighlightFollowsItsItemWhenTheListMoves() {
+        let items = [item("New Terminal"), item("New Claude Thread"), item("Inbox")]
+        XCTAssertEqual(PaletteSearch.index(of: nil, in: items), 0)
+        XCTAssertEqual(PaletteSearch.index(of: "New Claude Thread", in: items), 1)
+        XCTAssertEqual(PaletteSearch.index(of: "New Claude Thread", in: [item("Go to Next Waiting Thread")] + items), 2,
+                       "an item came in ahead of it")
+        XCTAssertEqual(PaletteSearch.index(of: "New Claude Thread", in: items.reversed()), 1)
+        XCTAssertEqual(PaletteSearch.index(of: "Gone", in: items), 0)
+        XCTAssertEqual(PaletteSearch.index(of: "Gone", in: []), 0)
+    }
+
     func testRanking() {
         let items = [item("Fix login redirect", "web"), item("Add rate limiting", "api"), item("Login page polish", "web")]
         XCTAssertEqual(PaletteSearch.rank(items, query: "login").map(\.title), ["Login page polish", "Fix login redirect"])
@@ -208,6 +221,35 @@ final class TabSelectionTests: XCTestCase {
         return model
     }
 
+    /// A project in Desktop or Documents: macOS asks first, and adding it goes on by itself once that is answered.
+    func testAddingAProjectWaitsForTheFolderPrompt() async {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        func waiting(_ what: String) -> any Error {
+            DaemonClientError.http(status: 503, code: "unavailable", message: "ccx is \(what) your Desktop folder: answer the macOS prompt and try again")
+        }
+        let api = FakeAPI()
+        api.createProjectErrors = [waiting("waiting for access to"), waiting("waiting for access to")]
+        let m = AppModel(config: config, api: api, defaults: scratchDefaults())
+        m.store.folderPromptWait = (.milliseconds(5), .seconds(5))
+        await m.addProject(path: "/Users/me/Desktop/app")
+        XCTAssertEqual(api.calls.filter { $0.hasPrefix("createProject") }.count, 3)
+        XCTAssertEqual(m.focusedProjectId, "prj_1")
+        XCTAssertEqual(m.projectLanding, "prj_1")
+        XCTAssertNil(m.store.toast, "the note that it waits goes when it is added")
+
+        // Denied, or never answered: said as before.
+        for (errors, limit) in [([waiting("not allowed to access")], Duration.seconds(5)), (Array(repeating: waiting("waiting for access to"), count: 50), .milliseconds(20))] {
+            let api = FakeAPI()
+            api.createProjectErrors = errors
+            let m = AppModel(config: config, api: api, defaults: scratchDefaults())
+            m.store.folderPromptWait = (.milliseconds(5), limit)
+            await m.addProject(path: "/Users/me/Desktop/app")
+            XCTAssertNil(m.projectLanding)
+            XCTAssertEqual(m.store.toast?.kind, .error)
+            XCTAssertTrue(m.store.toast?.message.hasPrefix("Couldn't add the project.") == true)
+        }
+    }
+
     func testATabIsNeverInBothPanes() {
         let m = model()
         m.toggleSplit()
@@ -242,6 +284,71 @@ final class TabSelectionTests: XCTestCase {
         XCTAssertEqual(m.split, c)
         m.closeOtherTabs(a)
         XCTAssertNil(m.split)
+    }
+
+    func testATabDroppedOnAnotherCanReachEveryPlace() {
+        let m = model()
+        m.dropTab(a, on: c)
+        XCTAssertEqual(m.tabs.tabs, [b, c, a], "from the left: after the tab it is dropped on, so also last")
+        m.dropTab(b, on: c)
+        XCTAssertEqual(m.tabs.tabs, [c, b, a], "the right neighbour: they swap")
+        m.dropTab(a, on: c)
+        XCTAssertEqual(m.tabs.tabs, [a, c, b], "from the right: before it")
+        XCTAssertTrue(m.dropsAfter(b, dragged: a))
+        XCTAssertFalse(m.dropsAfter(a, dragged: b))
+        m.dropTab(.thread("x"), on: a)
+        XCTAssertEqual(m.tabs.tabs, [a, c, b], "a tab that is not open here")
+    }
+
+    /// A drawer terminal nobody can see would stay attached and fed until the app quits.
+    func testClosingAThreadsTabLetsGoOfItsDrawerTerminals() {
+        let m = model()
+        func drawer(_ id: String, of thread: String) -> PtyTarget {
+            m.store.apply(.terminalUpserted(Fixtures.decode(AuxTerminal.self, ["id": id, "threadId": thread, "title": "zsh", "cwd": "/tmp",
+                                                                                "order": 0, "createdAt": 1, "ports": []])))
+            _ = m.terminals.session(for: .terminal(id))
+            return .terminal(id)
+        }
+        let ofA = drawer("trm_a", of: "a"), ofB = drawer("trm_b", of: "b"), ofC = drawer("trm_c", of: "c")
+        m.drawerOpen.insert("a")
+        m.close(a)
+        XCTAssertNil(m.terminals.existing(ofA))
+        XCTAssertNotNil(m.terminals.existing(ofB), "another thread's stays")
+        XCTAssertTrue(m.drawerOpen.contains("a"), "it is there again when the tab comes back")
+        m.open(a)
+        XCTAssertNotNil(m.terminalSession(ofA))
+        m.closeOtherTabs(b)
+        XCTAssertNil(m.terminals.existing(ofA))
+        XCTAssertNil(m.terminals.existing(ofC))
+        XCTAssertNotNil(m.terminals.existing(ofB))
+        m.close(b)
+    }
+
+    func testCloseTabClosesThePaneInUse() {
+        let m = model()
+        m.setSplit(b)
+        m.splitFocused = true
+        m.closeSelectedTab()
+        XCTAssertEqual(m.tabs.tabs, [a, c], "the right pane had the keyboard")
+        XCTAssertEqual(m.selectedTab, a)
+        XCTAssertNil(m.split)
+        XCTAssertFalse(m.splitFocused)
+        m.closeSelectedTab()
+        XCTAssertEqual(m.tabs.tabs, [c])
+    }
+
+    func testCloseTabLeavesALandingPageAndKeepsTheTabUnderIt() {
+        let m = model()
+        m.worktreeLanding = "/tmp/app/wt"
+        XCTAssertNil(m.activeTab, "shortcuts do not act on a tab that is not on screen")
+        m.closeSelectedTab()
+        XCTAssertNil(m.worktreeLanding)
+        XCTAssertEqual(m.tabs.tabs, [a, b, c])
+        XCTAssertEqual(m.activeTab, a)
+        m.projectLanding = "prj_1"
+        m.closeSelectedTab()
+        XCTAssertNil(m.projectLanding)
+        XCTAssertEqual(m.tabs.tabs, [a, b, c])
     }
 
     func testOpenSideBySideAddsTheTabAndLeavesTheInbox() {

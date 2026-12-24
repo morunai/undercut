@@ -144,7 +144,14 @@ final class PairingModel {
     }
 
     static func advice(_ r: PairingReachability) -> [Advice] {
-        r.problems.map { p in
+        // It listens, but cannot ask Tailscale who connects, and so refuses everyone. The daemon has no code for it:
+        // an app that does not know a code would lose the whole answer.
+        if !r.ok, r.problems.isEmpty, r.tailscale.listening, !r.tailscale.installed {
+            return [Advice(title: "Tailscale's command is missing",
+                           detail: "Tailscale is connected, but \(Brand.name) needs its command-line tool to check who connects. Open Tailscale's settings on this Mac, install the CLI there, then come back.",
+                           action: .openTailscale)]
+        }
+        return r.problems.map { p in
             switch p.code {
             case .tailscaleMissing:
                 Advice(title: "Tailscale isn't installed on this Mac",

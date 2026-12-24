@@ -5,7 +5,17 @@
  */
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Thread } from "@ccx/protocol";
 import { setFolderGate } from "../access";
@@ -379,6 +389,10 @@ describe("fork, prompt, status, updates", () => {
     expect("statusNote" in t2).toBe(false);
     expect(svc.renameThread(thread.id, "Renamed").title).toBe("Renamed");
     expect(events.map((e) => e.type)).toEqual(["thread.updated", "thread.updated", "thread.updated"]);
+    // A new prompt starts new work: the note of the last one goes.
+    svc.setStatusNote(thread.id, "running e2e");
+    svc.promptSubmitted(thread.id, "next");
+    expect(store.getThread(thread.id)?.statusNote).toBeUndefined();
     expect(svc.updateThread(thread.id, { pinned: true }).pinned).toBe(true);
     events.length = 0;
     expect(svc.updateThread(thread.id, { done: true }).status).toBe("done");
@@ -1356,6 +1370,24 @@ describe("recovery (D29 lazy placeholders)", () => {
     await waitFor(async () => ((await screen(thread.id)).match(/fake-claude args: --resume s9/g)?.length ?? 0) >= 2);
   });
 
+  test("a dormant thread's first prompt may be longer than the tmux command line", async () => {
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
+    svc.sessionStarted({ id: "s8", threadId: thread.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
+    await tmux.killWindow(thread.id);
+    await recovery().reconcile();
+    const text = `${"Tiếng Việt ".repeat(1000)} end of the long prompt`;
+    const prompts = join(home, "prompts");
+    // A launch that fails leaves no prompt file behind.
+    const wt = thread.worktreePath as string;
+    renameSync(wt, `${wt}-away`);
+    await expectCode(svc.sendPrompt(thread.id, { text }), "conflict");
+    expect(readdirSync(prompts)).toEqual([]);
+    renameSync(`${wt}-away`, wt);
+    expect(await svc.sendPrompt(thread.id, { text })).toEqual({ ok: true, delivery: "launched" });
+    await until(thread.id, "end of the long prompt");
+    expect(readdirSync(prompts)).toEqual([]);
+  });
+
   test("a session quit before its first message (no transcript) is not resumed: open starts a new one", async () => {
     svc = makeService({ sessionExists: async (id) => id !== "empty-1" });
     const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
@@ -1374,6 +1406,38 @@ describe("recovery (D29 lazy placeholders)", () => {
     await svc.openThread(thread.id);
     await waitFor(async () => ((await screen(thread.id)).match(/fake-claude args:/g)?.length ?? 0) >= 2);
     expect(await screen(thread.id)).not.toContain("--resume empty-1");
+  });
+
+  test("a conversation whose transcript Claude Code removed starts over, is no longer resumable, and says why", async () => {
+    svc = makeService({ sessionExists: async (id) => id !== "gone-1" });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
+    await until(thread.id, "fake-claude args:");
+    svc.sessionStarted({
+      id: "gone-1",
+      threadId: thread.id,
+      transcriptPath: "",
+      cwd: "",
+      startedAt: 1,
+      source: "startup",
+    });
+    store.markSessionHasMessages("gone-1");
+    expect(store.getThread(thread.id)?.resumable).toBe(true);
+    const paneId = store.getThread(thread.id)?.tmuxPaneId as string;
+    await tmux.sendKeysToPane(paneId, ["C-d"]);
+    await waitFor(async () => (await tmux.listWindows()).find((w) => w.name === thread.id)?.paneDead);
+    events.length = 0;
+    await svc.openThread(thread.id);
+    await waitFor(async () => ((await screen(thread.id)).match(/fake-claude args:/g)?.length ?? 0) >= 2);
+    expect(await screen(thread.id)).not.toContain("--resume gone-1");
+    expect(store.getThread(thread.id)).toMatchObject({ resumable: false, canFork: false });
+    const updated = events.find((e) => e.type === "thread.updated" && e.threadId === thread.id) as
+      | { payload: { thread: { statusNote?: string; resumable?: boolean } } }
+      | undefined;
+    expect(updated?.payload.thread).toMatchObject({ resumable: false });
+    expect(updated?.payload.thread.statusNote).toContain("history");
+    // The prompt that starts the new conversation does not take the note away.
+    svc.promptSubmitted(thread.id, "start again");
+    expect(store.getThread(thread.id)?.statusNote).toContain("history");
   });
 
   test("orphan windows are reported, never killed", async () => {

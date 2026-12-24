@@ -45,7 +45,8 @@ struct Inbox: Equatable, Sendable {
     /// Longest running first, each followed by the running threads it started.
     var running: [RunningThread] = []
 
-    var needsYou: [InboxItem] { items.filter { $0.kind != .finished } }
+    /// Longest waiting first: a new request goes below the others, so no button moves under the pointer.
+    var needsYou: [InboxItem] { items.filter { $0.kind != .finished }.reversed() }
     var finished: [InboxItem] { items.filter { $0.kind == .finished } }
     var isEmpty: Bool { items.isEmpty && running.isEmpty }
 
@@ -114,7 +115,9 @@ struct Inbox: Equatable, Sendable {
                 running.append((RunningThread(id: t.id, projectId: t.projectID, project: project, title: t.title,
                                               doing: doing.trimmingCharacters(in: .whitespaces), since: since), parent))
             } else if let unread = t.unread {
-                if t.status == .failed || t.status == .exited, unread.text == nil {
+                if unread.failed == true {
+                    add(.failed, ChatError.notice(unread.text), at: unread.at)
+                } else if t.status == .failed || t.status == .exited, unread.text == nil {
                     let code = (t.exitCode ?? t.lastExit?.code).map { " (exit code \($0))" } ?? ""
                     add(.failed, t.status == .failed ? "Claude couldn't start\(code)" : "Claude stopped by itself\(code)", at: unread.at)
                 } else {

@@ -200,11 +200,32 @@ final class ChatGlide {
     var isRunning: Bool { task != nil }
     /// Sent to the end, and not seen there yet: what arrives meanwhile is followed too.
     var isHeading = false
+    /// Now, also when the reader scrolled since the last layout.
+    var isAtEnd: Bool {
+        guard let view, let document = view.documentView else { return false }
+        return document.frame.height - view.contentView.bounds.maxY <= 24
+    }
 
     func stop() {
         task?.cancel()
         task = nil
     }
+
+    /// Adds rows above and lays them out; when this returns the chat is at its end again, or the reader where they were.
+    func add(atEnd: Bool, _ rows: () -> Void) {
+        guard let view, let document = view.documentView else { return rows() }
+        let before = document.frame.height, top = top
+        rows()
+        for _ in 0..<6 where document.frame.height == before || atEnd && !isAtEnd { view.window?.contentView?.layoutSubtreeIfNeeded() }
+        if !atEnd {
+            view.contentView.scroll(to: NSPoint(x: 0, y: top + document.frame.height - before))
+            view.reflectScrolledClipView(view.contentView)
+        }
+        isHeading = false
+    }
+
+    var height: CGFloat { view?.documentView?.frame.height ?? 0 }
+    var top: CGFloat { view?.contentView.bounds.minY ?? 0 }
 
     /// False: there is no scroll view to move.
     func start() -> Bool {
@@ -323,6 +344,9 @@ private struct ChatColumn: View {
         let glide = ChatGlide()
         /// The newest row drawn so far: rows behind it have just arrived.
         var newest: String?
+        /// Rows added above the ones it opened with: the first one, whether the reader was at the end and where, and the height
+        /// with them. SwiftUI may tell of them only after the reader has scrolled on.
+        var added: (first: String, atEnd: Bool, from: CGFloat, height: CGFloat)?
     }
 
     /// An agent's transcript is one turn: it stays as it is.
@@ -335,7 +359,8 @@ private struct ChatColumn: View {
 
     var body: some View {
         let working = isWorking
-        let page = ChatPage(rows: rows, firstShown: firstShown, wanted: wanted, following: scroll.position?.atBottom == true || scroll.glide.isRunning)
+        let page = ChatPage(rows: rows, firstShown: firstShown, wanted: wanted, following: scroll.position?.atBottom == true || scroll.glide.isRunning,
+                            height: viewport / k)
         let shown = page.shown
         let arrived = ChatPage.arrived(shown, after: scroll.newest)
         let answers = ChatPage.answers(shown, working: working)
@@ -380,7 +405,10 @@ private struct ChatColumn: View {
             }
             let heading = scroll.glide.isRunning || scroll.glide.isHeading
             if !scroll.glide.isRunning { scroll.glide.isHeading = false }
-            guard !end.isOpening, new.shouldFollow(from: old, gliding: heading) else {
+            let isAdded = new.contentHeight == scroll.added?.height && new.viewport == old?.viewport
+            // The same height later on comes from something else (the pane got narrower again).
+            if !isAdded { scroll.added?.height = .nan }
+            guard !end.isOpening, !isAdded, new.shouldFollow(from: old, gliding: heading) else {
                 if new.isFarFromEnd, !scroll.glide.isRunning, !end.isAway {
                     end.hasNews = false
                     end.isAway = true
@@ -401,9 +429,36 @@ private struct ChatColumn: View {
         }
         .onChange(of: shown.first?.id, initial: true) { old, new in
             firstShown = new
-            if let old, shown.contains(where: { $0.id == old }) {
+            if let added = scroll.added, new == added.first {
+                if added.atEnd, scroll.glide.top == added.from { goToEnd(gliding: false) }
+            } else if let old, shown.contains(where: { $0.id == old }) {
                 proxy.scrollTo(old, anchor: .top)
             }
+        }
+        .task(id: page.earlier != nil && shown.count < ChatPage.limit) { await fill() }
+    }
+
+    /// Building a whole page of rows at once held up every switch between chats: it opens with what fills the window and
+    /// gets the rest a few rows at a time, out of sight above. What the reader looks at stays where it is.
+    private func fill() async {
+        try? await Task.sleep(for: .milliseconds(150))
+        while !Task.isCancelled, !loadingOlder, scroll.glide.view != nil {
+            let rows = rows
+            let page = ChatPage(rows: rows, firstShown: firstShown)
+            guard page.earlier != nil, page.shown.count < ChatPage.limit else { return }
+            let atEnd = scroll.position?.atBottom == true && scroll.glide.isAtEnd, top = scroll.glide.top
+            if !atEnd {
+                // Never under a hand that scrolls.
+                try? await Task.sleep(for: .milliseconds(200))
+                if Task.isCancelled { return }
+                if scroll.glide.top != top { continue }
+            }
+            let first = rows[max(0, page.shown.startIndex - ChatPage.step)].id
+            scroll.added = (first, atEnd, top, .nan)
+            // All of it in one go: a scroll of the reader hardly falls in between.
+            scroll.glide.add(atEnd: atEnd) { firstShown = first }
+            scroll.added?.height = scroll.glide.height
+            try? await Task.sleep(for: .milliseconds(24))
         }
     }
 
@@ -494,22 +549,49 @@ private struct ChatQueue: View {
     }
 }
 
+private extension ChatRowBox {
+    /// About how high it is at least, at the 14 pt design size. Not measured: that is what takes the time.
+    var leastHeight: CGFloat {
+        let text: String? = switch item {
+        case .assistant(let m): m.text
+        // A long one shows its start only.
+        case .user(let m): m.text.map { String($0.prefix(800)) }
+        default: nil
+        }
+        return 24 + CGFloat((text?.utf8.count ?? 0) / 130) * 22
+    }
+}
+
 /// Keep the first row stable as messages arrive. Reveal held rows before asking the store for another page.
 struct ChatPage {
     static let limit = 60
     /// How many rows more than wanted a followed chat grows by before it lets the oldest go.
     static let slack = 20
+    /// How many rows a chat that just opened gets at a time.
+    static let step = 4
     let shown: ArraySlice<ChatRowBox>
     let earlier: String?
 
     /// `following`: the reader is at the end, where rows far above are out of sight. They are let go once `slack` more than
     /// `wanted` are shown, so a chat left open does not grow (and lay out) for hours.
-    init(rows: [ChatRowBox], firstShown: String?, wanted: Int = limit, following: Bool = false) {
+    /// `height`: what a chat that just opened has to fill, at the 14 pt design size.
+    init(rows: [ChatRowBox], firstShown: String?, wanted: Int = limit, following: Bool = false, height: CGFloat = .infinity) {
         // From the end: the first shown row is near it, not near the start of a long transcript.
-        var start = firstShown.flatMap { id in rows.lastIndex { $0.id == id } } ?? max(0, rows.count - Self.limit)
+        var start = firstShown.flatMap { id in rows.lastIndex { $0.id == id } } ?? Self.opening(rows, height: height)
         if following, rows.count - start > wanted + Self.slack { start = rows.count - wanted }
         shown = rows[start...]
         earlier = start > 0 ? rows[max(0, start - Self.limit)].id : nil
+    }
+
+    /// The first row a chat opens with: enough for a window and a half, by a low guess of their heights.
+    static func opening(_ rows: [ChatRowBox], height: CGFloat) -> Int {
+        let first = max(0, rows.count - limit)
+        var start = rows.count, filled: CGFloat = 0
+        while start > first, filled < height * 1.5 || rows.count - start < 8 {
+            start -= 1
+            filled += rows[start].leastHeight
+        }
+        return start
     }
 
     /// The rows behind `newest`, the last one drawn so far. None when it is gone (another session) or nothing was drawn yet.

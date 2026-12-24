@@ -172,6 +172,99 @@ function stringsFirst(src: string): string {
   return out;
 }
 
+/**
+ * quicktype's Swift enums are closed: one value from a newer daemon fails a whole state, page or event in an older app.
+ * Each enum the daemon sends decodes a value it does not know as the case named here (its Swift name), one that is
+ * harmless on screen. null keeps it strict: what only apps or hooks send, and the type of an event or terminal message,
+ * which an app drops whole when it does not know it. gen fails for an enum without an entry.
+ */
+export const SWIFT_ENUM_FALLBACKS: Record<string, string | null> = {
+  ThreadActivityState: "done",
+  TokensDirection: "down",
+  AgentKind: "subagent",
+  AgentStatus: "done",
+  // The Mac keeps asking, the iPhone keeps waiting until the code expires.
+  PairingClaimStatus: "pending",
+  ThreadGroupColor: "gray",
+  // The message of the error still shows.
+  ErrorCode: "errorCodeInternal",
+  JobKind: "projectDelete",
+  JobState: "running",
+  BranchActionEnum: "keep",
+  DeleteBranchPlanReason: "kept",
+  DeleteWorktreePlanAction: "keep",
+  What: "program",
+  DeleteWorktreePlanReason: "kept",
+  // A plain note in the chat.
+  TranscriptMessageKind: "system",
+  PermissionDecidedBy: "daemon",
+  // The snapshot holds open questions only: never hide one.
+  PermissionStatus: "pending",
+  ThreadStatus: "idle",
+  ProjectKind: "repo",
+  PullRequestChecks: "running",
+  // Gray, without a claim it was closed.
+  PullRequestState: "draft",
+  RecoveryReason: "startup",
+  RecoveryProcess: "shell",
+  SessionLineageVia: "fork",
+  SessionSource: "unknown",
+  ThreadIconSetBy: "claude",
+  ThreadKind: "task",
+  PendingInputKind: "terminal",
+  TitleSource: "titleSourceDefault",
+  EventType: null,
+  // Only the Mac reads them, and leaves out a folder it does not know (FolderAccess.lenientList).
+  FolderAccessKind: null,
+  FolderAccessStatus: null,
+  FullDiskAccessStatus: "granted",
+  // A tool it does not know must not be shown as another one.
+  Name: null,
+  SignInMethod: "apiKey",
+  SignedInEnum: "unknown",
+  PairingHostKind: "lan",
+  PairingProblemCode: "tailscaleStopped",
+  NewThreadKind: null,
+  PromptWhileWorking: null,
+  Evidence: "none",
+  Verdict: "unknownSession",
+  OutsideSessionsChangeAction: "unchanged",
+  DirEntryKind: "file",
+  PermissionDecision: null,
+  HookEventName: null,
+  PermissionHookEventName: null,
+  // The app says to check the terminal before sending again.
+  PromptDelivery: "pending",
+  PtyClientMessageType: null,
+  PtyRole: "viewer",
+  PtyServerMessageType: null,
+  To: null,
+};
+
+function lenientEnums(src: string): string {
+  const enums = [...src.matchAll(/^public enum (\w+): String, Codable \{\n([\s\S]*?)\n\}/gm)];
+  const names = new Set(enums.map(([, name]) => name));
+  const stale = Object.keys(SWIFT_ENUM_FALLBACKS).filter((name) => !names.has(name));
+  if (stale.length > 0) throw new Error(`SWIFT_ENUM_FALLBACKS names enums that no longer exist: ${stale.join(", ")}`);
+  const inits = enums.flatMap(([, name, cases]) => {
+    if (!name || !(name in SWIFT_ENUM_FALLBACKS))
+      throw new Error(`Swift enum ${name} has no entry in SWIFT_ENUM_FALLBACKS (scripts/gen.ts)`);
+    const fallback = SWIFT_ENUM_FALLBACKS[name];
+    if (fallback === null || fallback === undefined) return [];
+    if (!cases?.includes(`    case ${fallback} = `))
+      throw new Error(`SWIFT_ENUM_FALLBACKS: ${name} has no case ${fallback}`);
+    return [
+      `extension ${name} {`,
+      "    public init(from decoder: Decoder) throws {",
+      `        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .${fallback}`,
+      "    }",
+      "}",
+      "",
+    ];
+  });
+  return `${src.trimEnd()}\n\n// MARK: - Values from a newer daemon (SWIFT_ENUM_FALLBACKS)\n\n${inits.join("\n")}`;
+}
+
 export async function generate(outDir: string): Promise<void> {
   const tsPath = join(outDir, TS_OUT);
   const swiftPath = join(outDir, SWIFT_OUT);
@@ -192,7 +285,7 @@ export async function generate(outDir: string): Promise<void> {
     unions += unionSource(spec, await unionVariants(spec));
   }
   await Bun.write(tsPath, `// ${HEADER}\n\n${ts.trimEnd()}\n${unions}`);
-  const swift = stringsFirst(renameSwift(await Bun.file(swiftPath).text()));
+  const swift = lenientEnums(stringsFirst(renameSwift(await Bun.file(swiftPath).text())));
   await Bun.write(swiftPath, `// ${HEADER}\n\n${swift.trimEnd()}\n`);
 }
 

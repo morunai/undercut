@@ -68,6 +68,28 @@ final class TranscriptPagingTests: XCTestCase {
         XCTAssertTrue(store.hasOlderTranscript(threadId: "thr_1", agentId: nil), "201…301 stay reachable")
     }
 
+    /// A fork's first turn copies the conversation it came from: the daemon leaves that out of the stream and sends one
+    /// empty `omitted` event. The chat on screen fetches the newest page and holds each message once, also those that
+    /// streamed in before the event and while the page was on its way.
+    func testHistoryLeftOutOfTheStreamIsFetchedAsTheNewestPage() async throws {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        store.transcriptShown(TranscriptKey(threadId: "thr_1", agentId: nil))
+        await store.loadTranscript(threadId: "thr_1", agentId: nil)
+        store.apply(.transcriptAppended(threadId: "thr_1", agentId: nil, messages: [msg(201)], sessionId: "s"))
+        api.transcriptPages[nil] = page(101...203, next: "c100")
+        api.duringTranscriptFetch = {
+            store.apply(.transcriptAppended(threadId: "thr_1", agentId: nil, messages: self.msgs(202...203), sessionId: "s"))
+        }
+        let omitted = Fixtures.event("transcript.appended", payload: ["threadId": "thr_1", "sessionId": "s", "messages": [], "omitted": true],
+                                     threadId: "thr_1")
+        store.apply(try XCTUnwrap(WireCompat.decodeMacEvent(omitted)))
+        for _ in 0..<100 where !store.hasOlderTranscript(threadId: "thr_1", agentId: nil) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.transcript(threadId: "thr_1", agentId: nil).map(\.uuid), (101...203).map { "m\($0)" })
+        XCTAssertTrue(store.hasOlderTranscript(threadId: "thr_1", agentId: nil))
+    }
+
     /// S1: `/clear` (the thread's active session changes) replaces the held transcript and reloads; a fetch still
     /// running for the old session is dropped; messages of a session that is not the active one are ignored.
     func testActiveSessionChangeInvalidatesTheTranscript() async throws {

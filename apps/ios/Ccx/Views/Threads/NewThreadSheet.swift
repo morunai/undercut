@@ -66,31 +66,34 @@ struct NewThreadSheet: View {
     var body: some View {
         let isWorkspace = store.state.project(projectId)?.isWorkspace == true
         NavigationStack(path: $path) {
-            VStack(spacing: CCXSpace.s10) {
-                ForEach(NewThreadChoice.available(isWorkspace: isWorkspace)) { choice in
-                    Button { pick(choice) } label: {
-                        ChoiceRow(choice: choice, primary: choice == .claude, busy: creating == choice)
+            // An error card or a larger text size makes the choices scroll instead of hiding the last ones.
+            ScrollView {
+                VStack(spacing: CCXSpace.s10) {
+                    ForEach(NewThreadChoice.available(isWorkspace: isWorkspace)) { choice in
+                        Button { pick(choice) } label: {
+                            ChoiceRow(choice: choice, primary: choice == .claude, busy: creating == choice)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(creating != nil || store.isOffline)
+                        .accessibilityIdentifier("new.\(choice.rawValue)")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(creating != nil || store.isOffline)
-                    .accessibilityIdentifier("new.\(choice.rawValue)")
-                }
-                if group == nil {
-                    Button { path.append(.newGroup) } label: {
-                        Label("New Group…", systemImage: "folder.badge.plus")
-                            .font(CCXFont.bodyStrong)
-                            .frame(maxWidth: .infinity, minHeight: CCXSize.touchTarget)
-                            .contentShape(.rect)
+                    if group == nil {
+                        Button { path.append(.newGroup) } label: {
+                            Label("New Group…", systemImage: "folder.badge.plus")
+                                .font(CCXFont.bodyStrong)
+                                .frame(maxWidth: .infinity, minHeight: CCXSize.touchTarget)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.ccxTextPrimary)
+                        .disabled(creating != nil || store.isOffline)
+                        .accessibilityIdentifier("new.group")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.ccxTextPrimary)
-                    .disabled(creating != nil || store.isOffline)
-                    .accessibilityIdentifier("new.group")
                 }
-                Spacer(minLength: 0)
+                .padding(.horizontal, CCXSpace.s16)
+                .padding(.top, CCXSpace.s8)
             }
-            .padding(.horizontal, CCXSpace.s16)
-            .padding(.top, CCXSpace.s8)
+            .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

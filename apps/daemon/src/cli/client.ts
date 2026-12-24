@@ -35,24 +35,21 @@ import {
   type UpdateThreadResponse,
   WS_SINCE_PARAM,
 } from "@ccx/protocol";
-import { type EnvSource, parsePort, resolvePaths } from "../config";
+import { type EnvSource, loopbackOrigin, parsePort, resolvePaths } from "../config";
 import { CliError, EXIT } from "./errors";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
-/** Daemon base URL: CCX_DAEMON_URL if set (claude windows have it), else http://127.0.0.1:$CCX_PORT. */
+/** Daemon base URL: CCX_DAEMON_URL if set (claude windows have it), else http://127.0.0.1:$CCX_PORT. Loopback only. */
 export function daemonUrl(env: EnvSource): string {
-  const raw = env.CCX_DAEMON_URL || `http://127.0.0.1:${parsePort(env.CCX_PORT)}`;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new CliError(`CCX_DAEMON_URL is not a valid URL: "${raw}"`, EXIT.usage);
+  const origin = loopbackOrigin(env.CCX_DAEMON_URL || `http://127.0.0.1:${parsePort(env.CCX_PORT)}`);
+  if (origin === undefined) {
+    throw new CliError(
+      "CCX_DAEMON_URL must be a loopback http URL (http://127.0.0.1:<port>); refusing to send the token elsewhere",
+      EXIT.usage,
+    );
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new CliError(`CCX_DAEMON_URL must be http(s), got "${url.protocol}"`, EXIT.usage);
-  }
-  return url.origin;
+  return origin;
 }
 
 /** Read (never create) the bearer token. Creating it is the daemon's job (0600, config/token.ts). */

@@ -6,8 +6,16 @@ import SwiftUI
 #endif
 struct CcxMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel.live()
+    @State private var model: AppModel
     @State private var settings = TerminalSettings.shared
+
+    init() {
+        let model = AppModel.live()
+        _model = State(initialValue: model)
+        // Started here, not by its window: macOS may bring back only another Mac's window, and this Mac's
+        // notifications, Dock badge and service must not wait for its own to be opened.
+        Task { @MainActor in model.start() }
+    }
 
     var body: some Scene {
         Window(Brand.name, id: "main") {
@@ -97,7 +105,7 @@ struct AppCommands: Commands {
             }
         }
         CommandGroup(after: .textEditing) {
-            let hasTerminal = model.activeThread.map { !model.showsChat($0) } ?? false
+            let hasTerminal = model.activeThread.map { model.canFind($0) } ?? false
             Button("Find in Terminal History…") { model.openFind() }.keyboardShortcut("f")
                 .disabled(!hasTerminal)
             Button("Find Next") { model.findNext(backwards: false) }.keyboardShortcut("g")
@@ -110,7 +118,7 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Terminal") { here?.newThread(.terminal) }.keyboardShortcut("t")
             Button("New Claude Thread") { here?.newThread(.claude) }.keyboardShortcut("n")
-            Button("New Worktree Thread") { here?.newThread(.worktree) }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("New Worktree Thread…") { here?.newThread(.worktree) }.keyboardShortcut("n", modifiers: [.command, .shift])
             Button("New Group") { here?.newGroup() }.keyboardShortcut("n", modifiers: [.command, .option])
                 .disabled(model.currentProjectId == nil)
             Divider()
@@ -122,9 +130,9 @@ struct AppCommands: Commands {
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w", modifiers: [.command, .shift])
         }
         CommandGroup(after: .sidebar) {
-            Button("Toggle Sidebar") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .control])
+            Button(model.columnVisibility == .detailOnly ? "Show Sidebar" : "Hide Sidebar") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .control])
             Button("Focus Sidebar") { model.focusSidebar() }.keyboardShortcut("e", modifiers: [.command, .shift])
-            Button("Info Panel") { model.toggleAgentsPanel() }.keyboardShortcut("b")
+            Button(model.agentsPanelOpen ? "Hide Info Panel" : "Show Info Panel") { model.toggleAgentsPanel() }.keyboardShortcut("b")
             Button(model.inboxOpen ? "Close Inbox" : "Inbox") { model.toggleInbox() }.keyboardShortcut("i")
             Button("Usage") { model.toggleUsage() }.keyboardShortcut("u")
             Button("Command Palette") { model.paletteOpen.toggle() }.keyboardShortcut("k")
@@ -161,7 +169,7 @@ struct AppCommands: Commands {
                 Button(model.showsChat(t) ? "Show Terminal" : "Show Chat") { model.toggleChat(t) }
                     .keyboardShortcut("t", modifiers: [.command, .option])
             }
-            Button("Toggle Terminals") { here?.toggleDrawer() }
+            Button(t.map { here?.isDrawerOpen($0.id) == true } == true ? "Hide Terminals" : "Show Terminals") { here?.toggleDrawer() }
                 .keyboardShortcut("`", modifiers: .control)
                 .disabled(t == nil || t?.isUnmanaged == true)
             Button("New Terminal in Drawer") { if let t { here?.newDrawerTerminal(t.id) } }
@@ -182,8 +190,9 @@ struct AppCommands: Commands {
             }
             Divider()
             Button(t?.kind == .terminal ? "End Shell…" : "Delete Thread…") {
-                // In a text field ⌘⌫ deletes to the start of the line, as everywhere on the Mac.
-                if TextEditing.deleteToLineStart() { return }
+                // In a text field or a terminal ⌘⌫ deletes to the start of the line, as everywhere on the Mac.
+                // Chosen from the menu with the mouse, the item means the thread.
+                if NSApp.currentEvent?.type == .keyDown, TextEditing.deleteToLineStart() { return }
                 if let t { here?.sheet = .deleteThread(t.id) }
             }
                 .keyboardShortcut(.delete, modifiers: [.command])
@@ -201,8 +210,13 @@ struct AppCommands: Commands {
 /// What a menu shortcut leaves to the text being edited.
 @MainActor
 enum TextEditing {
-    /// ⌘⌫ while a text field or editor has the keyboard. False: nothing is being edited.
+    /// ⌘⌫ while a text field, an editor or a terminal has the keyboard. False: nothing is being edited.
     static func deleteToLineStart(in window: NSWindow? = NSApp.keyWindow) -> Bool {
+        // A shell and Claude Code take ⌃U for it.
+        if let terminal = window?.firstResponder as? CcxTerminalView {
+            terminal.send(txt: "\u{15}")
+            return true
+        }
         guard let editor = window?.firstResponder as? NSTextView, editor.isEditable else { return false }
         editor.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:)))
         return true

@@ -149,8 +149,8 @@ private struct ReadinessRows: View {
                 .accessibilityIdentifier("onboarding.readyForClaude")
             ForEach(daemon.blockingTools, id: \.name) { tool in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(ToolCopy.title(tool)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.ccxStatusNeedsInputFg)
-                    Text(ToolCopy.detail(tool)).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+                    Text(ToolCopy.title(tool, backendInShell: daemon.backendOnlyInShell)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                    Text(ToolCopy.detail(tool, backendInShell: daemon.backendOnlyInShell)).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if tool.name == .tmux, DaemonManager.brewPath() == nil {
                         GuidedSteps(steps: ["Open brew.sh and copy its one install line into Terminal (this installs Homebrew).",
@@ -175,23 +175,28 @@ private struct ReadinessRows: View {
 }
 
 enum ToolCopy {
-    static func title(_ t: Prerequisite) -> String {
-        switch t.name {
+    /// `backendInShell`: the shell profile sets an API key, Bedrock or Vertex, which the service does not get.
+    static func title(_ t: Prerequisite, backendInShell: Bool = false) -> String {
+        if t.name == .claude, t.path != nil, backendInShell { return "\(Brand.name) can't see Claude Code's sign-in" }
+        return switch t.name {
         case .tmux: t.path == nil ? "tmux isn't installed" : "tmux is too old (\(t.version ?? "?"); \(Brand.name) needs \(t.minVersion ?? "3.2") or newer)"
         case .claude: t.path == nil ? "Claude Code isn't installed" : "Claude Code isn't signed in"
         case .git: "git isn't installed"
         }
     }
 
-    static func detail(_ t: Prerequisite) -> String {
-        switch t.name {
+    static func detail(_ t: Prerequisite, backendInShell: Bool = false) -> String {
+        if t.name == .claude, t.path != nil, backendInShell { return shellBackend }
+        return switch t.name {
         case .tmux: "\(Brand.name) keeps every Claude session in a private tmux server so nothing stops when the window closes."
         case .claude: t.path == nil
             ? "\(Brand.name) runs the real Claude Code. Install it, then click Recheck."
-            : "Sign in once: \(Brand.name) opens a terminal running claude; follow its steps, then click Recheck."
+            : "Sign in once: \(Brand.name) opens a terminal running claude; follow its steps, then click Recheck. An API key, Bedrock or Vertex set in your shell profile goes in the env block of ~/.claude/settings.json instead."
         case .git: "Apple's developer tools include git. macOS installs them in a few minutes."
         }
     }
+
+    static let shellBackend = "Your shell profile sets an API key, Bedrock or Vertex, but the background service does not read it. Put those variables in the env block of ~/.claude/settings.json, then click Recheck."
 }
 
 private struct GuidedSteps: View {

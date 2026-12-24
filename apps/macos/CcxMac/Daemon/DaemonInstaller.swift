@@ -2,13 +2,14 @@ import Foundation
 
 /// Runs a process and collects its output (installer helper; never used for anything the user types).
 struct ProcessRunner: Sendable {
-    struct Result: Sendable {
+    struct Result: Equatable, Sendable {
         var status: Int32
         var stdout: String
         var stderr: String
         var ok: Bool { status == 0 }
     }
 
+    /// Ends at the latest a moment after `timeout`, whatever the program or one it left in the background does.
     func run(_ executable: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval = 20) async -> Result {
         await withCheckedContinuation { (c: CheckedContinuation<Result, Never>) in
             let once = Once(c)
@@ -16,15 +17,18 @@ struct ProcessRunner: Sendable {
             p.executableURL = URL(fileURLWithPath: executable)
             p.arguments = args
             if let env { p.environment = env }
-            let out = Pipe(), err = Pipe()
-            p.standardOutput = out
-            p.standardError = err
+            let out = Output(), err = Output()
+            p.standardOutput = out.pipe
+            p.standardError = err.pipe
             p.standardInput = FileHandle.nullDevice
             p.terminationHandler = { proc in
-                let o = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                let e = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                once.resume(Result(status: proc.terminationStatus, stdout: o, stderr: e))
+                // Something it left in the background may hold the pipes open for ever: then what came is the answer.
+                let end = DispatchTime.now() + 0.5
+                let texts = (out.text(until: end), err.text(until: end))
+                once.resume(Result(status: proc.terminationStatus, stdout: texts.0, stderr: texts.1))
             }
+            out.read()
+            err.read()
             do {
                 try p.run()
             } catch {
@@ -33,8 +37,39 @@ struct ProcessRunner: Sendable {
             }
             let proc = UncheckedBox(p)
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                if proc.value.isRunning { proc.value.terminate() }
+                guard proc.value.isRunning else { return }
+                proc.value.terminate()
+                // An interactive shell ignores SIGTERM.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                    if proc.value.isRunning { kill(proc.value.processIdentifier, SIGKILL) }
+                }
             }
+        }
+    }
+
+    /// One output of the program, read while it runs: a full pipe would stop it.
+    private final class Output: @unchecked Sendable {
+        let pipe = Pipe()
+        private let lock = NSLock()
+        private let ended = DispatchSemaphore(value: 0)
+        private var data = Data()
+
+        func read() {
+            pipe.fileHandleForReading.readabilityHandler = { [self] handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                    ended.signal()
+                } else {
+                    lock.withLock { data.append(chunk) }
+                }
+            }
+        }
+
+        func text(until deadline: DispatchTime) -> String {
+            _ = ended.wait(timeout: deadline)
+            pipe.fileHandleForReading.readabilityHandler = nil
+            return String(decoding: lock.withLock { data }, as: UTF8.self)
         }
     }
 
@@ -66,6 +101,8 @@ struct LocalTools: Equatable, Sendable {
     var bun: String?
     /// The user's login-shell PATH (launchd starts agents with a minimal PATH).
     var path: [String]
+    /// The shell profile sets a Claude backend (an API key, Bedrock or Vertex). Only that it does: never a value.
+    var backendInShell = false
 
     var missing: [String] {
         var m: [String] = []
@@ -146,8 +183,10 @@ struct BundledDaemon: Equatable, Sendable {
     var executable: URL
     var version: String
     var build: String
+    /// When it was built (epoch ms); nil for a build from before that was stamped.
+    var builtAt: Int?
 
-    struct VersionInfo: Decodable { var version: String; var build: String? }
+    struct VersionInfo: Decodable { var version: String; var build: String?; var builtAt: Int? }
 
     static func locate(env: [String: String] = ProcessInfo.processInfo.environment, bundle: Bundle = .main) -> BundledDaemon? {
         let exe: URL
@@ -181,19 +220,41 @@ struct BundledDaemon: Equatable, Sendable {
         guard let data, let v = try? JSONDecoder().decode(VersionInfo.self, from: data) else {
             return BundledDaemon(executable: exe, version: "0.0.0", build: "unknown")
         }
-        return BundledDaemon(executable: exe, version: v.version, build: v.build ?? "dev")
+        return BundledDaemon(executable: exe, version: v.version, build: v.build ?? "dev", builtAt: v.builtAt)
     }
 
     /// A running daemon is this one (the upgrade rule in docs/api-changes-2026-12.md §5).
     func matches(_ health: HealthInfo) -> Bool {
         health.version == version && (health.build ?? "dev") == build
     }
+
+    /// A running daemon is newer than this one: a higher version, or the same version built later. Build ids have no
+    /// order, so a build whose time is not known (an older daemon, one run from source) counts as older.
+    func isOlder(than health: HealthInfo) -> Bool {
+        switch DaemonVersion.compare(health.version, version) {
+        case .orderedDescending: return true
+        case .orderedAscending: return false
+        case .orderedSame:
+            guard let theirs = health.builtAt, let ours = builtAt else { return false }
+            return theirs > ours
+        }
+    }
 }
 
 /// `ccxd setup --json` (docs/api-changes-2026-12.md §5). Decoded leniently: only what the app shows.
 struct SetupReport: Decodable, Equatable, Sendable {
     struct Step: Decodable, Equatable, Sendable { var path: String?; var status: String; var action: String? }
-    struct Cli: Decodable, Equatable, Sendable { var path: String?; var status: String; var onPath: Bool? }
+    struct Cli: Decodable, Equatable, Sendable {
+        var path: String?
+        var status: String
+        var onPath: Bool?
+
+        /// For Settings: where the `ccx` command is, and whether Terminal finds it there. nil: there is none.
+        var line: String? {
+            guard let path else { return nil }
+            return Format.shortPath(path) + (onPath == false ? " · its folder is not on your PATH" : "")
+        }
+    }
     struct Daemon: Decodable, Equatable, Sendable {
         var url: String
         var healthy: Bool
@@ -310,11 +371,28 @@ struct DaemonInstaller: Sendable {
         return nil
     }
 
+    /// What makes Claude Code use an API key, Bedrock or Vertex in place of a sign-in.
+    static let backendVariables = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]
+
+    /// The shell to ask for the PATH, and the question in its language; for one that speaks neither, zsh.
+    static func pathProbe(shell: String?) -> (shell: String, script: String) {
+        let shell = shell.flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
+        // `${X:+1}` is 1 for a variable that is set: its value is never written out.
+        let backend = Self.backendVariables.map { "${\($0):+1}" }.joined()
+        let posix = #"echo "__CCX_PATH__$PATH"; [ -n "\#(backend)" ] && echo __CCX_BACKEND__; for t in tmux git claude bun; do echo "__CCX_TOOL__$t=$(command -v "$t" 2>/dev/null)"; done"#
+        switch (shell as NSString).lastPathComponent {
+        case "fish":
+            let set = Self.backendVariables.map { "set -q \($0)" }.joined(separator: "; or ")
+            return (shell, "echo __CCX_PATH__(string join : $PATH); if \(set); echo __CCX_BACKEND__; end; for t in tmux git claude bun; echo __CCX_TOOL__$t=(command -v $t 2>/dev/null); end")
+        case "zsh", "bash", "sh", "dash", "ksh": return (shell, posix)
+        default: return ("/bin/zsh", posix)
+        }
+    }
+
     /// The user's login-shell PATH and where tmux / git / claude / bun live.
     func prerequisites() async -> LocalTools {
-        let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
-        let script = #"echo "__CCX_PATH__$PATH"; for t in tmux git claude bun; do echo "__CCX_TOOL__$t=$(command -v "$t" 2>/dev/null)"; done"#
-        let r = await runner.run(shell, ["-ilc", script], timeout: 8)
+        let probe = Self.pathProbe(shell: ProcessInfo.processInfo.environment["SHELL"])
+        let r = await runner.run(probe.shell, ["-ilc", probe.script], timeout: 8)
         let lines = r.stdout.split(separator: "\n").map(String.init)
         let base = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         let path = lines.first { $0.hasPrefix("__CCX_PATH__") }
@@ -343,6 +421,7 @@ struct DaemonInstaller: Sendable {
         let merged = (dirs + path + base).filter { !$0.isEmpty && seen.insert($0).inserted }
         var result = found
         result.path = merged
+        result.backendInShell = lines.contains("__CCX_BACKEND__")
         return result
     }
 

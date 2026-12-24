@@ -2,9 +2,9 @@
  * ThreadService (src/interfaces.ts) — orchestration of Store + TmuxServer + WorktreeManager + EventBus,
  * implemented by DaemonThreadService (./service.ts); PaneMonitor (./monitor.ts) keeps statuses in step with tmux.
  *
- * - createThread: resolve/register the project (projectId or repoPath), id = ids.newId("thread"),
- *   worktree at defaultWorktreePath(repo, "<title-slug>-<id tail>") on branch `ccx/<slug>` unless
- *   overridden (worktree: false runs in the repo itself), tmux window named by thread id running
+ * - createThread: resolve/register the project (projectId or repoPath), id = ids.newId("thread"), runs in the
+ *   project folder unless asked for a worktree (worktree: true, or a branch given): then at
+ *   defaultWorktreePath(repo, "<title-slug>-<id tail>") on branch `ccx/<slug>`; tmux window named by thread id running
  *   claude (initial prompt as claude's positional argument; `--settings` hooks, `--mcp-config`); window/pane
  *   ids stored; publishes project.created (if new) and thread.created. A failed launch rolls back the row and
  *   the fresh worktree/branch. The screen is then probed for the trust dialog (D30).

@@ -34,6 +34,7 @@ import {
   LAUNCH_SETTINGS_FILE,
   LIVE_TEXT_HOOK,
   PERMISSION_HOOK_TIMEOUT_SEC,
+  TURN_FAILED_HOOK,
 } from "@ccx/protocol";
 import { isCompiledBinary } from "./scripts";
 
@@ -67,6 +68,8 @@ export const HOOK_EVENTS: readonly HookEventSpec[] = HOOK_REGISTRATIONS.map(even
 
 /** Never installed for the user's own claudes: launch settings only (`renderLaunchSettings` with `liveText`). */
 export const LIVE_TEXT_EVENT: HookEventSpec = eventSpec(LIVE_TEXT_HOOK);
+/** The same: only for a claude new enough for LIVE_TEXT_EVENT. */
+export const TURN_FAILED_EVENT: HookEventSpec = eventSpec(TURN_FAILED_HOOK);
 
 function eventSpec(r: HookRegistration): HookEventSpec {
   return {
@@ -191,20 +194,26 @@ function envPrefix(opts: Options): string {
   return opts.ccxHome === resolve(defaultCcxHome({ HOME: process.env.HOME })) ? "" : `CCX_HOME=${shq(opts.ccxHome)} `;
 }
 
-function scriptRun(opts: Pick<Options, "binDir" | "shell">, name: string): string {
+/**
+ * A script that is gone (an uninstall, a deleted checkout) exits 0, as the scripts themselves do: Claude Code reads
+ * exit 2 as "block", and a claude keeps the commands it started with. `exec`: no extra process. `guard: false` is
+ * the form older versions wrote, still recognised as current.
+ */
+function scriptRun(opts: Pick<Options, "binDir" | "shell">, name: string, env = "", guard = true): string {
   const script = shq(join(opts.binDir, name));
-  return opts.shell ? `${shq(opts.shell)} ${script}` : script;
+  const run = opts.shell ? `${shq(opts.shell)} ${script}` : script;
+  return guard ? `[ ! -r ${script} ] || ${env}exec ${run}` : `${env}${run}`;
 }
 
-export function hookCommand(opts: Options, event: string): string {
+export function hookCommand(opts: Options, event: string, guard = true): string {
   const spec = HOOK_EVENTS.find((s) => s.event === event);
   if (spec?.script === "ccx-permission-hook")
-    return `${envPrefix(opts)}${scriptRun(opts, spec.script)} ${MANAGED_MARKER}`;
-  return `${envPrefix(opts)}${scriptRun(opts, "ccx-hook")} ${event} ${MANAGED_MARKER}`;
+    return `${scriptRun(opts, spec.script, envPrefix(opts), guard)} ${MANAGED_MARKER}`;
+  return `${scriptRun(opts, "ccx-hook", envPrefix(opts), guard)} ${event} ${MANAGED_MARKER}`;
 }
 
 export function statuslineCommand(opts: Options): string {
-  return `${envPrefix(opts)}${scriptRun(opts, "ccx-statusline")} ${MANAGED_MARKER}`;
+  return `${scriptRun(opts, "ccx-statusline", envPrefix(opts))} ${MANAGED_MARKER}`;
 }
 
 /**
@@ -213,7 +222,7 @@ export function statuslineCommand(opts: Options): string {
  * @ccx/protocol). No env prefix: the hooks inherit CCX_HOME / CCX_DAEMON_URL / CCX_THREAD_ID from claude.
  */
 export function launchHookCommand(opts: Pick<Options, "binDir" | "shell">, event: string): string {
-  const spec = event === LIVE_TEXT_EVENT.event ? LIVE_TEXT_EVENT : HOOK_EVENTS.find((s) => s.event === event);
+  const spec = [LIVE_TEXT_EVENT, TURN_FAILED_EVENT, ...HOOK_EVENTS].find((s) => s.event === event);
   if (!spec) throw new InstallerError(`unknown hook event ${event}`);
   const run = scriptRun(opts, spec.script);
   return spec.script === "ccx-permission-hook" ? `${run} ${LAUNCH_HOOK_ARG}` : `${run} ${event} ${LAUNCH_HOOK_ARG}`;
@@ -252,7 +261,7 @@ export function launchStatusline(
 
 /**
  * `{"hooks": …, "statusLine"?: …}` for `claude --settings` (HOOK_REGISTRATIONS; launchStatusline). `liveText`: also
- * LIVE_TEXT_HOOK, for a claude known to be new enough.
+ * LIVE_TEXT_HOOK and TURN_FAILED_HOOK, for a claude known to be new enough.
  */
 export function renderLaunchSettings(
   opts: Pick<Options, "binDir" | "shell">,
@@ -260,7 +269,7 @@ export function renderLaunchSettings(
   liveText = false,
 ): string {
   const hooks: Record<string, unknown[]> = {};
-  for (const spec of liveText ? [...HOOK_EVENTS, LIVE_TEXT_EVENT] : HOOK_EVENTS) {
+  for (const spec of liveText ? [...HOOK_EVENTS, LIVE_TEXT_EVENT, TURN_FAILED_EVENT] : HOOK_EVENTS) {
     const hook = { type: "command", command: launchHookCommand(opts, spec.event), timeout: spec.timeout };
     hooks[spec.event] = [spec.matcher !== undefined ? { matcher: spec.matcher, hooks: [hook] } : { hooks: [hook] }];
   }
@@ -372,8 +381,8 @@ function stripManaged(groups: Json[]): Json[] {
   return out;
 }
 
-function desiredGroup(opts: Options, spec: HookEventSpec): Obj {
-  const hook: Obj = { type: "command", command: hookCommand(opts, spec.event), timeout: spec.timeout };
+function desiredGroup(opts: Options, spec: HookEventSpec, guard = true): Obj {
+  const hook: Obj = { type: "command", command: hookCommand(opts, spec.event, guard), timeout: spec.timeout };
   return spec.matcher !== undefined ? { matcher: spec.matcher, hooks: [hook] } : { hooks: [hook] };
 }
 
@@ -645,8 +654,9 @@ export function planUninstall(opts: Options): Plan {
     const after = deepEqual(next, settings) ? before : serialize(next, before);
     changes.push(change(opts.settingsPath, before, after, true));
   }
+  // Without `mcp` (the Outside Sessions switch) the file stays: the daemon passes it to every claude it starts.
   const mcpPath = mcpConfigPath(opts.ccxHome);
-  const mcpText = readText(mcpPath);
+  const mcpText = opts.mcp ? readText(mcpPath) : null;
   if (mcpText !== null) {
     if (isOurMcpConfig(mcpText)) changes.push(change(mcpPath, mcpText, null, false));
     else notes.push(`${mcpPath} holds more than the ccx server; leaving it alone`);
@@ -705,7 +715,9 @@ export function getStatus(opts: Options): Status {
     return {
       event: spec.event,
       installed: managed.length > 0,
-      current: managed.length === 1 && deepEqual(managed[0], desiredGroup(opts, spec)),
+      current:
+        managed.length === 1 &&
+        (deepEqual(managed[0], desiredGroup(opts, spec)) || deepEqual(managed[0], desiredGroup(opts, spec, false))),
     };
   });
   const { stash } = readStash(opts);

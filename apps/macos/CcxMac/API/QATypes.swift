@@ -107,7 +107,7 @@ extension WireCompat {
         case .pairingRequested, .pairingResolved, .deviceRevoked, .recovery, .projectWorktrees, .groupCreated, .groupUpdated, .groupDeleted:
             return decodeMacEventNormalized(data)
         default:
-            return DaemonEvent(event: wire).map { .daemon($0) }
+            return daemonEvent(wire).map { .daemon($0) }
         }
     }
 

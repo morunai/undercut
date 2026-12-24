@@ -27,6 +27,19 @@ final class AroundTheChatUITests: XCTestCase {
         XCTAssertFalse(notice.exists)
     }
 
+    /// Offline, the notice of another thread sits under the banner, not on its Retry.
+    @MainActor
+    func testANoticeLeavesTheOfflineBannerFree() {
+        let app = launch(["-ccxScreen", "thread", "-ccxThread", "thr_passkeys_redis"], script: "waitsOffline")
+        let notice = app.element("notice.thr_passkeys"), banner = app.element("banner.offline")
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertTrue(banner.waitForExistence(timeout: 15))
+        sleep(1)
+        screenshot(app, "around-10-notice-offline")
+        XCTAssertFalse(notice.frame.intersects(banner.frame))
+        XCTAssertTrue(app.element("banner.retry").isHittable)
+    }
+
     @MainActor
     func testAfterAnAnswerTheNextThreadThatWaitsIsOneTapAway() {
         let app = launch(["-ccxScreen", "permission"])
@@ -72,6 +85,21 @@ final class AroundTheChatUITests: XCTestCase {
         wait(for: row, "NOT label CONTAINS %@", "Unread", timeout: 5)
     }
 
+    /// Offline, a row's menu offers no change the Mac cannot take, as the thread's own menu.
+    @MainActor
+    func testOfflineARowCannotBeChanged() {
+        let app = launch(["-ccxScreen", "threads", "-ccxProject", "prj_acme"], script: "offline")
+        let row = app.element("thread.row.thr_sk_1302")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        wait(for: app.element("connection.pill"), "value CONTAINS[c] %@", "offline", timeout: 15)
+        row.press(forDuration: 1)
+        let rename = app.buttons["Rename…"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        screenshot(app, "around-11-offline-menu")
+        XCTAssertFalse(rename.isEnabled)
+        XCTAssertFalse(app.buttons["Mark as Done"].firstMatch.isEnabled)
+    }
+
     @MainActor
     func testARefusedNewThreadIsSaidInTheSheet() {
         let app = launch(["-ccxScreen", "threads", "-ccxMockNew", "refused"])
@@ -84,10 +112,15 @@ final class AroundTheChatUITests: XCTestCase {
         XCTAssertTrue(message.isHittable)
         XCTAssertTrue(message.label.contains("No free terminal is left"), message.label)
         screenshot(app, "around-4-sheet-error")
+        // The choices under the error can still be reached.
+        let group = app.element("new.group")
+        app.element("new.claude").swipeUp()
+        XCTAssertTrue(group.isHittable)
+        screenshot(app, "around-4-sheet-error-scrolled")
         app.element("error.dismiss").tap()
         wait(for: message, "exists == false", timeout: 5)
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.element("threads.new").waitForExistence(timeout: 5))
+        group.tap()
+        XCTAssertTrue(app.element("group.name").waitForExistence(timeout: 5))
     }
 
     @MainActor

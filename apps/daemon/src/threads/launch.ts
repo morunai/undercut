@@ -9,9 +9,12 @@
  * C28 / Q9 / Q12: never `--permission-mode`, `--allowedTools`, nor anything that answers the trust dialog.
  * `--dangerously-skip-permissions` only when the user turned it on for this Mac (threads/claude-settings.ts).
  */
+import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { type ClaudeLaunchSettings, LAUNCH_HOOKS_ENV, type Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
-import type { LaunchMode, LaunchSpec, Store } from "../interfaces";
+import type { EventBus, LaunchMode, LaunchSpec, Store } from "../interfaces";
 import { singleLine } from "../text";
 import { scrubbedNames, TRUECOLOR_ENV } from "../tmux/env";
 import { promptText, sanitizePaste } from "../tmux/text";
@@ -78,9 +81,19 @@ export function launchEnv(ctx: LaunchContext, threadId: string): Record<string, 
 
 /**
  * Largest initial prompt passed on the claude command line. tmux sends the whole command to its
- * server in one message (16 KiB on 3.x), so longer prompts must go through POST …/prompt later.
+ * server in one message (16 KiB on 3.x), so buildLaunch passes a longer one through a file.
  */
 export const MAX_LAUNCH_PROMPT_BYTES = 8 * 1024;
+/** Largest initial prompt at all: from the file it still becomes claude's argument (ARG_MAX, 1 MiB on macOS). */
+export const MAX_FILE_PROMPT_BYTES = 256 * 1024;
+
+/**
+ * Runs the command after "$1" with the content of the file "$1" as its last argument, and deletes the file before
+ * that command starts. The "." keeps trailing newlines. Without the file the command starts without a prompt.
+ */
+const READ_PROMPT =
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX shell parameter expansion, not a JS template.
+  'f=$1; shift; p=$(cat -- "$f" && printf .); s=$?; rm -f -- "$f"; [ "$s" = 0 ] && exec "$@" "${p%.}"; exec "$@"';
 
 /** The user's setting only, never a client's or Claude's wish. */
 export const SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions";
@@ -109,7 +122,13 @@ export function launchArgs(
   claudeBin: string,
   mode: LaunchMode,
   rawPrompt?: string,
-  opts: LaunchOptions & { mcpConfig?: string; settingsPath?: string; skipPermissions?: boolean } = {},
+  opts: LaunchOptions & {
+    mcpConfig?: string;
+    settingsPath?: string;
+    skipPermissions?: boolean;
+    /** Takes a prompt too long for the command line; the caller passes it in another way. */
+    longPrompt?: (prompt: string) => void;
+  } = {},
 ): string[] {
   const argv = [claudeBin];
   if (opts.skipPermissions) argv.push(SKIP_PERMISSIONS_FLAG);
@@ -124,11 +143,12 @@ export function launchArgs(
   if (name) argv.push(`--name=${name}`);
   if (rawPrompt !== undefined && sanitizePaste(rawPrompt).trim() !== "") {
     const prompt = promptText(rawPrompt, { asCommand: opts.asCommand === true });
-    if (Buffer.byteLength(prompt) > MAX_LAUNCH_PROMPT_BYTES) {
-      throw new CcxError("bad_request", `initial prompt exceeds ${MAX_LAUNCH_PROMPT_BYTES} bytes`);
-    }
+    const bytes = Buffer.byteLength(prompt);
+    const limit = opts.longPrompt ? MAX_FILE_PROMPT_BYTES : MAX_LAUNCH_PROMPT_BYTES;
+    if (bytes > limit) throw new CcxError("bad_request", `initial prompt exceeds ${limit} bytes`);
     if (prompt.startsWith("-")) argv.push("--");
-    argv.push(prompt);
+    if (bytes > MAX_LAUNCH_PROMPT_BYTES) opts.longPrompt?.(prompt);
+    else argv.push(prompt);
   }
   return argv;
 }
@@ -181,16 +201,32 @@ export function buildLaunch(
   prompt?: string,
   opts: LaunchOptions = {},
 ): LaunchSpec {
+  const cwd = threadCwd(thread);
   const env = launchEnv(ctx, thread.id);
   const skipPermissions = ctx.permissions?.skipPermissions === true;
   if (skipPermissions && ctx.permissions?.skipLastChecks) env[SKIP_LAST_CHECKS_ENV] = "1";
+  let long: string | undefined;
   const claude = launchArgs(ctx.claudeBin, mode, prompt, {
     ...opts,
     skipPermissions,
     ...(ctx.mcpConfig ? { mcpConfig: ctx.mcpConfig } : {}),
     ...(ctx.settingsPath ? { settingsPath: ctx.settingsPath } : {}),
+    longPrompt: (text) => {
+      long = text;
+    },
   });
-  return { cwd: threadCwd(thread), env, cmd: wrapLaunchCommand(ctx, env, claude) };
+  const cmd = wrapLaunchCommand(ctx, env, claude);
+  if (long === undefined) return { cwd, env, cmd };
+  const dir = join(ctx.home, "prompts");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const promptFile = join(dir, `${thread.id}-${randomUUID()}`);
+  writeFileSync(promptFile, long, { mode: 0o600, flag: "wx" });
+  return { cwd, env, cmd: ["/bin/sh", "-c", READ_PROMPT, "ccx-prompt", promptFile, ...cmd], promptFile };
+}
+
+/** A launch that did not happen leaves no prompt file behind. */
+export function dropPromptFile(spec: LaunchSpec | undefined): void {
+  if (spec?.promptFile) rmSync(spec.promptFile, { force: true });
 }
 
 /**
@@ -207,4 +243,20 @@ export function forkSourceSession(
   const own = ownSessionId ? store.getSession(ownSessionId) : undefined;
   if (own?.parentSessionId) return own.parentSessionId;
   return thread.forkedFromThreadId ? store.getThread(thread.forkedFromThreadId)?.activeSessionId : undefined;
+}
+
+export const HISTORY_REMOVED_NOTE = "Claude Code no longer has this conversation's history; it starts over";
+
+/**
+ * The thread's conversation had messages but its transcript is gone (Claude Code deletes old ones): it starts a new
+ * conversation. It is no longer offered as resumable, and its note says why.
+ */
+export function historyRemoved(
+  deps: { store: Pick<Store, "clearSessionHasMessages" | "updateThread">; bus: Pick<EventBus, "publish"> },
+  thread: Pick<Thread, "id" | "activeSessionId" | "resumable">,
+): void {
+  if (!thread.resumable || !thread.activeSessionId) return;
+  deps.store.clearSessionHasMessages(thread.activeSessionId);
+  const updated = deps.store.updateThread(thread.id, { statusNote: HISTORY_REMOVED_NOTE });
+  deps.bus.publish("thread.updated", { thread: updated }, thread.id);
 }

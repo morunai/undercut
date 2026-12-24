@@ -790,6 +790,11 @@ export type LastExit = {
      */
     reason?: string;
     /**
+     * The signal that ended the pane's process, by tmux's name for it (`segv`, `abrt`, `term`,
+     * `kill`, …). Absent when it exited by itself or nothing says.
+     */
+    signal?: string;
+    /**
      * `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
      * terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
      */
@@ -934,6 +939,12 @@ export type ThreadUnread = {
      * When it finished (epoch ms).
      */
     at: number;
+    /**
+     * true: the turn did not finish, it stopped at an API error or a usage limit, and `text` is
+     * the error's last line ("You've hit your limit · resets 3pm"). Say "stopped", not "done".
+     * Absent on older daemons, which leave such a turn unmarked.
+     */
+    failed?: boolean;
     /**
      * The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent:
      * there was no reply.
@@ -1519,9 +1530,10 @@ export type TranscriptAppendedEventPayload = {
     agentId?: string;
     messages: TranscriptMessage[];
     /**
-     * This client watches other transcripts (its `watch` message): only what you and Claude
-     * wrote is in `messages`, tool calls, results and thoughts are left out. The transcript
-     * route has everything.
+     * Messages were left out: fetch the newest page from the transcript route, which has
+     * everything. Either this client watches other transcripts (its `watch` message), and only
+     * what you and Claude wrote is in `messages`; or a fork copied the conversation it came
+     * from into its new transcript, and `messages` is empty.
      */
     omitted?:  boolean;
     sessionId: string;
@@ -1532,7 +1544,7 @@ export type TranscriptAppendedEventPayload = {
  * Text of a reply Claude is still writing (main agent only), whole lines at a time. Shown
  * until the finished message arrives as `transcript.appended`; never stored. Best effort:
  * `part` counts up from 0 within a message, and a client that missed one waits for the
- * finished message.
+ * finished message. A client that connects gets the text so far once (`whole`).
  */
 export type TranscriptPartialEvent = {
     payload: TranscriptPartialEventPayload;
@@ -1570,6 +1582,12 @@ export type TranscriptPartialEventPayload = {
      */
     text:     string;
     threadId: string;
+    /**
+     * Sent once to a client that just connected, which missed the parts before: `text` is all
+     * of parts 0 to `part`. It replaces what the client holds; the next event is part `part` +
+     * 1.
+     */
+    whole?: boolean;
 }
 
 /**
@@ -2467,13 +2485,14 @@ export type ErrorBody = {
 }
 
 /**
- * HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict
- * 409, branch_unmerged 409, worktree_dirty 409, writers_unknown 409 (ccx could not check
- * which claude processes write a session: nothing was started), gone 410, payload_too_large
- * 413, misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable
- * 503 (ADR 0002 §9).
+ * HTTP status: bad_request 400, unauthorized 401, forbidden 403, peer_forbidden 403 (the
+ * Tailscale login of this device is not the Mac's own, nor one in CCX_TAILSCALE_LOGINS;
+ * older daemons send forbidden), not_found 404, conflict 409, branch_unmerged 409,
+ * worktree_dirty 409, writers_unknown 409 (ccx could not check which claude processes write
+ * a session: nothing was started), gone 410, payload_too_large 413, misdirected 421,
+ * rate_limited 429, internal 500, not_implemented 501, unavailable 503 (ADR 0002 §9).
  */
-export type ErrorCode = "bad_request" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "branch_unmerged" | "worktree_dirty" | "writers_unknown" | "gone" | "payload_too_large" | "misdirected" | "rate_limited" | "not_implemented" | "unavailable" | "internal";
+export type ErrorCode = "bad_request" | "unauthorized" | "forbidden" | "peer_forbidden" | "not_found" | "conflict" | "branch_unmerged" | "worktree_dirty" | "writers_unknown" | "gone" | "payload_too_large" | "misdirected" | "rate_limited" | "not_implemented" | "unavailable" | "internal";
 
 export type JobProgress = {
     /**
@@ -2884,6 +2903,12 @@ export type HealthResponse = {
      */
     build?: string;
     /**
+     * When the binary was built (epoch ms). Build ids have no order; with the same `version`,
+     * the app leaves a daemon alone that was built later than the one it ships. Absent when run
+     * from source and on older daemons, which count as older.
+     */
+    builtAt?: number;
+    /**
      * Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
      * `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`,
      * `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch
@@ -3155,8 +3180,10 @@ export type PairingPayload = {
 }
 
 /**
- * Can a phone reach this daemon? `ok` when it listens on a Tailscale address. Show
- * `problems` (in order) otherwise.
+ * Can a phone reach this daemon? `ok` when it listens on a Tailscale address and a
+ * `tailscale` CLI can check the phone. Show `problems` (in order) otherwise. Not `ok` with
+ * no problem, `tailscale.installed` false and `tailscale.listening` true: Tailscale is
+ * connected but its command-line tool cannot be found, so no phone can be checked.
  */
 export type PairingReachability = {
     hosts: PairingHost[];
@@ -3201,7 +3228,7 @@ export type PairingTailscale = {
      */
     enabled: boolean;
     /**
-     * The `tailscale` CLI was found.
+     * The `tailscale` CLI was found (on PATH or inside Tailscale's app).
      */
     installed: boolean;
     /**
@@ -4410,9 +4437,10 @@ export type HookIngestRequest = {
 
 /**
  * Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 +
- * S10), plus `Statusline` for the statusline relay.
+ * S10), plus `Statusline` for the statusline relay. `StopFailure`: a turn ended with an API
+ * error instead of `Stop`.
  */
-export type HookEventName = "SessionStart" | "SessionEnd" | "UserPromptSubmit" | "Notification" | "Stop" | "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop" | "PermissionRequest" | "PreCompact" | "PostCompact" | "MessageDisplay" | "Statusline";
+export type HookEventName = "SessionStart" | "SessionEnd" | "UserPromptSubmit" | "Notification" | "Stop" | "StopFailure" | "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop" | "PermissionRequest" | "PreCompact" | "PostCompact" | "MessageDisplay" | "Statusline";
 
 /**
  * Body for POST /v1/hooks. For PermissionRequest the request is held open (long-poll) until

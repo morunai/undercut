@@ -694,6 +694,8 @@ struct DoneHeader: View {
         .dropDestination(for: String.self) { items, _ in
             guard let tid = items.first.flatMap(ThreadDrag.threadId), let t = model.store.thread(tid),
                   t.projectID == projectId, t.status != .done else { return false }
+            // With open forks (or an open root) the row would stay where it is: the drop is not taken.
+            guard model.store.sidebar.movesToDone(tid) else { return false }
             Task { await model.store.setDone(tid, true) }
             return true
         } isTargeted: { dropTarget = $0 }

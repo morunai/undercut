@@ -23,9 +23,9 @@ Wire format for the daemon: [API_CONTRACT.md](API_CONTRACT.md).
 
   ```json
   { "hooks": [ { "type": "command", "timeout": 5,
-                 "command": "/bin/dash /path/to/packages/hooks/bin/ccx-hook Stop # ccx:managed" } ] }
+                 "command": "[ ! -r /path/to/bin/ccx-hook ] || exec /bin/dash /path/to/bin/ccx-hook Stop # ccx:managed" } ] }
   { "matcher": "*", "hooks": [ { "type": "command", "timeout": 600,
-                 "command": "/bin/dash /path/to/packages/hooks/bin/ccx-permission-hook # ccx:managed" } ] }
+                 "command": "[ ! -r /path/to/bin/ccx-permission-hook ] || exec /bin/dash /path/to/bin/ccx-permission-hook # ccx:managed" } ] }
   ```
 
   `timeout: 5` on the non-blocking hooks is only a backstop: the script itself gives up after 0.3 s connect /
@@ -36,7 +36,10 @@ Wire format for the daemon: [API_CONTRACT.md](API_CONTRACT.md).
   The trailing `# ccx:managed` shell comment is the tag: uninstall removes exactly the commands that carry it,
   and nothing else. If you put your own command into our group, uninstall keeps it. Re-installing over an older
   install (matcher `*`, no PermissionRequest) updates our groups in place.
-- **Statusline.** `statusLine.command` becomes `/bin/dash .../bin/ccx-statusline # ccx:managed`; other `statusLine`
+  The `[ ! -r … ] ||` guard makes a command exit 0 when its script is gone (an uninstall, a deleted checkout): a
+  running claude keeps the commands it started with, and exit 2 would block it. Commands written before the guard
+  still count as current.
+- **Statusline.** `statusLine.command` becomes `[ ! -r …/ccx-statusline ] || exec /bin/dash …/ccx-statusline # ccx:managed`; other `statusLine`
   fields (e.g. `padding`) are kept. The original `statusLine` object is stashed in `$CCX_HOME/statusline.original.json`
   (for exact restore) and its command in `$CCX_HOME/statusline.original.cmd` (read by the wrapper). With no existing
   statusline the wrapper only relays and prints nothing. Skip all of this with `--no-statusline`.
@@ -60,7 +63,8 @@ Wire format for the daemon: [API_CONTRACT.md](API_CONTRACT.md).
   ```
 
   `--cwd` + `--no-env-file` keep bun from loading a `bunfig.toml` preload or `.env` from the repo claude runs in.
-  Uninstall removes it (only if it holds nothing but the ccx server).
+  Uninstall removes it (not with `--no-mcp`, and only if it holds nothing but the ccx server); the daemon writes it
+  again before it starts a claude.
 - **`--harden`** (opt-in, ADR 0002 H6): adds `permissions.deny` rules `Read(//<CCX_HOME>/**)` and
   `Edit(//<CCX_HOME>/**)`. The rules ccx added are recorded in `$CCX_HOME/harden.json`; uninstall removes exactly
   those (a rule you already had is never touched). Best effort: they do not stop `Bash(cat …)`.

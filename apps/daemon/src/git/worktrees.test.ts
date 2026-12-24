@@ -117,6 +117,30 @@ describe("WorktreeManager (real git)", () => {
     expect(existsSync(join(root, "wt", "bad"))).toBe(false);
   });
 
+  test("add in a repository with no commit yet says so", async () => {
+    const empty = join(root, "empty");
+    mkdirSync(empty);
+    git(empty, "init", "-q", "-b", "main");
+    const err = await expectCcxError(wm.add(empty, "x", join(root, "wt", "x"), { baseRef: "main" }), "conflict");
+    expect(err.message).toContain("no commit yet");
+    expect(existsSync(join(root, "wt", "x"))).toBe(false);
+  });
+
+  test("add keeps the worktree when a post-checkout hook fails", async () => {
+    const hooks = join(repo, ".git", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, "post-checkout"), "#!/bin/sh\necho x already exists >&2\nexit 1\n", { mode: 0o755 });
+    git(repo, "config", "core.hooksPath", hooks);
+    const path = join(root, "wt", "hooked");
+    await wm.add(repo, "hooked", path);
+    expect((await wm.list(repo)).some((w) => w.branch === "hooked" && w.path === path)).toBe(true);
+    expect(git(path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("hooked");
+    git(repo, "branch", "plain");
+    const other = join(root, "wt", "plain");
+    await wm.add(repo, "plain", other, { createBranch: false });
+    expect(existsSync(join(other, "README.md"))).toBe(true);
+  });
+
   test("remove: clean, dirty needs force, main worktree refused, already-deleted dir pruned", async () => {
     const clean = join(root, "wt", "clean");
     await wm.add(repo, "clean", clean);

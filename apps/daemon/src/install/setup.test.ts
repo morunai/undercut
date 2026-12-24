@@ -22,7 +22,7 @@ import { tempDir } from "../testing";
 import { ensureTerminalFiles } from "../threads/terminal";
 import type { ExecLike } from "./doctor";
 import { HELPER_APP, helperDir, helperExecutable } from "./helper";
-import type { InstallResult } from "./installer";
+import { ensureLaunchSettings, type InstallResult } from "./installer";
 import {
   appBundleIdOf,
   daemonPath,
@@ -344,11 +344,12 @@ describe("ccx setup", () => {
       launchAgent: "removed",
       executable: "removed",
       cli: "removed",
-      hooksDir: "removed",
+      hooksDir: "unchanged",
     });
     expect(verbs(w.calls)).toEqual(["bootout"]);
     expect(existsSync(launchAgentPath(w.home))).toBe(false);
-    expect(existsSync(join(w.ccxHome, "hooks"))).toBe(false); // emptied by uninstall, then removed
+    // Claudes still running keep calling the hook scripts they started with.
+    expect(existsSync(join(w.ccxHome, "hooks", "ccx-hook"))).toBe(true);
     expect(existsSync(join(w.ccxHome, "bin"))).toBe(false);
     expect(existsSync(join(w.binDir, "ccx"))).toBe(false);
     expect(existsSync(installedExecutable(w.ccxHome))).toBe(false);
@@ -368,6 +369,26 @@ describe("ccx setup", () => {
     expect(path[0]).toBe(realDir);
   });
 
+  test("the daemon's PATH keeps every folder of the login PATH, so a tool installed there later is found", () => {
+    const root = realpathSync(tempDir("setup-path-"));
+    const home = join(root, "home");
+    mkdirSync(join(home, ".local", "bin"), { recursive: true });
+    writeFileSync(join(home, ".local", "bin", "claude"), "#!/bin/sh\n", { mode: 0o755 });
+    const nvm = join(root, "nvm", "bin");
+    const ports = join(root, "opt-local", "bin");
+    const path = daemonPath(home, `${nvm}:${ports}:relative:/usr/bin`).split(":");
+    expect(path[0]).toBe(join(home, ".local", "bin"));
+    expect(path).toContain(nvm);
+    expect(path).toContain(ports);
+    expect(path).not.toContain("relative");
+    expect(path.indexOf(ports)).toBeLessThan(path.indexOf("/sbin"));
+    expect(new Set(path).size).toBe(path.length);
+    // A tool installed afterwards in a folder that held none at setup time.
+    mkdirSync(ports, { recursive: true });
+    writeFileSync(join(ports, "ccx-test-tool"), "#!/bin/sh\n", { mode: 0o755 });
+    expect(Bun.which("ccx-test-tool", { PATH: path.join(":") })).toBe(join(ports, "ccx-test-tool"));
+  });
+
   test("a binary shipped inside an app: the LaunchAgent names the app (AssociatedBundleIdentifiers)", async () => {
     const w = world();
     const app = join(w.home, "Applications", "ccx.app");
@@ -385,6 +406,13 @@ describe("ccx setup", () => {
     const plist = readFileSync(launchAgentPath(w.home), "utf8");
     expect(plist).toMatch(/<key>AssociatedBundleIdentifiers<\/key>\s*<array>\s*<string>dev\.ccx\.mac<\/string>/);
     if (process.platform === "darwin") expect(spawnSync("plutil", ["-lint", launchAgentPath(w.home)]).status).toBe(0);
+
+    // `ccx setup` typed in a terminal (a binary outside any app): the agent keeps naming the app, no restart.
+    w.calls.length = 0;
+    const again = await runSetup(w.opts, w.deps);
+    expect(readFileSync(launchAgentPath(w.home), "utf8")).toBe(plist);
+    expect(again.launchAgent.status).toBe("unchanged");
+    expect(verbs(w.calls)).not.toContain("bootout");
 
     // An explicit id wins; an invalid one is never written.
     await runSetup({ ...w.opts, appBundleId: "com.example.other" }, w.deps);
@@ -422,7 +450,7 @@ describe("ccx setup", () => {
     // Its own label: only its files go; a user's script in hooks/ stays (and so does the directory).
     w.setLoadedHome(w.ccxHome);
     writeFileSync(join(w.ccxHome, "hooks", "my-script"), "#!/bin/sh\n");
-    const ok = await runUninstall({ ...w.opts }, w.deps);
+    const ok = await runUninstall({ ...w.opts, purge: true }, w.deps);
     expect(ok.ok).toBe(true);
     expect(existsSync(join(w.ccxHome, "hooks", "my-script"))).toBe(true);
     expect(existsSync(join(w.ccxHome, "hooks", "ccx-hook"))).toBe(false);
@@ -581,6 +609,65 @@ describe("ccx setup", () => {
     const w2 = world();
     await runSetup(w2.opts, w2.deps);
     expect(existsSync(join(w2.ccxHome, ".ccx-home"))).toBe(true);
+  });
+
+  test("after --purge, the hook commands claudes already loaded exit 0 instead of blocking them", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    const hooks = join(w.ccxHome, "hooks");
+    const settings = JSON.parse(
+      readFileSync(
+        ensureLaunchSettings(w.ccxHome, { binDir: hooks, userSettingsPath: join(w.home, "none.json") }),
+        "utf8",
+      ),
+    ) as { hooks: Record<string, { hooks: { command: string }[] }[]>; statusLine: { command: string } };
+    const commands = [
+      ...Object.values(settings.hooks).flatMap((groups) => groups.flatMap((g) => g.hooks.map((h) => h.command))),
+      settings.statusLine.command,
+    ];
+    expect(commands.every((c) => c.includes(hooks))).toBe(true);
+    const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
+    expect(r.hooksDir).toBe("removed");
+    expect(existsSync(hooks)).toBe(false);
+    for (const command of commands) {
+      const out = spawnSync("/bin/sh", ["-c", command], { input: "{}", env: { PATH: "/usr/bin:/bin", HOME: w.home } });
+      expect({ command, status: out.status, out: out.stdout.length + out.stderr.length }).toEqual({
+        command,
+        status: 0,
+        out: 0,
+      });
+    }
+  });
+
+  test("--purge deletes the files sent from a phone and the launch files; a linked or stray upload stays", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    const upload = join(w.ccxHome, "uploads", `thr_${"b".repeat(26)}`, "1766000000000-abcd1234");
+    mkdirSync(upload, { recursive: true });
+    writeFileSync(join(upload, "IMG_0001.jpg"), "x");
+    mkdirSync(join(w.ccxHome, "uploads", "drops", "1766000000001-0123abcd"), { recursive: true });
+    writeFileSync(join(w.ccxHome, "uploads", "drops", "1766000000001-0123abcd", "notes.md"), "x");
+    mkdirSync(join(w.ccxHome, "prompts"));
+    writeFileSync(join(w.ccxHome, "prompts", `thr_${"b".repeat(26)}-${crypto.randomUUID()}`), "a long prompt");
+    writeFileSync(join(w.ccxHome, "claude-launch.json"), "{}");
+    writeFileSync(join(w.ccxHome, "launch-statusline.cmd"), "");
+    const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
+    expect(r.data).toBe("removed");
+    expect(existsSync(w.ccxHome)).toBe(false);
+
+    const w2 = world();
+    await runSetup(w2.opts, w2.deps);
+    const mine = realpathSync(tempDir("photos-"));
+    mkdirSync(join(mine, "1766000000000-abcd1234"));
+    writeFileSync(join(mine, "1766000000000-abcd1234", "IMG.jpg"), "mine");
+    mkdirSync(join(w2.ccxHome, "uploads"));
+    symlinkSync(mine, join(w2.ccxHome, "uploads", "drops"));
+    writeFileSync(join(w2.ccxHome, "uploads", "stray.txt"), "mine");
+    const r2 = await runUninstall({ ...w2.opts, purge: true }, w2.deps);
+    expect(r2.data).toBe("updated");
+    expect(readFileSync(join(mine, "1766000000000-abcd1234", "IMG.jpg"), "utf8")).toBe("mine");
+    expect(readFileSync(join(w2.ccxHome, "uploads", "stray.txt"), "utf8")).toBe("mine");
+    expect(r2.notes.join(" ")).toContain("files ccx does not recognise");
   });
 
   test("--purge also removes the terminal-tab folder and the zsh state written into it", async () => {

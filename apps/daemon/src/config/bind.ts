@@ -50,11 +50,22 @@ export function tailscaleFromInterfaces(ifaces: Interfaces = networkInterfaces()
   return [...found].sort();
 }
 
+/** The CLI inside Tailscale's app: the App Store and standalone builds put no `tailscale` on PATH by default. */
+export const TAILSCALE_APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+
+/** The Tailscale CLI to run: `bin` as found on PATH, else for the default name the app's own CLI; undefined if none. */
+export function findTailscale(bin = "tailscale", appCli = TAILSCALE_APP_CLI, path?: string): string | undefined {
+  const found = Bun.which(bin, path === undefined ? undefined : { PATH: path });
+  if (found) return found;
+  return bin === "tailscale" ? (Bun.which(appCli) ?? undefined) : undefined;
+}
+
 /** `tailscale ip -4` with a short timeout; undefined if the CLI is missing, fails, or hangs. */
 export async function tailscaleFromCli(bin = "tailscale", timeoutMs = 2000): Promise<string | undefined> {
-  if (!Bun.which(bin)) return undefined;
+  const cli = findTailscale(bin);
+  if (!cli) return undefined;
   try {
-    const proc = Bun.spawn([bin, "ip", "-4"], { stdout: "pipe", stderr: "ignore", timeout: timeoutMs });
+    const proc = Bun.spawn([cli, "ip", "-4"], { stdout: "pipe", stderr: "ignore", timeout: timeoutMs });
     const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
     if (code !== 0) return undefined;
     return out

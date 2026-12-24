@@ -20,6 +20,9 @@ protocol DaemonClient: Sendable {
     /// Whether the Mac answers within `timeout`. It also leaves an open connection for the request that follows.
     func isReachable(within timeout: TimeInterval) async -> Bool
 
+    /// Whether the open events socket answers a ping within `timeout`. False when there is none.
+    func eventsAnswer(within timeout: Duration) async -> Bool
+
     /// The transcripts on screen: of the others the Mac sends only that something came. It holds for every later stream too.
     func watch(_ shown: Set<TranscriptKey>)
 
@@ -120,6 +123,9 @@ protocol DaemonClient: Sendable {
     /// `POST /v1/threads/:id/size-control {clientId}`: hand size control to that terminal.
     func giveSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse
 
+    /// `POST /v1/threads/:id/scroll {to: "live"}`: every view of the thread leaves tmux's history.
+    func scrollToLive(threadId: String) async throws
+
     /// `GET /v1/threads/:id/delete-preview[?force=true]`: exactly what the delete would do now.
     func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview
 
@@ -149,6 +155,9 @@ protocol DaemonClient: Sendable {
 
     /// `PATCH /v1/threads/:id {read: true}`: the user has seen the thread (`Thread.unread` goes in every app).
     func markThreadRead(threadId: String) async throws
+
+    /// `PATCH /v1/threads/:id {done}`: mark the thread done, or reopen it.
+    func setThreadDone(threadId: String, done: Bool) async throws
 
     /// `PATCH /v1/threads/:id {parentThreadId}`: nest under that thread (same project), or `nil` = top level
     /// (persisted, so fork detection does not nest it again).
@@ -196,6 +205,7 @@ extension DaemonClient {
     func watch(_ shown: Set<TranscriptKey>) {}
     var heardLately: Bool { true }
     func isReachable(within timeout: TimeInterval) async -> Bool { true }
+    func eventsAnswer(within timeout: Duration) async -> Bool { false }
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
         TranscriptPage(agentID: agentId, messages: cursor == nil ? try await fetchTranscript(threadId: threadId, agentId: agentId) : [],
                        nextCursor: nil, sessionID: "", threadID: threadId)
@@ -216,6 +226,7 @@ extension DaemonClient {
     func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
     func setThreadIcon(threadId: String, kind: String?) async throws { throw DaemonClientError.unsupported }
     func markThreadRead(threadId: String) async throws { throw DaemonClientError.unsupported }
+    func setThreadDone(threadId: String, done: Bool) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws { throw DaemonClientError.unsupported }
     func adoptCheck(threadId: String) async throws -> AdoptCheckResponse { throw DaemonClientError.unsupported }
@@ -238,6 +249,7 @@ extension DaemonClient {
     func giveSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse {
         throw DaemonClientError.unsupported
     }
+    func scrollToLive(threadId: String) async throws { throw DaemonClientError.unsupported }
     func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview {
         throw DaemonClientError.unsupported
     }
@@ -257,6 +269,17 @@ extension DaemonClient {
     func createTerminal(threadId: String) async throws -> AuxTerminal { throw DaemonClientError.unsupported }
     func renameTerminal(terminalId: String, title: String) async throws -> AuxTerminal { throw DaemonClientError.unsupported }
     func deleteTerminal(terminalId: String) async throws { throw DaemonClientError.unsupported }
+}
+
+extension URLRequest {
+    /// The same terminal request with `open=false`: attach only, without starting what ended there.
+    var attachingOnly: URLRequest {
+        guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return self }
+        parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: "open", value: "false")]
+        var request = self
+        request.url = parts.url ?? url
+        return request
+    }
 }
 
 enum PtyTarget: Hashable, Sendable {
@@ -430,7 +453,7 @@ extension DaemonEvent {
             guard let id = p.threadID ?? e.threadID, let session = p.sessionID, let message = p.messageID, let part = p.part,
                   let text = p.text else { return nil }
             self = .transcriptPartial(LivePart(threadId: id, sessionId: session, messageId: message, part: part, text: text,
-                                               isFinal: p.payloadFinal ?? false))
+                                               isFinal: p.payloadFinal ?? false, isWhole: p.whole ?? false))
         case .permissionRequested, .permissionUpdated, .permissionResolved:
             guard let request = p.permission else { return nil }
             self = .permission(request)

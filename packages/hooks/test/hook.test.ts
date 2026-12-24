@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HOOK_REGISTRATIONS, LIVE_TEXT_HOOK } from "@ccx/protocol";
+import { HOOK_REGISTRATIONS, LIVE_TEXT_HOOK, TURN_FAILED_HOOK } from "@ccx/protocol";
 import {
   BIN,
   basePath,
@@ -68,7 +68,7 @@ for (const sh of SHELLS) {
       const n = daemon.requests.length;
       const r = await run(["/bin/sh", "-c", `exec ${sh} '${HOOK}' SessionStart`], {
         stdin: payload,
-        env: env({ TMUX_PANE: "%17" }),
+        env: env({ TMUX: "/private/tmp/tmux-501/ccx,123,0", TMUX_PANE: "%17" }),
       });
       expectSilent(r);
       expect(daemon.requests.length).toBe(n + 1);
@@ -78,10 +78,27 @@ for (const sh of SHELLS) {
       expect(Number(req.headers["x-ccx-claude-pid"])).toBe(process.pid);
       for (const bad of ["%1\r\nX-Evil: 1", "7", "%", "%1a"]) {
         const m = daemon.requests.length;
-        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ TMUX_PANE: bad }) }));
+        const e = env({ TMUX: "/private/tmp/tmux-501/ccx,123,0", TMUX_PANE: bad });
+        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: e }));
         expect(daemon.requests.length).toBe(m + 1);
         expect(daemon.requests.at(-1)?.headers["x-ccx-tmux-pane"]).toBeUndefined();
         expect(daemon.requests.at(-1)?.headers["x-evil"]).toBeUndefined();
+      }
+    });
+
+    test("sends the pane only from ccx's own tmux server", async () => {
+      const cases: [Record<string, string | undefined>, string | undefined][] = [
+        [{ TMUX: "/private/tmp/tmux-501/default,1,0" }, undefined],
+        [{ TMUX: undefined }, undefined],
+        [{ TMUX: "/private/tmp/tmux-501/ccx-test-9,1,0" }, undefined],
+        [{ TMUX: "/private/tmp/tmux-501/ccx-test-9,1,0", CCX_TMUX_SOCKET: "ccx-test-9" }, "%7"],
+        [{ TMUX: "/private/tmp/tmux-501/ccx,1,0", CCX_TMUX_SOCKET: "ccx-test-9" }, undefined],
+      ];
+      for (const [extra, pane] of cases) {
+        const n = daemon.requests.length;
+        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ TMUX_PANE: "%7", ...extra }) }));
+        expect(daemon.requests.length).toBe(n + 1);
+        expect(daemon.requests.at(-1)?.headers["x-ccx-tmux-pane"]).toBe(pane);
       }
     });
 
@@ -266,7 +283,7 @@ for (const sh of SHELLS) {
   });
 }
 
-test("the script's event allowlist is exactly the non-blocking HOOK_REGISTRATIONS and LIVE_TEXT_HOOK (ADR 0002 D14)", () => {
+test("the script's event allowlist is exactly the non-blocking HOOK_REGISTRATIONS, LIVE_TEXT_HOOK and TURN_FAILED_HOOK (ADR 0002 D14)", () => {
   const text = readFileSync(HOOK, "utf8");
   const block = /case \$event in\n([\s\S]*?)\) ;;\n/.exec(text)?.[1] ?? "";
   const names = block
@@ -275,7 +292,7 @@ test("the script's event allowlist is exactly the non-blocking HOOK_REGISTRATION
     .map((n) => n.trim())
     .filter(Boolean);
   expect(names.sort()).toEqual(
-    [...HOOK_REGISTRATIONS, LIVE_TEXT_HOOK]
+    [...HOOK_REGISTRATIONS, LIVE_TEXT_HOOK, TURN_FAILED_HOOK]
       .filter((r) => !r.blocking)
       .map((r) => r.event)
       .sort(),

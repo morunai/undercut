@@ -69,10 +69,26 @@ final class ChatDraft {
         return Task {
             defer { attaching -= 1 }
             for file in files {
-                guard let path = await upload([file])?.first else { continue }
+                let readable = await Task.detached { Self.readable(file) }.value
+                guard let path = await upload([readable])?.first else { continue }
                 pictures.append(Picture(path: path, thumbnail: Self.thumbnail(file)))
             }
         }
+    }
+
+    /// A picture as Claude can read it: a HEIC photo (an iPhone's) goes as a JPEG copy, at most 2048 pixels on the
+    /// long side and upright, as the iPhone app sends it. Any other, or one that cannot be converted, as it is.
+    nonisolated static func readable(_ file: URL) -> URL {
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                       kCGImageSourceThumbnailMaxPixelSize: 2048] as CFDictionary
+        guard !["png", "jpg", "jpeg", "gif", "webp"].contains(file.pathExtension.lowercased()),
+              let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
+              let folder = try? TerminalDrop.promiseDestination() else { return file }
+        let copy = folder.appending(path: file.deletingPathExtension().lastPathComponent + ".jpg")
+        guard let jpeg = CGImageDestinationCreateWithURL(copy as CFURL, "public.jpeg" as CFString, 1, nil) else { return file }
+        CGImageDestinationAddImage(jpeg, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        return CGImageDestinationFinalize(jpeg) ? copy : file
     }
 
     /// A file that becomes text is on its way to the thread's Mac, or has arrived.

@@ -97,8 +97,11 @@ open build/DerivedData/Build/Products/Release/ccx.app
   `ccxd setup`, which installs the `ccx` command and the launchd agent, so you can skip sections 2 and 4. Section 3
   (`ccx install`, hooks for sessions started outside Undercut) stays optional.
 - The app talks to the daemon on `127.0.0.1:47800` and reads the token itself (`~/.ccx/token`).
-- It is ad-hoc signed. A copy you built yourself opens normally. A downloaded copy: right-click → Open, once.
-- Daemon not running? The app shows "daemon down" and reconnects by itself when it comes back.
+- It is ad-hoc signed. A copy you built yourself opens normally. A downloaded copy is blocked on first launch: open it
+  once, then choose **Open Anyway** in System Settings → Privacy & Security, or run
+  `xattr -dr com.apple.quarantine /Applications/ccx.app`.
+- Daemon not running? The app says "Undercut's background service isn't running" and reconnects by itself when it
+  comes back.
 
 ## 6. Add projects and start threads
 
@@ -106,7 +109,7 @@ Two kinds of project. Undercut detects the kind; there is no flag.
 
 | You add | Kind | What a new thread gets |
 |---|---|---|
-| a git repo (or any folder inside it) | **repo** | its own git worktree + branch, `claude` runs there |
+| a git repo (or any folder inside it) | **repo** | `claude` runs in the repo folder; **New Worktree Thread…** (⇧⌘N) or `--worktree` gives it its own git worktree + branch |
 | any other folder, with git repos inside it or none at all | **workspace** | `claude` runs at the folder root; Undercut makes **no** worktree or branch |
 
 In the app: **Add project** (sidebar, empty screen, or Cmd+K) → pick the folder. Then **+** next to the project for
@@ -116,7 +119,7 @@ a new thread. Or from a terminal:
 ccx project add ~/code/my-repo
 ccx project add ~/code/acme            # folder with api/ and web/ repos inside → workspace
 ccx project add ~/notes                # no git at all → also a workspace; add it again after `git init` → repo
-ccx thread new my-repo "fix login"     # or use the app
+ccx thread new my-repo "fix login"     # or use the app; add --worktree for its own worktree + branch
 ccx thread list
 ```
 
@@ -178,8 +181,9 @@ ccx thread list
   **Open as Tab** (or its tab) shows it full size. It follows the file as it changes, so a plan Claude is writing
   stays current.
 - **Inbox** (⌘I, or **Inbox** at the top of the sidebar) lists every project's threads that wait for an answer or a
-  permission, that stopped by themselves, or that finished since you last looked, newest first, with what is asked or
-  the last line of the reply. Click one to open it (or ↑ ↓ and Return; Escape goes back). Permission requests can be
+  permission, that stopped by themselves, or that finished since you last looked, with what is asked or
+  the last line of the reply. What needs you is listed longest waiting first, so a new request never moves the buttons
+  of the others; what finished is newest first. Click one to open it (or ↑ ↓ and Return; Escape goes back). Permission requests can be
   allowed or denied right there. Below them is what runs now and for how long, with the threads Claude started under the
   one that started them. The chips narrow it to one project. A thread is read once you have it in front of you, or with
   **Mark as Read** / **Mark All as Read**; reading it on one Mac or phone reads it on all.
@@ -196,8 +200,9 @@ ccx thread list
   `--dangerously-skip-permissions`. **Also skip the last safety checks** sets
   `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` as well, and says yes to the dangerous `rm` commands Claude Code
   still asks about (it prints that the variable "has no effect in this session", because Undercut answers in its place).
-  Questions, plans, and rules of your own that ask about commands still wait for you. Both are off by default, apply to
-  threads Undercut starts on this Mac from then on (also from the iPhone), and can only be changed on the Mac itself. A
+  Questions, plans, and rules of your own that ask about commands still wait for you. A PreToolUse hook of your own that
+  should stop an `rm` has to deny it, not ask. Both are off by default, apply to threads Undercut starts on this Mac from then on (also from the
+  iPhone), and can only be changed on the Mac itself. A
   `claude` you type in a terminal starts as you type it; with the second switch on, one you started with
   `--dangerously-skip-permissions` is not stopped by `rm` either.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
@@ -208,8 +213,8 @@ ccx thread list
 - **Translucent terminal:** Settings → Terminal → Background opacity (85% out of the box; 100% turns it off).
   Below 100%, the desktop behind the window shows through the terminals, blurred as much as **Blur** says; text and
   coloured cells stay opaque.
-- **Fork:** "Fork thread" in the thread header, Fork in a row's right-click or ⋯ menu, `/branch` in the TUI, or
-  `ccx thread fork <thread>`. The fork opens in a new tab.
+- **Fork:** the fork button in the thread header or **Fork into New Tab** (⇧⌘F), Fork in a row's right-click
+  or ⋯ menu, `/branch` in the TUI, or `ccx thread fork <thread>`. The fork opens in a new tab.
 - **Agents and shells:** what Claude left running in the background shows on a line under its thread ("2 agents", "1
   shell"); rest the pointer on it for their names. Settings → Terminal → **Sidebar** turns the line into two small counts
   beside the title.
@@ -372,8 +377,8 @@ Links clicked in its terminals open there: `localhost` becomes that Mac's addres
   and a branch stays unless the default branch already contains it. Remove them explicitly in the delete sheet.
 - **Many open shells**: every tab, terminal and placeholder holds one of the Mac's pseudo-terminals. When none is
   left, creating a shell fails with "the Mac has no free terminal left"; end shells you no longer use and retry.
-- The iPhone over Tailscale (a `100.x` address or a MagicDNS name) has been tested only in the Simulator over
-  `127.0.0.1` so far.
+- The iPhone over a real Tailscale link (a `100.x` address or a MagicDNS name) has had far less testing than the
+  Simulator over `127.0.0.1`.
 - **After upgrading Undercut**, a `tmux -L ccx` server started by an older daemon keeps its old environment. If a backend
   variable seems missing in new threads, quit all threads and run `tmux -L ccx kill-server` once; threads come back
   dormant and resume when opened.

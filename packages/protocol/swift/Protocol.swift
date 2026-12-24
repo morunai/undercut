@@ -178,7 +178,7 @@ import Foundation
 /// Text of a reply Claude is still writing (main agent only), whole lines at a time. Shown
 /// until the finished message arrives as `transcript.appended`; never stored. Best effort:
 /// `part` counts up from 0 within a message, and a client that missed one waits for the
-/// finished message.
+/// finished message. A client that connects gets the text so far once (`whole`).
 ///
 /// Claude Code is waiting on a permission decision.
 ///
@@ -275,9 +275,10 @@ public struct EventPayload: Codable {
     /// Set for subagent transcripts.
     public let agentID: String?
     public let messages: [TranscriptMessage]?
-    /// This client watches other transcripts (its `watch` message): only what you and Claude
-    /// wrote is in `messages`, tool calls, results and thoughts are left out. The transcript
-    /// route has everything.
+    /// Messages were left out: fetch the newest page from the transcript route, which has
+    /// everything. Either this client watches other transcripts (its `watch` message), and only
+    /// what you and Claude wrote is in `messages`; or a fork copied the conversation it came
+    /// from into its new transcript, and `messages` is empty.
     public let omitted: Bool?
     public let sessionID: String?
     /// The message is complete.
@@ -288,6 +289,10 @@ public struct EventPayload: Codable {
     public let part: Int?
     /// Markdown to add to the parts before.
     public let text: String?
+    /// Sent once to a client that just connected, which missed the parts before: `text` is all
+    /// of parts 0 to `part`. It replaces what the client holds; the next event is part `part` +
+    /// 1.
+    public let whole: Bool?
     public let permission: PermissionRequest?
     public let lane: Lane?
     public let laneID: String?
@@ -325,6 +330,7 @@ public struct EventPayload: Codable {
         case messageID = "messageId"
         case part = "part"
         case text = "text"
+        case whole = "whole"
         case permission = "permission"
         case lane = "lane"
         case laneID = "laneId"
@@ -342,7 +348,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, whole: Bool?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -362,6 +368,7 @@ public struct EventPayload: Codable {
         self.messageID = messageID
         self.part = part
         self.text = text
+        self.whole = whole
         self.permission = permission
         self.lane = lane
         self.laneID = laneID
@@ -775,11 +782,12 @@ public struct ErrorBody: Codable {
     }
 }
 
-/// HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict
-/// 409, branch_unmerged 409, worktree_dirty 409, writers_unknown 409 (ccx could not check
-/// which claude processes write a session: nothing was started), gone 410, payload_too_large
-/// 413, misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable
-/// 503 (ADR 0002 §9).
+/// HTTP status: bad_request 400, unauthorized 401, forbidden 403, peer_forbidden 403 (the
+/// Tailscale login of this device is not the Mac's own, nor one in CCX_TAILSCALE_LOGINS;
+/// older daemons send forbidden), not_found 404, conflict 409, branch_unmerged 409,
+/// worktree_dirty 409, writers_unknown 409 (ccx could not check which claude processes write
+/// a session: nothing was started), gone 410, payload_too_large 413, misdirected 421,
+/// rate_limited 429, internal 500, not_implemented 501, unavailable 503 (ADR 0002 §9).
 public enum ErrorCode: String, Codable {
     case badRequest = "bad_request"
     case branchUnmerged = "branch_unmerged"
@@ -791,6 +799,7 @@ public enum ErrorCode: String, Codable {
     case notFound = "not_found"
     case notImplemented = "not_implemented"
     case payloadTooLarge = "payload_too_large"
+    case peerForbidden = "peer_forbidden"
     case rateLimited = "rate_limited"
     case unauthorized = "unauthorized"
     case unavailable = "unavailable"
@@ -2126,6 +2135,9 @@ public struct LastExit: Codable {
     public let code: Int?
     /// Claude Code's SessionEnd reason when given (`exit`, `logout`, `prompt_input_exit`, …).
     public let reason: String?
+    /// The signal that ended the pane's process, by tmux's name for it (`segv`, `abrt`, `term`,
+    /// `kill`, …). Absent when it exited by itself or nothing says.
+    public let signal: String?
     /// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
     /// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
     public let what: RecoveryProcess
@@ -2134,13 +2146,15 @@ public struct LastExit: Codable {
         case at = "at"
         case code = "code"
         case reason = "reason"
+        case signal = "signal"
         case what = "what"
     }
 
-    public init(at: Int, code: Int?, reason: String?, what: RecoveryProcess) {
+    public init(at: Int, code: Int?, reason: String?, signal: String?, what: RecoveryProcess) {
         self.at = at
         self.code = code
         self.reason = reason
+        self.signal = signal
         self.what = what
     }
 }
@@ -2557,17 +2571,23 @@ public enum TitleSource: String, Codable {
 public struct ThreadUnread: Codable {
     /// When it finished (epoch ms).
     public let at: Int
+    /// true: the turn did not finish, it stopped at an API error or a usage limit, and `text` is
+    /// the error's last line ("You've hit your limit · resets 3pm"). Say "stopped", not "done".
+    /// Absent on older daemons, which leave such a turn unmarked.
+    public let failed: Bool?
     /// The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent:
     /// there was no reply.
     public let text: String?
 
     public enum CodingKeys: String, CodingKey {
         case at = "at"
+        case failed = "failed"
         case text = "text"
     }
 
-    public init(at: Int, text: String?) {
+    public init(at: Int, failed: Bool?, text: String?) {
         self.at = at
+        self.failed = failed
         self.text = text
     }
 }
@@ -2688,6 +2708,10 @@ public struct HealthResponse: Codable {
     /// scripts/build-daemon-binary.sh (the fingerprint changes with any embedded input, also
     /// within one dirty revision); `dev` when run from source.
     public let build: String?
+    /// When the binary was built (epoch ms). Build ids have no order; with the same `version`,
+    /// the app leaves a daemon alone that was built later than the one it ships. Absent when run
+    /// from source and on older daemons, which count as older.
+    public let builtAt: Int?
     /// Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
     /// `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`,
     /// `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch
@@ -2740,6 +2764,7 @@ public struct HealthResponse: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case build = "build"
+        case builtAt = "builtAt"
         case capabilities = "capabilities"
         case executable = "executable"
         case fingerprint = "fingerprint"
@@ -2754,8 +2779,9 @@ public struct HealthResponse: Codable {
         case version = "version"
     }
 
-    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, fullDiskAccess: FullDiskAccess?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, shells: ShellCount?, startedAt: Int, version: String) {
+    public init(build: String?, builtAt: Int?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, fullDiskAccess: FullDiskAccess?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, shells: ShellCount?, startedAt: Int, version: String) {
         self.build = build
+        self.builtAt = builtAt
         self.capabilities = capabilities
         self.executable = executable
         self.fingerprint = fingerprint
@@ -3127,8 +3153,10 @@ public struct PairingPayload: Codable {
     }
 }
 
-/// Can a phone reach this daemon? `ok` when it listens on a Tailscale address. Show
-/// `problems` (in order) otherwise.
+/// Can a phone reach this daemon? `ok` when it listens on a Tailscale address and a
+/// `tailscale` CLI can check the phone. Show `problems` (in order) otherwise. Not `ok` with
+/// no problem, `tailscale.installed` false and `tailscale.listening` true: Tailscale is
+/// connected but its command-line tool cannot be found, so no phone can be checked.
 // MARK: - PairingReachability
 public struct PairingReachability: Codable {
     public let hosts: [PairingHost]
@@ -3213,7 +3241,7 @@ public struct PairingTailscale: Codable {
     public let dnsName: String?
     /// false when the daemon runs with CCX_TAILSCALE=off.
     public let enabled: Bool
-    /// The `tailscale` CLI was found.
+    /// The `tailscale` CLI was found (on PATH or inside Tailscale's app).
     public let installed: Bool
     /// This Mac's Tailscale IPv4 addresses.
     public let ips: [String]
@@ -4998,7 +5026,8 @@ public struct HookIngestRequest: Codable {
 }
 
 /// Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 +
-/// S10), plus `Statusline` for the statusline relay.
+/// S10), plus `Statusline` for the statusline relay. `StopFailure`: a turn ended with an API
+/// error instead of `Stop`.
 public enum HookEventName: String, Codable {
     case messageDisplay = "MessageDisplay"
     case notification = "Notification"
@@ -5011,6 +5040,7 @@ public enum HookEventName: String, Codable {
     case sessionStart = "SessionStart"
     case statusline = "Statusline"
     case stop = "Stop"
+    case stopFailure = "StopFailure"
     case subagentStart = "SubagentStart"
     case subagentStop = "SubagentStop"
     case userPromptSubmit = "UserPromptSubmit"
@@ -5705,5 +5735,247 @@ public class JSONAny: Codable {
             var container = encoder.singleValueContainer()
             try JSONAny.encode(to: &container, value: self.value)
         }
+    }
+}
+
+// MARK: - Values from a newer daemon (SWIFT_ENUM_FALLBACKS)
+
+extension ThreadActivityState {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .done
+    }
+}
+
+extension TokensDirection {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .down
+    }
+}
+
+extension AgentKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .subagent
+    }
+}
+
+extension AgentStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .done
+    }
+}
+
+extension PairingClaimStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .pending
+    }
+}
+
+extension ThreadGroupColor {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .gray
+    }
+}
+
+extension ErrorCode {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .errorCodeInternal
+    }
+}
+
+extension JobKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .projectDelete
+    }
+}
+
+extension BranchActionEnum {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .keep
+    }
+}
+
+extension DeleteBranchPlanReason {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .kept
+    }
+}
+
+extension DeleteWorktreePlanAction {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .keep
+    }
+}
+
+extension What {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .program
+    }
+}
+
+extension DeleteWorktreePlanReason {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .kept
+    }
+}
+
+extension JobState {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .running
+    }
+}
+
+extension TranscriptMessageKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .system
+    }
+}
+
+extension PermissionDecidedBy {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .daemon
+    }
+}
+
+extension PermissionStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .pending
+    }
+}
+
+extension ThreadStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .idle
+    }
+}
+
+extension ProjectKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .repo
+    }
+}
+
+extension PullRequestChecks {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .running
+    }
+}
+
+extension PullRequestState {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .draft
+    }
+}
+
+extension RecoveryReason {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .startup
+    }
+}
+
+extension RecoveryProcess {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .shell
+    }
+}
+
+extension SessionLineageVia {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .fork
+    }
+}
+
+extension SessionSource {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+extension ThreadIconSetBy {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .claude
+    }
+}
+
+extension ThreadKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .task
+    }
+}
+
+extension PendingInputKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .terminal
+    }
+}
+
+extension TitleSource {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .titleSourceDefault
+    }
+}
+
+extension FullDiskAccessStatus {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .granted
+    }
+}
+
+extension SignInMethod {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .apiKey
+    }
+}
+
+extension SignedInEnum {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+extension PairingHostKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .lan
+    }
+}
+
+extension PairingProblemCode {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .tailscaleStopped
+    }
+}
+
+extension Evidence {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .none
+    }
+}
+
+extension Verdict {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknownSession
+    }
+}
+
+extension OutsideSessionsChangeAction {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unchanged
+    }
+}
+
+extension DirEntryKind {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .file
+    }
+}
+
+extension PromptDelivery {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .pending
+    }
+}
+
+extension PtyRole {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .viewer
     }
 }

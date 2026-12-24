@@ -280,6 +280,35 @@ final class ChatLookTests: XCTestCase {
         return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     }
 
+    func testAHEICPhotoIsAttachedAsAJPEGClaudeCanRead() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let photo = folder.appending(path: "IMG_1234.HEIC"), shot = folder.appending(path: "shot.png")
+        try png(40, 30).write(to: shot)
+        let image = try XCTUnwrap(NSImage(contentsOf: shot)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        guard let heic = CGImageDestinationCreateWithURL(photo as CFURL, "public.heic" as CFString, 1, nil) else {
+            throw XCTSkip("this Mac writes no HEIC")
+        }
+        CGImageDestinationAddImage(heic, image, nil)
+        guard CGImageDestinationFinalize(heic) else { throw XCTSkip("this Mac writes no HEIC") }
+
+        XCTAssertEqual(ChatDraft.readable(shot), shot, "as it is")
+        XCTAssertEqual(ChatDraft.readable(folder.appending(path: "gone.heic")).lastPathComponent, "gone.heic", "nothing to convert")
+        var uploaded: [URL] = []
+        let draft = ChatDraft(threadId: "thr_1")
+        await draft.attach([photo, shot]) { files in
+            uploaded += files
+            return files.map { "/Users/me/.ccx/uploads/thr_1/1/" + $0.lastPathComponent }
+        }.value
+        defer { for file in uploaded where file != shot { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
+        XCTAssertEqual(uploaded.map(\.lastPathComponent), ["IMG_1234.jpg", "shot.png"])
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(uploaded[0] as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, "public.jpeg")
+        XCTAssertEqual(draft.pictures.map { ($0.path as NSString).lastPathComponent }, ["IMG_1234.jpg", "shot.png"])
+        XCTAssertNotNil(draft.pictures.first?.thumbnail)
+    }
+
     func testImagesShowInTheChat() async throws {
         accessible()
         let session = UUID().uuidString
@@ -321,6 +350,42 @@ final class ChatLookTests: XCTestCase {
         XCTAssertNil(model.store.toast)
         _ = model.openChatLink(try XCTUnwrap(URL(string: "src/gone.swift")), threadId: "thr_1")
         XCTAssertEqual(model.store.toast?.message, "File not found: src/gone.swift")
+    }
+
+    func testALinkToAnotherAppSaysItsAddressFirst() throws {
+        let model = AppModel(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"]), api: FakeAPI(), defaults: scratchDefaults())
+        model.store.load(FakeAPI().snapshot)
+        for link in ["https://example.com/a", "HTTP://example.com", "mailto:me@example.com"] {
+            XCTAssertTrue(LinkRule.opens(try XCTUnwrap(URL(string: link))), link)
+            _ = model.openChatLink(try XCTUnwrap(URL(string: link)), threadId: "thr_1")
+            XCTAssertNil(model.store.toast, link)
+        }
+        for link in ["smb://example/share", "shortcuts://run-shortcut?name=x", "ssh://example"] {
+            let url = try XCTUnwrap(URL(string: link))
+            XCTAssertFalse(LinkRule.opens(url), link)
+            _ = model.openChatLink(url, threadId: "thr_1")
+            XCTAssertEqual(model.store.toast?.message, link, "not opened, and not taken for a file")
+            XCTAssertEqual(model.store.toast?.link, url)
+            model.store.toast = nil
+        }
+        XCTAssertFalse(LinkRule.opens(try XCTUnwrap(URL(string: "x-apple.systempreferences:com.apple.preference"))))
+        XCTAssertFalse(LinkRule.opens(try XCTUnwrap(URL(string: "docs/plan.md"))))
+    }
+
+    func testALocalhostLinkInAnotherMacsChatMeansThatMac() throws {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        let endpoint = DaemonEndpoint(baseURL: try XCTUnwrap(URL(string: "http://studio.example.ts.net:47800")), token: "t")
+        func model(_ remote: RemoteMac?) -> AppModel {
+            let api = FakeAPI(), defaults = scratchDefaults()
+            return AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                            defaults: defaults, remote: remote)
+        }
+        let remote = model(RemoteMac(id: "mac-1", name: "studio", endpoint: endpoint)), local = model(nil)
+        let link = try XCTUnwrap(URL(string: "http://localhost:5173/cart"))
+        XCTAssertEqual(remote.addressOnItsMac(link)?.absoluteString, "http://studio.example.ts.net:5173/cart")
+        XCTAssertNil(local.addressOnItsMac(link), "this Mac: as is")
+        XCTAssertNil(remote.addressOnItsMac(try XCTUnwrap(URL(string: "https://example.com/x"))), "not a local address: as is")
+        XCTAssertNil(remote.addressOnItsMac(try XCTUnwrap(URL(string: "mailto:a@example.com"))))
     }
 
     func testAFileOfTheOtherMacIsFetchedAndShown() async throws {

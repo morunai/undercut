@@ -27,7 +27,7 @@ struct HomeSection: Identifiable, Sendable {
 /// project's groups instead (`ThreadSections`).
 enum HomeFeed {
     static func kind(_ t: CcxThread) -> HomeSection.Kind {
-        if ThreadSections.needsYou(t) { return .waiting }
+        if ThreadSections.waitsForYou(t) { return .waiting }
         if t.status == .working { return .working }
         // Its turn ended and nobody read it yet; opening it moves it on to where it belongs.
         if t.unread != nil { return .finished }

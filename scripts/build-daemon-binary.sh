@@ -10,7 +10,9 @@
 # The build id (GET /v1/health `build`, `ccxd version --json`) is `<git describe --always --dirty>.<fingerprint>`,
 # the fingerprint being the first 12 hex digits of scripts/daemon-fingerprint.sh (a hash over everything the binary
 # embeds). So the app tells a stale running daemon from the one it bundles even when both come from the same dirty
-# revision. Also writes <out>.fingerprint (the full digest). Default target: this machine (e.g. bun-darwin-arm64).
+# revision. The time of the build goes in too (`builtAt`, epoch ms): build ids have no order, and the app never
+# replaces a running daemon that was built later than the one it ships. Also writes <out>.fingerprint (the full
+# digest). Default target: this machine (e.g. bun-darwin-arm64).
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,7 +22,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     --out) out=$2; shift 2 ;;
     --target) target=$2; shift 2 ;;
-    -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "build-daemon-binary: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -35,6 +37,7 @@ mkdir -p "$(dirname "$out")"
 cd "$root"
 set -- bun build --compile --minify --sourcemap=none \
   --define "CCX_BUILD_ID=\"$build\"" \
+  --define "CCX_BUILD_TIME=\"$(date +%s)000\"" \
   --outfile "$out" apps/daemon/src/cli/main.ts
 if [ -n "$target" ]; then set -- "$@" --target "$target"; fi
 "$@" >/dev/null

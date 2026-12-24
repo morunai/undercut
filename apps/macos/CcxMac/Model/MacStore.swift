@@ -28,8 +28,10 @@ struct Toast: Identifiable, Equatable {
     var kind: Kind = .error
     /// Kept work the user may want to see: the toast offers "Reveal in Finder".
     var revealPath: String?
+    /// An address that is opened only once the user has read it: the toast offers "Open Link".
+    var link: URL?
     /// How long it stays: long enough to read an error, or to reach its buttons.
-    var seconds: Double { kind == .error || revealPath != nil || details != nil ? 12 : 6 }
+    var seconds: Double { kind == .error || revealPath != nil || details != nil || link != nil ? 12 : 6 }
 
     init(message: String, details: String? = nil, kind: Kind = .error, revealPath: String? = nil) {
         self.message = message
@@ -72,6 +74,11 @@ final class MacStore {
     /// The sidebar as data. Rebuilt after events that can change it and only assigned when it changed, so the
     /// sidebar does not re-render for transcript, statusline or other events (hundreds of rows stay cheap).
     private(set) var sidebar = SidebarModel()
+    /// Parts of `sidebar` the tab bar and the menu bar read, each assigned only when it changed: `sidebar` itself
+    /// changes with every tool call of any working thread.
+    private(set) var marks: [String: ThreadMark] = [:]
+    private(set) var threadColors: [String: GroupColor] = [:]
+    private(set) var waitingInput = 0
     /// What waits for the user and what runs, across projects; kept like `sidebar`.
     private(set) var inbox = Inbox()
     /// Thread id → what its turn is doing now ("Edit LoginStep.tsx"), from the newest tool call streamed in.
@@ -92,6 +99,8 @@ final class MacStore {
     /// Called when the daemon answers 503 `unavailable` (e.g. waiting for macOS folder access), so the app can
     /// re-read health and show the folder-access step.
     @ObservationIgnored var onUnavailable: (@MainActor () -> Void)?
+    /// The daemon refused this client's key when the state was asked for (another Mac removed this one).
+    @ObservationIgnored var onUnauthorized: (@MainActor () -> Void)?
     /// The daemon has `terminals.home` (terminals of no project, moving terminals between projects).
     @ObservationIgnored var supportsHomeTerminals: @MainActor () -> Bool = { true }
 
@@ -195,6 +204,7 @@ final class MacStore {
             return true
         } catch {
             if !waking, !Task.isCancelled { connection = .offline(error.localizedDescription) }
+            if (error as? DaemonClientError)?.status == 401 { onUnauthorized?() }
             return false
         }
     }
@@ -350,6 +360,9 @@ final class MacStore {
         let next = SidebarModel.build(state: state.current, groups: groups, worktrees: worktrees, toolHints: toolHints)
         if next != sidebar {
             sidebar = next
+            if next.marks != marks { marks = next.marks }
+            if next.threadColors != threadColors { threadColors = next.threadColors }
+            if next.counts.input != waitingInput { waitingInput = next.counts.input }
             if TerminalSession.perfProbe {
                 let rows = next.projects.reduce(0) { n, p in
                     n + (p.groups.flatMap(\.trees) + p.ungrouped + p.done).reduce(0) { $0 + $1.rows.count }
@@ -459,6 +472,12 @@ final class MacStore {
     func apply(_ event: DaemonEvent, now: Date = .now) {
         if case .transcriptAppended(let threadId, let agentId, let messages, let sessionId) = event {
             return append(messages, to: TranscriptKey(threadId: threadId, agentId: agentId), sessionId: sessionId)
+        }
+        if case .transcriptGap(let key) = event {
+            // What was left out is on the newest page: a chat on screen fetches it now, another one when it is shown.
+            loadedTranscripts.remove(key)
+            if shownFeeds.contains(key) { Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) } }
+            return
         }
         if case .transcriptPartial(let part) = event {
             // Also for a chat that is not open: opened halfway, it shows all of the text.
@@ -770,13 +789,31 @@ final class MacStore {
         if case DaemonClientError.http(503, _, _) = error { onUnavailable?() }
     }
 
+    /// How often, and for how long, adding a project is tried again while macOS asks about its folder.
+    var folderPromptWait: (retry: Duration, limit: Duration) = (.seconds(1), .seconds(90))
+
     func addProject(path: String) async -> Project? {
         var project: Project?
+        var waiting: UUID?
+        let deadline = ContinuousClock.now + folderPromptWait.limit
         await run("Couldn't add the project") {
-            let p = try await api.createProject(path: path, name: nil)
-            apply(.projectUpserted(p))
-            project = p
+            while project == nil {
+                do {
+                    let p = try await api.createProject(path: path, name: nil)
+                    apply(.projectUpserted(p))
+                    project = p
+                } catch let DaemonClientError.http(503, _, message?)
+                    where message.contains("waiting for access") && ContinuousClock.now < deadline {
+                    // In Desktop, Documents and the like macOS asks first: it goes on by itself once that is answered.
+                    if waiting == nil {
+                        info("Waiting for access to the folder. Answer the macOS prompt.")
+                        waiting = toast?.id
+                    }
+                    try await Task.sleep(for: folderPromptWait.retry)
+                }
+            }
         }
+        if project != nil, let waiting, toast?.id == waiting { toast = nil }
         return project
     }
 

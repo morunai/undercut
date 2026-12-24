@@ -28,6 +28,27 @@ struct ReconnectTests {
         run.cancel()
     }
 
+    /// Back on screen, a connection whose socket still answers is kept with what it shows; a silent one is made again.
+    @Test(arguments: [true, false]) func backOnScreenOnlyASilentConnectionIsMadeAgain(answers: Bool) async throws {
+        let store = AppStore(client: PingClient(answers: answers))
+        let run = Task { await store.run() }
+        await until { store.connectionEpoch == 1 }
+        store.resume()
+        #expect(store.wakes == 1, "the terminal checks its own")
+        if answers {
+            try await Task.sleep(for: .seconds(1))
+            #expect(store.connectionEpoch == 1)
+            #expect(!store.isReconnecting)
+        } else {
+            await until { store.connectionEpoch == 2 }
+            #expect(store.connectionEpoch == 2)
+            #expect(store.wakes == 1)
+        }
+        #expect(store.connection == .connected(label: "Mock daemon"))
+        store.stop()
+        run.cancel()
+    }
+
     @Test func wakingCutsTheWaitForTheNextTryShort() async {
         let client = SwitchedClient(failing: true)
         let store = AppStore(client: client)
@@ -367,6 +388,32 @@ struct LiveReplyTests {
         #expect(feed.live == nil)
     }
 
+    /// Back from the background: the parts before the new connection are not replayed, the daemon sends the text so far
+    /// once, whole, and the reply streams on from there.
+    @Test func aWholePartAfterAReconnectTakesTheReplyUpAgain() throws {
+        func live(_ n: Int, _ text: String, final: Bool = false, whole: Bool = false) -> LivePart {
+            LivePart(threadId: "t", sessionId: "s", messageId: "live", part: n, text: text, isFinal: final, isWhole: whole)
+        }
+        var replies = LiveReplies()
+        _ = replies.take(live(0, "One\n"))
+        replies.forgetAll()
+        let missed = replies.take(live(1, "Two\n"))
+        #expect(missed == nil)
+        let caughtUp = replies.take(live(2, "One\nTwo\nThree\n", whole: true))
+        #expect(caughtUp?.text == "One\nTwo\nThree\n")
+        let taken = replies.take(live(3, "Four", final: true))
+        let next = try #require(taken)
+        #expect(next.text == "One\nTwo\nThree\nFour")
+        #expect(next.isFinal)
+
+        let wire = try JSONDecoder().decode(Event.self, from: Data(#"""
+        {"type":"transcript.partial","seq":9,"ts":1,"threadId":"t","payload":{"threadId":"t","sessionId":"s","messageId":"live",
+         "part":2,"text":"One\n","final":false,"whole":true}}
+        """#.utf8))
+        guard case .transcriptPartial(let part)? = DaemonEvent(event: wire) else { Issue.record("not decoded"); return }
+        #expect(part.isWhole)
+    }
+
     @Test func aMessageForAChatNeverOpenedEndsItsReply() {
         let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
         store.receive(part(0, "First", final: true))
@@ -383,4 +430,26 @@ struct TypedInputTests {
     @Test(arguments: ["\u{1b}[?1;2c", "\u{1b}[24;80R", "\u{1b}[0n", "\u{1b}]11;rgb:0/0/0\u{1b}\\", "\u{1b}[I", "\u{1b}[O",
                       "\u{1b}[<0;3;4M", "\u{1b}P1$r0m\u{1b}\\"])
     func answers(_ s: String) { #expect(!PtyConnection.isTyped(Array(s.utf8)[...])) }
+}
+
+/// The mock daemon, with an events socket that answers a ping or stays silent.
+private struct PingClient: DaemonClient {
+    let answers: Bool
+    let inner = MockDaemonClient(options: .init(script: .none))
+    var label: String { inner.label }
+    func eventsAnswer(within timeout: Duration) async -> Bool {
+        if !answers { try? await Task.sleep(for: timeout) }
+        return answers
+    }
+    func fetchState() async throws -> StateSnapshot { try await inner.fetchState() }
+    func events() async -> AsyncStream<DaemonEvent> { await inner.events() }
+    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data { Data() }
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse { throw DaemonClientError.unsupported }
+    func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {}
+    func openThread(threadId: String) async throws {}
+    func trustThread(threadId: String) async throws {}
+    func adoptThread(threadId: String, force: Bool) async throws {}
+    func openLaneShell(laneId: String) async throws {}
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { nil }
 }

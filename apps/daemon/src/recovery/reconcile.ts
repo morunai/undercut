@@ -14,7 +14,7 @@ import type {
   TmuxWindowInfo,
 } from "../interfaces";
 import { type PaneInspector, systemPaneInspector, terminalClaudes } from "../threads/foreground";
-import { forkSourceSession, type LaunchContext, threadCwd } from "../threads/launch";
+import { forkSourceSession, historyRemoved, type LaunchContext, threadCwd } from "../threads/launch";
 import { claudeGone, paneExit } from "../threads/monitor";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
@@ -144,11 +144,13 @@ async function reconcileLazy(
           setStatus(deps, thread, "dormant");
         } else if (win.paneDead) {
           notRunning.push(thread.id);
+          // Before the status: it tells whether claude crashed (Thread.unread).
+          if (!thread.lastExit) {
+            const lastExit = paneExit(thread, win.paneDeadStatus, deps.clock.now(), win.paneDeadSignal);
+            updateThread(deps, thread.id, { lastExit });
+          }
           if (thread.status !== "done") {
             setStatus(deps, thread, "exited", win.paneDeadStatus);
-          }
-          if (!thread.lastExit) {
-            updateThread(deps, thread.id, { lastExit: paneExit(thread, win.paneDeadStatus, deps.clock.now()) });
           }
         } else if (thread.kind === "terminal" && thread.claudeRunning && win.panePid !== undefined) {
           // A terminal's claude that died with the old daemon (or crashed: no SessionEnd) leaves the flag set; the
@@ -247,7 +249,10 @@ async function launchMode(deps: RecoveryDeps, thread: Thread, report: RecoveryRe
     }
   }
   // Claude Code writes the file with the first message: before that there is nothing to resume, and it would fail.
-  if (exists && !(await exists(active).catch(() => true))) return { kind: "new" };
+  if (exists && !(await exists(active).catch(() => true))) {
+    historyRemoved(deps, thread);
+    return { kind: "new" };
+  }
   return { kind: "resume", sessionId: active };
 }
 

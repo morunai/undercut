@@ -111,7 +111,7 @@ describe("ccx doctor", () => {
     expect(r.code).toBe(EXIT.error);
     const text = r.out.join("\n");
     expect(text).toMatch(/^ok {4}claude/m);
-    expect(text).toMatch(/^FAIL {2}hooks/m);
+    expect(text).toMatch(/^info {2}hooks/m);
     expect(text).toMatch(/^FAIL {2}daemon/m);
     expect(text).toMatch(/^warn {2}launchd/m);
     expect(text).toContain("→ ccx install --apply");

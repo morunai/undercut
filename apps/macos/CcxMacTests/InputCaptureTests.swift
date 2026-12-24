@@ -84,11 +84,10 @@ final class InputCaptureTests: XCTestCase {
 
     func testPasteWhileCapturedGoesToTheField() {
         let field = addField("find-thr_1")
-        let saved = NSPasteboard.general.string(forType: .string)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("rm -rf build", forType: .string)
+        terminal.pasteboard = NSPasteboard.withUniqueName()
+        defer { terminal.pasteboard.releaseGlobally() }
+        terminal.pasteboard.setString("rm -rf build", forType: .string)
         terminal.paste(self)
-        if let saved { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(saved, forType: .string) }
         XCTAssertEqual(recorder.sent, [])
         XCTAssertEqual(field.stringValue, "rm -rf build")
     }
@@ -134,6 +133,35 @@ final class InputCaptureTests: XCTestCase {
         terminal.keyDown(with: key("f"))
         XCTAssertEqual(find.stringValue, "f")
         XCTAssertEqual(recorder.sent, [])
+    }
+
+    /// A find bar takes the keyboard from its own terminal only: the split's other pane and the drawer keep typing.
+    func testAFindFieldLeavesOtherTerminalsOfTheWindowAlone() {
+        let other = CcxTerminalView(frame: NSRect(x: 300, y: 40, width: 300, height: 360))
+        let otherRecorder = Recorder()
+        other.terminalDelegate = otherRecorder
+        window.contentView?.addSubview(other)
+        let find = CaptureTextField(frame: NSRect(x: 10, y: 5, width: 200, height: 22))
+        find.captureId = "find-thr_1"
+        find.scope = { [weak terminal] in terminal }
+        window.contentView?.addSubview(find)
+        XCTAssertFalse(InputCapture.shared.allowsInput(to: terminal), "its own terminal is captured")
+        XCTAssertTrue(InputCapture.shared.allowsInput(to: other))
+        XCTAssertTrue(window.makeFirstResponder(other), "a click gives the other terminal the keyboard")
+        XCTAssertFalse(InputCapture.shared.intercept(key("l"), from: other))
+        other.keyDown(with: key("l"))
+        other.insertText("s", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(otherRecorder.text, "ls")
+        XCTAssertEqual(find.stringValue, "")
+        terminal.keyDown(with: key("q"))
+        XCTAssertEqual(find.stringValue, "q", "typing into the bar's own terminal still goes to the bar")
+        XCTAssertEqual(recorder.sent, [])
+        // The palette is for the whole window.
+        let palette = addField()
+        XCTAssertFalse(InputCapture.shared.allowsInput(to: other))
+        other.keyDown(with: key("k"))
+        XCTAssertEqual(palette.stringValue, "k")
+        XCTAssertEqual(otherRecorder.text, "ls")
     }
 
     /// AppModel: the palette and sheets capture; closing them gives the keyboard back.

@@ -41,7 +41,7 @@ struct CcxApp: App {
             if phase == .active { Task { await model.checkNotifications() } }
             if phase == .active, wasInBackground {
                 wasInBackground = false
-                model.store?.wake()
+                model.store?.resume()
             }
         }
     }

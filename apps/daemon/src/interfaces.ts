@@ -350,6 +350,8 @@ export interface Store {
   updateSession(id: string, patch: SessionPatch): Session;
   /** The session's transcript has a user/assistant message (Thread.resumable); true when this call set it. */
   markSessionHasMessages(id: string): boolean;
+  /** Its transcript is gone (Claude Code's cleanup): nothing left to resume; true when this call cleared it. */
+  clearSessionHasMessages(id: string): boolean;
 
   /** The user deleted these sessions (with their thread): remembered durably, apart from transcripts. */
   dismissSessions(ids: readonly string[], at: number): void;
@@ -486,6 +488,8 @@ export interface TmuxWindowInfo {
   paneId?: string;
   /** `#{pane_dead_status}` when paneDead. */
   paneDeadStatus?: number;
+  /** `#{pane_dead_signal}` when paneDead and a signal ended the process (`segv`, `term`; a number on some systems). */
+  paneDeadSignal?: string;
 }
 
 export interface CaptureOptions {
@@ -700,7 +704,7 @@ export interface PtyBridge {
     threadId: string,
     size: PtySize,
     onData: (chunk: Uint8Array) => void,
-    opts?: { role?: PtyRole; lineScroll?: boolean },
+    opts?: { role?: PtyRole; lineScroll?: boolean; noOpen?: boolean },
   ): Promise<PtySession>;
   /** Daemon shutdown: close every session (tmux and claude keep running). */
   closeAll(): Promise<void>;
@@ -787,6 +791,8 @@ export interface LaunchSpec {
   /** D27: also spelled into cmd as `env CCX_THREAD_ID=… CCX_DAEMON_URL=… CCX_HOME=…` (never the token). */
   env: Env;
   cmd: readonly string[];
+  /** A prompt too long for the command line (threads/launch.ts): cmd reads and deletes it, else dropPromptFile. */
+  promptFile?: string;
 }
 
 /** Who asked for a new thread: absent = the user (CLI, desktop, iOS); `spawnedBy` = an MCP call from that thread. */
@@ -951,6 +957,8 @@ export interface HookContext {
  */
 export interface HookIngest {
   ingest(req: HookIngestRequest, ctx?: HookContext): Promise<HookIngestResponse>;
+  /** The replies being written, whole as far as they were sent (`transcript.partial` with `whole`). */
+  liveReplies?(): EventPayload<"transcript.partial">[];
 }
 
 /** Principle 4: sessions started outside ccx appear in the app as `unmanaged` threads. */

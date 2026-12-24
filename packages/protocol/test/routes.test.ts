@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { HOOK_EVENT_NAMES, HOOK_REGISTRATIONS, LIVE_TEXT_HOOK, PERMISSION_EXPIRY_MS, ROUTES, routePath } from "../src";
+import {
+  HOOK_EVENT_NAMES,
+  HOOK_REGISTRATIONS,
+  LIVE_TEXT_HOOK,
+  PERMISSION_EXPIRY_MS,
+  ROUTES,
+  routePath,
+  TURN_FAILED_HOOK,
+} from "../src";
 
 describe("routes", () => {
   test("covers SPEC §4.7 plus health and hook ingest", () => {
@@ -32,7 +40,7 @@ describe("routes", () => {
   });
 
   test("hook registrations cover every hook event except the statusline relay", () => {
-    expect([...HOOK_REGISTRATIONS, LIVE_TEXT_HOOK].map((r) => r.event).sort()).toEqual(
+    expect([...HOOK_REGISTRATIONS, LIVE_TEXT_HOOK, TURN_FAILED_HOOK].map((r) => r.event).sort()).toEqual(
       HOOK_EVENT_NAMES.filter((e) => e !== "Statusline").sort(),
     );
     const perm = HOOK_REGISTRATIONS.filter((r) => r.blocking);

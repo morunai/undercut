@@ -409,12 +409,29 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(turns).toEqual(["thr_a"]);
   });
 
+  test("StopFailure: the turn is over and told as failed with Claude Code's words; an interrupt is no failure", async () => {
+    const failed: string[] = [];
+    setup({ onTurnFailed: (id, text) => failed.push(`${id}: ${text}`) });
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "go" });
+    await hook("StopFailure", { error: "rate_limit", last_assistant_message: "You've hit your limit · resets 3pm" });
+    expect(thread().status).toBe("idle");
+    await hook("UserPromptSubmit", { prompt: "go" });
+    await hook("StopFailure", { error: "server_error" });
+    await hook("UserPromptSubmit", { prompt: "go" });
+    await hook("StopFailure", { error: "user_interrupt" });
+    expect(thread().status).toBe("idle");
+    expect(failed).toEqual(["thr_a: You've hit your limit · resets 3pm", "thr_a: server error"]);
+  });
+
   test("what ended: SessionEnd records claude (with its reason); the next SessionStart clears it", async () => {
     await hook("SessionStart", { source: "startup" });
     expect(thread()).toMatchObject({ resumable: false, canFork: false });
     expect(thread().lastExit).toBeUndefined();
+    store.updateThread("thr_a", { statusNote: "running e2e tests" });
     await hook("SessionEnd", { reason: "prompt_input_exit" });
     expect(thread().lastExit).toEqual({ what: "claude", at: T0, reason: "prompt_input_exit" });
+    expect(thread().statusNote).toBeUndefined(); // the note went with the claude that wrote it
     // A resumed conversation has a transcript, so it has messages.
     await hook("SessionStart", { source: "resume" });
     expect(thread().lastExit).toBeUndefined();
@@ -467,6 +484,21 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(pusher.calls.filter((c) => c.kind === "needs_input")).toHaveLength(1);
     await hook("Stop", {});
     await waiting;
+  });
+
+  test("Notification: an MCP elicitation dialog needs input; an unknown type changes nothing", async () => {
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "go" });
+    await hook("Notification", { notification_type: "something_new" });
+    expect(thread().status).toBe("working");
+    await hook("Notification", { notification_type: "elicitation_dialog" });
+    expect(thread().status).toBe("needs_input");
+    await hook("PostToolUse", { tool_name: "mcp__x__ask", tool_input: {} });
+    expect(thread().status).toBe("working");
+    // Not a turn: an idle thread stays idle.
+    await hook("Stop", {});
+    await hook("Notification", { notification_type: "elicitation_dialog" });
+    expect(thread().status).toBe("idle");
   });
 
   test("a request the user's setting answers: yes at once, no card, the thread works on", async () => {
@@ -871,6 +903,25 @@ describe("live text (MessageDisplay)", () => {
       { threadId: "thr_a", sessionId: "s1", messageId: "m1", part: 0, text: "Hi\n", final: true },
     ]);
     expect(thread()).toEqual(before);
+  });
+
+  test("a reply is sent whole to a client that connects only while its turn is on", async () => {
+    await hook("SessionStart", { source: "startup", cwd: "/repos/prj_a/wt-a" });
+    await hook("UserPromptSubmit", { prompt: "hi" });
+    await hook("MessageDisplay", { ...line, final: false });
+    expect(ingest.liveReplies().map((p) => [p.messageId, p.text, p.whole])).toEqual([["m1", "Hi\n", true]]);
+    // Interrupted: no Stop comes.
+    store.updateThread("thr_a", { status: "idle" });
+    expect(ingest.liveReplies()).toEqual([]);
+    // The next turn starts with tools: the reply that was cut off is not being written again.
+    await hook("UserPromptSubmit", { prompt: "do it differently" });
+    expect(thread()?.status).toBe("working");
+    expect(ingest.liveReplies()).toEqual([]);
+    // A message sent while Claude writes does not cut its reply off.
+    await hook("MessageDisplay", { ...line, message_id: "m2", final: false });
+    await hook("UserPromptSubmit", { prompt: "and this" });
+    expect(ingest.liveReplies().map((p) => p.messageId)).toEqual(["m2"]);
+    ingest.close();
   });
 
   test("of a session nobody knows is dropped, and adopts no thread", async () => {

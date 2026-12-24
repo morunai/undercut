@@ -21,7 +21,7 @@ final class CcxTerminalView: TerminalView {
 
     // MARK: Copying what the program selected
 
-    /// The clipboard this terminal writes (tests use their own).
+    /// The clipboard this terminal reads and writes (tests use their own).
     var pasteboard: NSPasteboard = .general
     /// What the last mouse selection in tmux or the program copied, while it is still highlighted there: ⌘C and the
     /// menu's Copy take it when nothing is selected here.
@@ -96,7 +96,7 @@ final class CcxTerminalView: TerminalView {
         let folders = fileFolders?()
         if let file = folders.flatMap({ self.file(at: point, folders: $0) }) {
             add("Open “\(file.lastPathComponent)”") { [weak self] in
-                if let open = self?.openFile { open(file) } else { NSWorkspace.shared.open(file) }
+                if let open = self?.openFile { open(file) } else { LinkRule.show(file) }
             }
             add("Show in Finder") { [weak self] in self?.showInFinder(file) }
             add("Copy Path") { [weak self] in self?.setClipboard(file.path) }
@@ -235,7 +235,7 @@ final class CcxTerminalView: TerminalView {
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
 
     private func dropOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard InputCapture.shared.allowsInput(to: self),
+        guard InputCapture.shared.allowsInput(to: self), !TerminalDrop.isInternal(sender.draggingPasteboard),
               sender.draggingPasteboard.availableType(from: TerminalDrop.types) != nil else { return [] }
         return .copy
     }
@@ -308,8 +308,16 @@ final class CcxTerminalView: TerminalView {
     func pasteText(_ text: String) {
         let bracketed = getTerminal().bracketedPasteMode
         if bracketed { send(txt: "\u{1b}[200~") }
-        send(txt: text)
+        send(txt: Self.pasteable(text))
         if bracketed { send(txt: "\u{1b}[201~") }
+    }
+
+    /// Without control characters: an Esc in a clipboard or a dropped text could end the paste early, and what
+    /// follows it would be typed as keys.
+    static func pasteable(_ text: String) -> String {
+        var clean = String.UnicodeScalarView()
+        clean.append(contentsOf: text.unicodeScalars.filter { $0.properties.generalCategory != .control || "\t\r\n".unicodeScalars.contains($0) })
+        return String(clean)
     }
 
     /// tmux owns the history (the attached view is an alternate screen), so SwiftTerm's own scroller would only
@@ -489,7 +497,7 @@ final class CcxTerminalView: TerminalView {
     override func becomeFirstResponder() -> Bool {
         guard InputCapture.shared.allowsInput(to: self) else {
             // AppKit then makes the window first responder: give the keyboard back to the overlay's field.
-            DispatchQueue.main.async { InputCapture.shared.topField?.takeFocus() }
+            DispatchQueue.main.async { [weak self] in InputCapture.shared.topField(in: self?.window, for: self)?.takeFocus() }
             return false
         }
         return super.becomeFirstResponder()
@@ -524,12 +532,12 @@ final class CcxTerminalView: TerminalView {
     }
 
     override func paste(_ sender: Any) {
-        if InputCapture.shared.isCaptured(in: window) {
-            _ = InputCapture.shared.interceptText(NSPasteboard.general.string(forType: .string) ?? "", from: self)
+        if !InputCapture.shared.allowsInput(to: self) {
+            _ = InputCapture.shared.interceptText(pasteboard.string(forType: .string) ?? "", from: self)
             return
         }
-        if pasteUploadsIfRemote() { return }
-        super.paste(sender)
+        if pasteUploadsIfRemote(pasteboard) { return }
+        paste(text: Self.pasteable(pasteboard.string(forType: .string) ?? ""))
     }
 }
 

@@ -333,7 +333,13 @@ struct LostAnswerTests {
         #expect(store.notices.isEmpty)
         let failed = t.patched(["unread": .object(["at": .number(7)]), "status": .string("failed")])
         store.apply(.threadUpserted(failed))
-        #expect(store.notices.first?.kind == .stopped)
+        #expect(store.notices.first?.kind == .stopped())
+        // A usage limit ended the turn: stopped, never finished.
+        store.apply(.threadUpserted(t))
+        let limit: JSONValue = .object(["at": .number(8), "text": .string("You've hit your limit · resets 3pm (Asia/Saigon)"), "failed": .bool(true)])
+        store.apply(.threadUpserted(t.patched(["unread": limit])))
+        #expect(store.notices.first?.title == "\(t.title) stopped")
+        #expect(store.notices.first?.body == "Usage limit reached. Resets 3pm (Asia/Saigon).")
         store.stop()
     }
 
@@ -362,6 +368,11 @@ private final class LimitRecorder: URLProtocol {
 
 @Suite("Time limits", .serialized)
 struct TimeLimitTests {
+    @Test func aBigFileGetsTimeForItsSize() {
+        #expect(LiveDaemonClient.uploadTimeout(bytes: 1_000_000) == 120)
+        #expect(LiveDaemonClient.uploadTimeout(bytes: 40_000_000) == 1600)
+    }
+
     /// The daemon allows `git fetch` alone 20 s, then checks out the folder.
     @Test func whatTakesTheMacAWhileMayTakeAWhile() async {
         let config = URLSessionConfiguration.ephemeral

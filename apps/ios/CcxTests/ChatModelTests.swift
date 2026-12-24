@@ -42,8 +42,34 @@ struct ChatModelTests {
             Issue.record("expected an activity group")
         }
         if case .turnActions(_, let text, _) = items[6] {
-            #expect(text == "Done.\n\nStarted a reviewer.")
+            #expect(text == "Started a reviewer.", "the reply the buttons sit under, not the turn's narration")
+        } else {
+            Issue.record("expected turn actions")
         }
+    }
+
+    /// A background task that wakes Claude inside the turn adds nothing to what is copied or read.
+    @Test func turnActionsTakeTheLastReplyAfterAWake() {
+        let messages = [
+            m(.user, "u1", at: 0, text: "hi"),
+            m(.assistantText, "a1", at: 1, text: "Started the tests."),
+            m(.taskNotification, "w", at: 60).patched(["summary": .string("Tests"), "status": .string("completed")]),
+            m(.assistantText, "a2", at: 61, text: "All green."),
+        ]
+        let actions = ChatItem.grouped(from: messages).compactMap { if case .turnActions(_, let text, _) = $0 { text } else { nil } }
+        #expect(actions == ["All green."])
+        var grouper = ChatGrouper()
+        grouper.append(messages)
+        #expect(grouper.items.compactMap { if case .turnActions(_, let text, _) = $0 { text } else { nil } } == ["All green."])
+    }
+
+    @Test func readAloudSpeaksTheWordsNotTheMarks() {
+        let text = "## Result\n\nSee [the docs](https://example.com/a) and **this**.\n\n| Name | Size |\n| --- | --- |\n| a.swift | 2 KB |\n\n"
+            + "```swift\nlet secret = 42\n```\n\n- one\n- two"
+        let spoken = Speech.spoken(text)
+        #expect(!spoken.contains("|") && !spoken.contains("](") && !spoken.contains("secret") && !spoken.contains("#")
+            && !spoken.contains("**") && !spoken.contains("https"))
+        #expect(spoken.contains("the docs") && spoken.contains("a.swift, 2 KB") && spoken.contains("two"))
     }
 
     @Test func noTimestampWithinTenMinutes() {

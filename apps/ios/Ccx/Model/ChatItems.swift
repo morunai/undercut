@@ -24,7 +24,8 @@ enum ChatItem: Identifiable, Sendable {
     case error(TranscriptMessage)
     /// "22:52 Today" above a user message that starts a new stretch of conversation.
     case timestamp(id: String, date: Date)
-    /// Copy / read-aloud under the last assistant message of a turn, and when that came; `text` is the turn's prose.
+    /// Copy / read-aloud under the last assistant message of a turn, and when that came; `text` is that
+    /// reply's, the one in sight (earlier ones fold away as work).
     case turnActions(id: String, text: String, date: Date)
     /// A finished turn's work, folded to one line (`TurnFold.rows`; never from the grouper).
     case fold(TurnFold)
@@ -68,7 +69,7 @@ enum ChatItem: Identifiable, Sendable {
     static func grouped(from messages: [TranscriptMessage], previousDate: Date? = nil) -> [ChatItem] {
         var out: [ChatItem] = []
         var run: [ChatItem] = []
-        var turnText: [String] = []
+        var turnText = ""
         var lastAssistant: TranscriptMessage?
         var lastDate: Date? = previousDate
         func flush() {
@@ -79,10 +80,10 @@ enum ChatItem: Identifiable, Sendable {
         func closeTurn() {
             if let last = lastAssistant, !turnText.isEmpty {
                 // Directly after that assistant message, or after anything that followed it in the same turn.
-                out.append(.turnActions(id: last.uuid, text: turnText.joined(separator: "\n\n"), date: last.date))
+                out.append(.turnActions(id: last.uuid, text: turnText, date: last.date))
             }
             lastAssistant = nil
-            turnText = []
+            turnText = ""
         }
         for item in items(from: messages) {
             switch item {
@@ -109,7 +110,7 @@ enum ChatItem: Identifiable, Sendable {
             case .assistant(let m):
                 flush()
                 out.append(item)
-                if let text = m.text, !text.isEmpty { turnText.append(text) }
+                if let text = m.text, !text.isEmpty { turnText = text }
                 lastAssistant = m
             default:
                 flush()
@@ -318,7 +319,7 @@ struct ChatGrouper {
     private(set) var lastProcessed = 0
 
     private var run: [ChatItem] = []
-    private var turnText: [String] = []
+    private var turnText = ""
     private var lastAssistant: TranscriptMessage?
     private var lastDate: Date?
     /// Tool call (toolUseID) whose row set `lastDate`: its result moves it.
@@ -367,7 +368,7 @@ struct ChatGrouper {
         var out: [ChatItem] = []
         if let first = run.first { out.append(.activity(id: first.id, items: run)) }
         if let last = lastAssistant, !turnText.isEmpty {
-            out.append(.turnActions(id: last.uuid, text: turnText.joined(separator: "\n\n"), date: last.date))
+            out.append(.turnActions(id: last.uuid, text: turnText, date: last.date))
         }
         return out
     }
@@ -407,7 +408,7 @@ struct ChatGrouper {
     private mutating func restore(_ cp: Checkpoint) {
         truncate(to: cp.committedCount)
         run = []
-        turnText = []
+        turnText = ""
         lastAssistant = nil
         lastDate = cp.lastDate
         lastDateToolUse = nil
@@ -552,10 +553,10 @@ struct ChatGrouper {
 
     private mutating func closeTurn() {
         if let last = lastAssistant, !turnText.isEmpty {
-            commit(.turnActions(id: last.uuid, text: turnText.joined(separator: "\n\n"), date: last.date))
+            commit(.turnActions(id: last.uuid, text: turnText, date: last.date))
         }
         lastAssistant = nil
-        turnText = []
+        turnText = ""
     }
 
     /// One item, as `grouped(from:)` places it.
@@ -589,7 +590,7 @@ struct ChatGrouper {
         case .assistant(let m):
             flush()
             commit(item)
-            if turnActions, let text = m.text, !text.isEmpty { turnText.append(text) }
+            if turnActions, let text = m.text, !text.isEmpty { turnText = text }
             lastAssistant = m
         default:
             flush()
@@ -684,9 +685,22 @@ struct ChatError: Equatable, Sendable {
     init?(_ m: TranscriptMessage) {
         guard m.kind == .system, m.subtype == "api_error", let text = m.text, !text.isEmpty else { return nil }
         self.text = text
+        isUsageLimit = Self.isUsageLimit(text)
+    }
+
+    static func isUsageLimit(_ text: String) -> Bool {
         let lower = text.lowercased()
-        isUsageLimit = lower.contains("limit") && ["usage", "reached", "hit your"].contains(where: lower.contains)
+        return lower.contains("limit") && ["usage", "reached", "hit your"].contains(where: lower.contains)
             && !lower.contains("rate limit") && !lower.contains("context")
+    }
+
+    /// A turn that failed, in one line, from the error's text (`Thread.unread` with `failed`): "Usage limit reached.
+    /// Resets 3pm" when it says when, else the error's own words.
+    static func notice(_ text: String?) -> String {
+        guard let text, !text.isEmpty else { return "Claude hit an error." }
+        guard isUsageLimit(text) else { return text }
+        guard let when = text.firstMatch(of: #/(?i)\bresets?\s+(.+?)[.\s]*$/#)?.1 else { return "Usage limit reached." }
+        return "Usage limit reached. Resets \(when)."
     }
 }
 

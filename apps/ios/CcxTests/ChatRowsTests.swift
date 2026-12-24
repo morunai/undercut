@@ -98,6 +98,25 @@ struct TurnFoldTests {
         #expect(fold(TurnFold.rows(boxes(all), working: false))?.id == "fold-c1")
     }
 
+    /// 32 rows of work in the last turn: opening it keeps the fold line and your message among the 30 rows built.
+    @MainActor @Test func openingALongTurnKeepsItsFoldLine() {
+        var messages = [m(.user, "u1", at: 0, text: "do it")]
+        for k in 0..<16 {
+            messages += [m(.assistantText, "a\(k)", at: Double(k) * 10 + 1, text: "Step \(k)."),
+                         call(k, "Bash", ["command": "ls"], at: Double(k) * 10 + 2), result(k, at: Double(k) * 10 + 3)]
+        }
+        messages.append(m(.assistantText, "done", at: 200, text: "Done."))
+        let all = boxes(messages)
+        let open = TurnFold.rows(all, working: false, open: ["fold-done"])
+        #expect(open.count > 34)
+        let shown = ChatTranscriptView.latest(30, of: open, folded: { TurnFold.rows(all, working: false) }, open: ["fold-done"])
+        #expect(shown.map(\.id).contains("fold-done"))
+        #expect(shown.map(\.id).contains("u1"))
+        #expect(shown.last?.id == "done")
+        #expect(ChatTranscriptView.latest(2, of: open, folded: { TurnFold.rows(all, working: false) }, open: ["fold-done"]).map(\.id)
+            == ["fold-done"] + open.drop { $0.id != "fold-done" }.dropFirst().map(\.id))
+    }
+
     @Test func thousandsOfRowsFoldFast() {
         let all = boxes((0..<2_000).flatMap { turn($0, at: Double($0) * 300) })
         #expect(all.count > 12_000)

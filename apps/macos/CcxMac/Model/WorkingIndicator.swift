@@ -85,6 +85,12 @@ struct WorkingIndicator: Equatable, Sendable {
         return WorkingIndicator(phase: .done, verb: "Worked", elapsed: duration, tokens: nil)
     }
 
+    /// `text` while working, and shorter ones for less room.
+    var shorterTexts: [String] {
+        let time = Self.duration(elapsed)
+        return tokens ?? 0 > 0 ? [text, "\(verb)… \(time)", time] : [text, time]
+    }
+
     var text: String {
         switch phase {
         case .working:

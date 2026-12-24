@@ -18,7 +18,8 @@ struct ThreadTreeRow: Identifiable, Sendable {
 /// 1. Threads whose subtree needs input float to the top (SPEC: "needs-input
 ///    threads float to top of each project"). A fork that needs input lifts its
 ///    ancestors, but stays nested under its parent.
-/// 2. Then most recently updated first.
+/// 2. Then, as on the Mac, pinned threads, newest created first; forks oldest first under their parent. Not by last
+///    activity: rows do not jump while they work.
 /// 3. Then by id, for a stable order.
 ///
 /// Forks whose parent is not in the list (deleted, other project) become roots.
@@ -46,12 +47,13 @@ enum ThreadTree {
             return result
         }
 
-        func sorted(_ list: [CcxThread]) -> [CcxThread] {
+        func sorted(_ list: [CcxThread], forks: Bool = false) -> [CcxThread] {
             list.sorted { a, b in
                 let na = subtreeNeedsInput(a, visiting: []), nb = subtreeNeedsInput(b, visiting: [])
                 if na != nb { return na }
-                if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
-                return a.id < b.id
+                if forks { return (a.createdAt, a.id) < (b.createdAt, b.id) }
+                if a.pinned != b.pinned { return a.pinned }
+                return (a.createdAt, a.id) > (b.createdAt, b.id)
             }
         }
 
@@ -60,7 +62,7 @@ enum ThreadTree {
         func walk(_ t: CcxThread, depth: Int) {
             guard emitted.insert(t.id).inserted else { return } // cycle guard
             out.append(ThreadTreeRow(thread: t, depth: depth, subtreeNeedsInput: subtreeNeedsInput(t, visiting: [])))
-            for child in sorted(children[t.id] ?? []) {
+            for child in sorted(children[t.id] ?? [], forks: true) {
                 walk(child, depth: depth + 1)
             }
         }

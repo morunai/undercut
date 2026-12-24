@@ -102,6 +102,23 @@ final class TerminalDropTests: XCTestCase {
         XCTAssertEqual(sink.text, "hello")
     }
 
+    /// A tab or sidebar row let go a little too low must not type its id into the shell.
+    func testTheAppsOwnDragsAreNotText() {
+        let (view, sink) = makeView()
+        for payload in [TabDrag.encode(.thread("abc")), ThreadDrag.payload("abc"), GroupDrag.payload("grp_1")] {
+            pasteboard.clearContents()
+            pasteboard.setString(payload, forType: .string)
+            XCTAssertNil(TerminalDrop.text(from: pasteboard), payload)
+            let drag = FakeDrag(pasteboard)
+            XCTAssertEqual(view.draggingEntered(drag), [], payload)
+            XCTAssertFalse(view.performDragOperation(drag), payload)
+        }
+        XCTAssertEqual(sink.sent, [])
+        pasteboard.clearContents()
+        pasteboard.setString("ccx attach", forType: .string)
+        XCTAssertEqual(TerminalDrop.text(from: pasteboard), "ccx attach")
+    }
+
     func testNothingTakesNoDrop() {
         let (view, sink) = makeView()
         pasteboard.setData(Data([1, 2, 3]), forType: NSPasteboard.PasteboardType("dev.ccx.tests.opaque"))

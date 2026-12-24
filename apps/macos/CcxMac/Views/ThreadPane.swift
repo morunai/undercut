@@ -107,7 +107,7 @@ struct ThreadBanners: View {
                 TrustBanner(thread: thread).id(thread.id)
             } else if let p = store.state.pendingPermission(forThread: thread.id) {
                 PermissionBanner(request: p).id(p.id)
-            } else if let q = thread.terminalQuestion(hasPermission: false) {
+            } else if let q = asksBehindTheChat {
                 // No card can answer it (Esc, an expired request): say what it asks and go to the terminal.
                 Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot,
                        title: "Claude is asking in the terminal", detail: q.text) {
@@ -125,7 +125,12 @@ struct ThreadBanners: View {
         (model.store.openElsewhere(thread.id) != nil && { if case .terminal = ThreadPaneContent.of(thread) { true } else { false } }())
             || (thread.awaitingTrust == true && TabExitState.of(thread) == nil)
             || model.store.state.pendingPermission(forThread: thread.id) != nil || model.exitToShow(thread) != nil
-            || thread.terminalQuestion(hasPermission: false) != nil
+            || asksBehindTheChat != nil
+    }
+
+    /// A question only the terminal can answer, while the chat covers it. In the terminal itself it is on screen.
+    private var asksBehindTheChat: PendingInput? {
+        model.showsChat(thread) ? thread.terminalQuestion(hasPermission: false) : nil
     }
 }
 
@@ -284,11 +289,12 @@ private struct ThreadHeader: View {
             }
             if model.store.isPlainShell(thread), TabExitState.of(thread) == nil, !model.offersClaude(in: thread) {
                 Button { model.startClaude(thread.id) } label: {
-                    Label("Start Claude", systemImage: "sparkle").font(.system(size: 11.5, weight: .semibold))
+                    Label(narrow ? "Claude" : "Start Claude", systemImage: "sparkle").font(.system(size: 11.5, weight: .semibold)).fixedSize()
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .controlSize(.small)
                 .help("Run claude in this shell")
+                .accessibilityLabel("Start Claude")
             }
             if !thread.isUnmanaged && thread.canFork != false && !narrow {
                 BarButton(symbol: "arrow.turn.down.right", help: "Fork into a new tab") { model.fork(thread.id) }
@@ -342,7 +348,7 @@ private struct ThreadHeader: View {
     }
 
     /// The history is the terminal's; the chat has no search.
-    private var canFind: Bool { !thread.isUnmanaged && !model.showsChat(thread) }
+    private var canFind: Bool { model.canFind(thread) }
 }
 
 extension AppModel {
@@ -532,7 +538,7 @@ struct TerminalWell: View {
                 }
                 if history.findOpen {
                     FindBar(history: history)
-                        .padding(.top, 10).padding(.trailing, 12)
+                        .padding(.top, 10).padding(.leading, 8).padding(.trailing, 12)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 }
             }

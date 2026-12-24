@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tempDir } from "../testing";
 import {
   type CcxInstallOptions,
@@ -9,6 +9,7 @@ import {
   type DoctorDeps,
   defaultHookBins,
   type ExecLike,
+  ensureLaunchSettings,
   LAUNCHD_LABEL,
   runDoctor,
   SettingsInstaller,
@@ -45,6 +46,7 @@ async function world(
     ...defaultHookBins(),
   };
   await new SettingsInstaller().install(install);
+  ensureLaunchSettings(ccxHome, { binDir: dirname(install.hookBin), userSettingsPath: install.settingsPath });
 
   const table: Record<string, { code: number; stdout: string } | "missing"> = {
     "claude --version": { code: 0, stdout: `${TESTED_CLAUDE_VERSION} (Claude Code)\n` },
@@ -85,6 +87,7 @@ describe("ccx doctor", () => {
     expect(checks.map((c) => c.name)).toEqual([
       "claude",
       "tmux",
+      "launch hooks",
       "hooks",
       "statusline",
       "mcp config",
@@ -121,18 +124,31 @@ describe("ccx doctor", () => {
     expect(byName(await runDoctor(nextTmux.deps)).tmux?.level).toBe("ok");
   });
 
-  test("hooks not installed / outdated", async () => {
+  test("global hooks not installed (the default) / partly / outdated", async () => {
     const w = await world();
     await new SettingsInstaller().uninstall(w.install);
-    const c = byName(await runDoctor(w.deps));
-    expect(c.hooks).toMatchObject({ level: "fail", fix: "ccx install --apply" });
-    expect(c.hooks?.detail).toContain("PermissionRequest");
-    expect(c["mcp config"]?.level).toBe("warn");
-    expect(c.statusline?.level).toBe("warn");
+    const checks = await runDoctor(w.deps);
+    const c = byName(checks);
+    expect(c.hooks).toMatchObject({ level: "info" });
+    expect(c.hooks?.detail).toContain("optional");
+    expect(c.statusline).toBeUndefined();
+    expect(c["CLAUDE.md"]).toBeUndefined();
+    expect(c["launch hooks"]?.level).toBe("ok");
+    expect(checks.filter((x) => x.level === "fail")).toEqual([]);
+    for (const x of checks) expect(x.fix ?? "").not.toMatch(/install-launchd|ccx daemon/);
+
+    const partly = await world();
+    const settingsPath = partly.install.settingsPath as string;
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+    delete settings.hooks.PermissionRequest;
+    writeFileSync(settingsPath, JSON.stringify(settings));
+    const p = byName(await runDoctor(partly.deps));
+    expect(p.hooks).toMatchObject({ level: "warn", fix: "ccx install --apply" });
+    expect(p.hooks?.detail).toContain("PermissionRequest");
 
     const moved = await world();
-    const checks = await runDoctor({ ...moved.deps, install: { ...moved.install, shell: "/bin/zsh" } });
-    expect(byName(checks).hooks?.level).toBe("warn");
+    const outdated = await runDoctor({ ...moved.deps, install: { ...moved.install, shell: "/bin/zsh" } });
+    expect(byName(outdated).hooks?.level).toBe("warn");
   });
 
   test("daemon down or token rejected", async () => {
@@ -181,7 +197,22 @@ describe("ccx doctor", () => {
     expect(linux.calls.some((a) => a[0] === "launchctl")).toBe(false);
     const noPlist = await world();
     const env = { ...noPlist.deps.env, HOME: tempDir("empty-home-") };
-    expect(byName(await runDoctor({ ...noPlist.deps, env })).launchd?.fix).toContain("install-launchd");
+    expect(byName(await runDoctor({ ...noPlist.deps, env })).launchd?.fix).toBe("ccx setup");
+  });
+
+  test("launch hooks: the settings Undercut starts claude with, and every script they run", async () => {
+    const w = await world();
+    const bin = join(tempDir("doctor-bin-"), "it's bin");
+    mkdirSync(bin);
+    for (const name of ["ccx-hook", "ccx-permission-hook", "ccx-statusline"]) writeFileSync(join(bin, name), "");
+    ensureLaunchSettings(w.ccxHome, { binDir: bin, userSettingsPath: w.install.settingsPath });
+    expect(byName(await runDoctor(w.deps))["launch hooks"]).toMatchObject({ level: "ok" });
+    rmSync(join(bin, "ccx-permission-hook"));
+    const gone = byName(await runDoctor(w.deps))["launch hooks"];
+    expect(gone).toMatchObject({ level: "fail", fix: "ccx setup" });
+    expect(gone?.detail).toBe(`missing: ${join(bin, "ccx-permission-hook")}`);
+    rmSync(join(w.ccxHome, "launch-settings.json"));
+    expect(byName(await runDoctor(w.deps))["launch hooks"]).toMatchObject({ level: "warn", fix: "ccx setup" });
   });
 });
 

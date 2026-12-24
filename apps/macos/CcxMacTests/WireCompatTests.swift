@@ -25,7 +25,7 @@ final class WireCompatTests: XCTestCase {
         XCTAssertEqual(known.icon?.kind, "auth")
         XCTAssertEqual(known.icon?.setBy, .user)
         XCTAssertEqual(Fixtures.thread(Fixtures.threadJSON(extra: ["icon": ["kind": "brand-new", "setBy": "claude"]])).icon?.kind, "brand-new")
-        XCTAssertNil(Fixtures.thread(Fixtures.threadJSON(extra: ["icon": ["kind": "auth", "setBy": "team"]])).icon)
+        XCTAssertEqual(Fixtures.thread(Fixtures.threadJSON(extra: ["icon": ["kind": "auth", "setBy": "team"]])).icon?.setBy, .claude)
         XCTAssertNil(Fixtures.thread(Fixtures.threadJSON(extra: ["icon": "auth"])).icon)
     }
 
@@ -50,12 +50,13 @@ final class WireCompatTests: XCTestCase {
         guard case .threadActivity(_, let cleared) = WireCompat.decodeEvent(
             Fixtures.event("thread.activity", payload: ["threadId": "thr_1"], threadId: "thr_1")) else { return XCTFail() }
         XCTAssertNil(cleared)
-        // An activity state this app does not know is treated as "cleared", not as an undecodable event.
+        // An activity state this app does not know shows as done, not as an undecodable event.
         guard case .threadActivity(_, let unknown) = WireCompat.decodeEvent(
-            Fixtures.event("thread.activity", payload: ["threadId": "thr_1", "activity": ["state": "napping"]], threadId: "thr_1")) else {
+            Fixtures.event("thread.activity", payload: ["threadId": "thr_1", "activity": activity.merging(["state": "napping"]) { $1 }], threadId: "thr_1")) else {
             return XCTFail()
         }
-        XCTAssertNil(unknown)
+        XCTAssertEqual(unknown?.state, .done)
+        XCTAssertEqual(unknown?.verb, "Ideating")
     }
 
     func testOpenElsewhereOnThread() {
@@ -70,10 +71,10 @@ final class WireCompatTests: XCTestCase {
     func testSnapshotWithActivitiesAndUnknowns() throws {
         var state = Fixtures.stateJSON(threads: [Fixtures.threadJSON(id: "a", kind: "terminal"), Fixtures.threadJSON(id: "b", kind: "mystery")])
         state["activities"] = [["threadId": "a", "state": "done", "verb": "Brewed", "elapsedSec": 36, "text": "✻ Brewed for 36s", "updatedAt": 1],
-                               ["threadId": "b", "state": "unknown-state"]]
+                               ["threadId": "b", "state": "unknown-state", "verb": "Napped", "text": "x", "updatedAt": 1]]
         let snap = try WireCompat.decodeSnapshot(Fixtures.data(state))
         XCTAssertEqual(snap.threads.map(\.kind), [.terminal, .task])
-        XCTAssertEqual(snap.activities?.count, 1)
+        XCTAssertEqual(snap.activities?.map(\.state), [.done, .done])
         var reduced = DaemonState()
         reduced.load(snap)
         XCTAssertEqual(reduced.activities["a"]?.verb, "Brewed")
@@ -107,13 +108,19 @@ final class WireCompatTests: XCTestCase {
         var newer = state
         newer["threads"] = [Fixtures.threadJSON(status: "pondering", kind: "robot"), Fixtures.threadJSON(id: "b", extra: ["openElsewhere": true])]
         newer["groups"] = [group.merging(["color": "ultraviolet"]) { $1 }]
-        newer["activities"] = [["threadId": "thr_1", "state": "napping"]]
+        newer["activities"] = [["threadId": "thr_1", "state": "napping", "verb": "Napped", "text": "x", "updatedAt": 1]]
         state["pullRequests"] = [["threadId": "thr_1", "pullRequests": [Fixtures.pullRequestJSON()]]]
         newer["pullRequests"] = [["threadId": "thr_1", "pullRequests": [Fixtures.pullRequestJSON(state: "queued")]]]
         newer["projects"] = [Fixtures.projectJSON().merging(["kind": "galaxy"]) { $1 }]
         let activity: [String: Any] = ["threadId": "thr_1", "state": "working", "verb": "Ideating", "text": "✶ Ideating…", "updatedAt": 1, "elapsedSec": 3]
+        // Only values the generated decoders map themselves: this one is decoded at once.
+        var unknowns = state
+        unknowns["threads"] = [Fixtures.threadJSON(extra: ["icon": ["kind": "auth", "setBy": "team"]])]
+        unknowns["activities"] = [activity.merging(["state": "napping"]) { $1 }]
+        unknowns["projects"] = [Fixtures.projectJSON().merging(["kind": "galaxy"]) { $1 }]
+        XCTAssertNoThrow(try JSONDecoder().decode(StateSnapshot.self, from: Fixtures.data(unknowns)))
         let events: [(String, [String: Any])] = [
-            ("snapshot", ["state": state]), ("snapshot", ["state": newer]),
+            ("snapshot", ["state": state]), ("snapshot", ["state": newer]), ("snapshot", ["state": unknowns]),
             ("project.created", ["project": Fixtures.projectJSON()]), ("project.deleted", ["projectId": "prj_1"]),
             ("thread.created", ["thread": thread]), ("thread.updated", ["thread": Fixtures.threadJSON(status: "pondering", kind: "robot")]),
             ("thread.updated", ["thread": Fixtures.threadJSON(extra: ["openElsewhere": NSNull(), "somethingNew": [1, 2]])]),
@@ -121,6 +128,7 @@ final class WireCompatTests: XCTestCase {
             ("thread.status", ["threadId": "thr_1", "status": "pondering"]),
             ("thread.activity", ["threadId": "thr_1", "activity": activity]), ("thread.activity", ["threadId": "thr_1", "activity": NSNull()]),
             ("thread.activity", ["threadId": "thr_1", "activity": ["state": "napping"]]), ("thread.activity", ["threadId": "thr_1"]),
+            ("thread.activity", ["threadId": "thr_1", "activity": activity.merging(["state": "napping"]) { $1 }]),
             ("thread.pullRequests", ["threadId": "thr_1", "pullRequests": [Fixtures.pullRequestJSON(), Fixtures.pullRequestJSON(3, state: "queued")]]),
             ("thread.pullRequests", ["threadId": "thr_1", "pullRequests": []]),
             ("agent.started", ["agent": agent]), ("agent.ended", ["agent": agent.merging(["status": "vanished"]) { $1 }]),
@@ -156,7 +164,7 @@ final class WireCompatTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(decoded, 24)
         XCTAssertTrue(text(WireCompat.decodeMacEvent(Fixtures.event("permission.requested", payload: ["permission": permission])) as Any).contains("1.5"), "compares values, not types")
-        for s in [state, newer] {
+        for s in [state, newer, unknowns] {
             XCTAssertEqual(text(try WireCompat.decodeSnapshot(Fixtures.data(s))), text(try WireCompat.decodeSnapshotNormalized(Fixtures.data(s))))
         }
         // Text cut in the middle of an emoji (the daemon's length limit): both paths agree on it too.

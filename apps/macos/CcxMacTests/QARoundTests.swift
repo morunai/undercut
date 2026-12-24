@@ -307,6 +307,21 @@ final class ThreadHistoryTests: XCTestCase {
         h.close()
     }
 
+    func testATabScrolledBackElsewhereShowsItWhenItIsSeenAgain() async throws {
+        let api = FakeAPI()
+        let h = ThreadHistory(threadId: "thr_1", api: api)
+        await h.refreshPosition()
+        XCTAssertFalse(h.isScrolledBack)
+        h.isShown = false
+        api.scrollResult = Fixtures.position(live: false, offset: 40)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(polls(api), 1, "not read while nobody sees it")
+        h.isShown = true
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(h.isScrolledBack, "Jump to Live is offered")
+        h.isShown = false
+    }
+
     /// Hidden and shown again while a read was under way: the stopped poll must not make room for a second one.
     func testStoppingAndStartingLeavesOnePoll() async throws {
         let api = FakeAPI()
@@ -467,6 +482,11 @@ final class PresentationRulesTests: XCTestCase {
             "problems": [["code": "tailscale_missing", "message": "Tailscale is not installed"]]])
         let advice = PairingModel.advice(r)
         XCTAssertEqual(advice.first?.action, .downloadTailscale)
+        let withoutCommand = Fixtures.decode(PairingReachability.self, [
+            "ok": false, "listening": ["127.0.0.1", "100.64.0.1"], "hosts": [],
+            "tailscale": ["enabled": true, "installed": false, "running": true, "ips": ["100.64.0.1"], "listening": true],
+            "problems": []])
+        XCTAssertEqual(PairingModel.advice(withoutCommand).first?.title, "Tailscale's command is missing")
         XCTAssertNotNil(PairingModel.qrImage("ccx-pair:v1:abc", size: 150))
     }
 
@@ -564,5 +584,93 @@ final class NotifierTests: XCTestCase {
         ask("prm_3", "ExitPlanMode", ["plan": "# Move the cart"])
         XCTAssertEqual(n.posted.last?.title, "Claude proposes a plan")
         XCTAssertEqual(n.posted.last?.body, "Fix login")
+    }
+
+    func testAllowOnceIsOfferedOnlyForARequestTheNotificationSaysWhole() {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        let n = Notifier()
+        n.isWindowKey = { false }
+        func ask(_ id: String, _ tool: String, _ input: [String: Any], summary: String) {
+            let p = Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": "thr_1", "toolName": tool, "toolInput": input,
+                                                             "summary": summary, "inputDigest": "d", "status": "pending", "createdAt": 1, "expiresAt": 2])
+            n.handle(.daemon(.permission(p)), statusBefore: nil, store: store)
+        }
+        ask("prm_1", "Bash", ["command": "ls"], summary: "Bash: ls")
+        XCTAssertEqual(n.posted.last?.category, Notifier.permissionCategory)
+        ask("prm_2", "Bash", ["command": "ls", "dangerouslyDisableSandbox": true], summary: "Bash: ls")
+        XCTAssertNil(n.posted.last?.category, "outside the sandbox: not what the line says")
+        ask("prm_3", "Bash", ["command": "ls", "run_in_background": true], summary: "Bash: ls")
+        XCTAssertNil(n.posted.last?.category)
+        let long = String(repeating: "a", count: 300)
+        ask("prm_4", "Bash", ["command": long], summary: "Bash: " + long.prefix(200))
+        XCTAssertNil(n.posted.last?.category, "the summary is cut")
+        ask("prm_5", "mcp__x__y", ["repo": "acme/shop", "number": 4], summary: "mcp__x__y")
+        XCTAssertNil(n.posted.last?.category, "only the tool's name is said")
+        XCTAssertEqual(n.posted.count, 5)
+    }
+
+    func testARequestThatRanOutWhileClaudeStillWaitsLeavesAPlainNotification() {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(try! WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON(threads: [
+            Fixtures.threadJSON(status: "needs_input"), Fixtures.threadJSON(id: "thr_2", title: "Docs")]))))
+        let n = Notifier()
+        n.isWindowKey = { false }
+        func permission(_ id: String, _ thread: String, _ status: String) -> PermissionRequest {
+            Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": thread, "toolName": "Bash", "toolInput": [:],
+                                                     "inputDigest": "d", "status": status, "createdAt": 1, "expiresAt": 2])
+        }
+        n.handle(.daemon(.permission(permission("prm_1", "thr_1", "pending"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_1", "thr_1", "expired"))), statusBefore: nil, store: store)
+        XCTAssertEqual(n.withdrawn, ["perm-prm_1"], "Allow and Deny could only fail now")
+        XCTAssertEqual(n.posted.map(\.title), ["Claude wants to use Bash", "Fix login needs your input"])
+        XCTAssertNil(n.posted.last?.category)
+        // Answered in the terminal, or its thread went on: nothing takes its place.
+        n.handle(.daemon(.permission(permission("prm_2", "thr_1", "pending"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_2", "thr_1", "cancelled"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_3", "thr_2", "pending"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_3", "thr_2", "expired"))), statusBefore: nil, store: store)
+        XCTAssertEqual(n.posted.filter { $0.kind == .needsInput }.count, 1)
+    }
+
+    func testADeletedThreadTakesItsNotificationsWithIt() {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        let n = Notifier()
+        n.isWindowKey = { false }
+        func permission(_ id: String, _ thread: String) -> PermissionRequest {
+            Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": thread, "toolName": "Bash", "toolInput": [:],
+                                                     "inputDigest": "d", "status": "pending", "createdAt": 1, "expiresAt": 2])
+        }
+        n.handle(.daemon(.permission(permission("prm_1", "thr_1"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_2", "thr_2"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.threadRemoved(id: "thr_1")), statusBefore: nil, store: store)
+        XCTAssertEqual(n.withdrawn, ["perm-prm_1", "input-thr_1", "done-thr_1"])
+        n.reloaded(from: store.state.current, store: store)
+        XCTAssertEqual(n.withdrawn.filter { $0.hasPrefix("perm-") }, ["perm-prm_1", "perm-prm_2"], "the other thread's only when it is answered")
+    }
+
+    func testAnAnsweredPermissionIsWithdrawnOnceNotAtEveryReload() {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        let n = Notifier()
+        n.isWindowKey = { false }
+        func permission(_ id: String, _ status: String) -> PermissionRequest {
+            Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": "thr_1", "toolName": "Bash", "toolInput": [:],
+                                                     "inputDigest": "d", "status": status, "createdAt": 1, "expiresAt": 2])
+        }
+        for id in ["prm_1", "prm_2", "prm_3"] { n.handle(.daemon(.permission(permission(id, "pending"))), statusBefore: nil, store: store) }
+        XCTAssertEqual(n.posted.count, 3)
+        // Answered while the Mac slept: the new state has none of them.
+        n.reloaded(from: store.state.current, store: store)
+        XCTAssertEqual(Set(n.withdrawn.filter { $0.hasPrefix("perm-") }), ["perm-prm_1", "perm-prm_2", "perm-prm_3"])
+        let once = n.withdrawn.count
+        n.reloaded(from: store.state.current, store: store)
+        n.reloaded(from: store.state.current, store: store)
+        XCTAssertEqual(n.withdrawn.count, once, "not again at every reconnect")
     }
 }

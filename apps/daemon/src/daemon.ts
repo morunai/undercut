@@ -23,7 +23,7 @@ import { FullDiskAccess } from "./access/helper";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
-import { LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
+import { findTailscale, LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
 import { servesDaemonPort, TailscaleWhois, tailscaleJsonRunner } from "./config/whois";
 import { CcxError } from "./errors";
 import { InMemoryEventBus } from "./events";
@@ -261,6 +261,14 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
           log("launch settings not refreshed; claude starts with the previous ones", err);
         }
       }
+      // Back if something removed it (`ccx uninstall --apply`, by hand): claude is passed its path.
+      if (opts.mcp !== false) {
+        try {
+          mcpConfig = ensureMcpConfig(config.home);
+        } catch (err) {
+          log("MCP config not refreshed", err);
+        }
+      }
       return launchContext();
     };
     const claudeSettings = new ClaudeSettings(config.home, log);
@@ -432,6 +440,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
       // A completed turn proves claude is signed in (settings-based keys, helpers, anything not readable here).
       onTurnCompleted: () => prerequisites.verifySignIn(),
+      onTurnFailed: (threadId, text, at) => threads.turnFinished(threadId, text, at, true),
       recheckTurn,
       store,
       bus,
@@ -538,7 +547,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       reachability: () =>
         checkReachability({
           enabled: env.CCX_TAILSCALE !== "off",
-          installed: Bun.which(config.tailscale.bin) !== null,
+          installed: findTailscale(config.tailscale.bin) !== undefined,
           run: tsRun,
           listening: listening(),
         }),

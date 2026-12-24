@@ -277,4 +277,17 @@ describe("reachability", () => {
     expect(await codes({ run: async () => ({ BackendState: "Stopped" }) })).toEqual(["tailscale_stopped"]);
     expect(await codes({ run: async () => status })).toEqual(["tailscale_not_listening"]);
   });
+
+  test("listening on Tailscale without a CLI to check the phone is not ok, and adds no new problem code", async () => {
+    const r = await checkReachability({
+      enabled: true,
+      installed: false,
+      run: async () => undefined,
+      listening: ["127.0.0.1", "100.64.0.7"],
+      interfaces: ifaces,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.problems).toEqual([]);
+    expect(r.tailscale).toMatchObject({ installed: false, listening: true });
+  });
 });
