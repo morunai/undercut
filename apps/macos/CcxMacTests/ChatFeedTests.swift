@@ -178,7 +178,7 @@ final class ChatFeedTests: XCTestCase {
         XCTAssertEqual(ChatPage(rows: Array(feed.rows.suffix(3)), firstShown: nil, height: 600).shown.count, 3)
 
         // The reader scrolls up before anything is added, or in the middle of it.
-        for readerLeaves in [nil, 60, 215] {
+        for readerLeaves in [nil, 60, 165, 190, 215, 240, 270] {
             let api = FakeAPI()
             api.snapshot = PerformanceTests.state(threads: 2, agents: 0)
             api.transcriptPages = [nil: TranscriptPage(agentID: nil, messages: PerformanceTests.messages(0..<400), nextCursor: nil, sessionID: "s", threadID: "thr_1")]

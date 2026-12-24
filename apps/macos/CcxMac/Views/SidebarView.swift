@@ -26,6 +26,8 @@ struct SidebarView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 10)
             SidebarList()
+            // This Mac's app is the one that is updated: not in another Mac's window.
+            if model.remote == nil { UpdateNotice() }
             SidebarFooter()
         }
         .background {
@@ -787,6 +789,13 @@ private struct SidebarFooter: View {
                 .foregroundStyle(SB.faint2)
                 .lineLimit(1)
                 .help(model.daemon.runningVersion.map { "\(Brand.name)'s background service \($0)" } ?? "")
+            if let remote = model.remote, model.daemon.remoteIsOlder {
+                Text("Older version")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.ccxStatusNeedsInputFg)
+                    .lineLimit(1)
+                    .help("\(remote.name) runs an older \(Brand.name) than this Mac. Update it there to get the same fixes.")
+            }
             Spacer(minLength: 4)
             UsageButton()
             Button { model.addProject() } label: {

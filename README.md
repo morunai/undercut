@@ -183,6 +183,11 @@ xattr -dr com.apple.quarantine /Applications/ccx.app
 
 The app bundles the daemon, so Bun is not needed. You still need `tmux`, `git` and Claude Code.
 
+Later versions come from inside the app: it asks GitHub every few hours and shows a newer one in the sidebar, or choose
+**Check for Updates…** in the app menu. Nothing is installed until you click **Update**. The app then downloads the DMG,
+compares it with the checksum GitHub lists, replaces itself and opens again. Your sessions keep running. To stop it from
+looking, turn off **Look for new versions** in Settings → Background Service.
+
 ## Build from source
 
 ```sh

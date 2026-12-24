@@ -132,6 +132,10 @@ enum Automation {
             guard model.config.isIsolated, parts.count == 3,
                   parts[1] == String(ProcessInfo.processInfo.processIdentifier) else { return }
             run(parts[2], model: model)
+        case "update-check":
+            if model.config.isIsolated { Task { await AppUpdates.shared.check(asked: true) } }
+        case "update-install":
+            if model.config.isIsolated { Task { await AppUpdates.shared.install() } }
         case "toggle-chat":
             if model.config.isIsolated, let t = model.activeThread { model.toggleChat(t) }
         case "chat-draft", "chat-submit":

@@ -14,7 +14,10 @@ struct CcxMacApp: App {
         _model = State(initialValue: model)
         // Started here, not by its window: macOS may bring back only another Mac's window, and this Mac's
         // notifications, Dock badge and service must not wait for its own to be opened.
-        Task { @MainActor in model.start() }
+        Task { @MainActor in
+            model.start()
+            if !AppModel.isUnitTestHost { AppUpdates.shared.start() }
+        }
     }
 
     var body: some Scene {
@@ -80,6 +83,9 @@ struct AppCommands: Commands {
     private var here: AppModel? { Self.target(focused: focused, main: main, key: NSApp.keyWindow) }
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { Task { await UpdateCommand.run() } }.disabled(AppUpdates.shared.isBusy)
+        }
         CommandGroup(after: .appSettings) {
             Button("Pair Device…") {
                 // This Mac's sheet, in this Mac's window (brought forward, not left behind another Mac's window).

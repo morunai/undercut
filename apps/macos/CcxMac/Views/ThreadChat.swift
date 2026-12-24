@@ -211,16 +211,20 @@ final class ChatGlide {
         task = nil
     }
 
-    /// Adds rows above and lays them out; when this returns the chat is at its end again, or the reader where they were.
-    func add(atEnd: Bool, _ rows: () -> Void) {
+    /// Rows are being added above.
+    private(set) var isAdding = false
+
+    /// Adds rows above and lays them out; when this returns the reader, or the end, is where it was in the window. Moved here
+    /// and not by SwiftUI: a scroll it is asked for can come late, over one of the reader's own.
+    func add(_ rows: () -> Void) {
         guard let view, let document = view.documentView else { return rows() }
         let before = document.frame.height, top = top
+        isAdding = true
         rows()
-        for _ in 0..<6 where document.frame.height == before || atEnd && !isAtEnd { view.window?.contentView?.layoutSubtreeIfNeeded() }
-        if !atEnd {
-            view.contentView.scroll(to: NSPoint(x: 0, y: top + document.frame.height - before))
-            view.reflectScrolledClipView(view.contentView)
-        }
+        for _ in 0..<6 where document.frame.height == before { view.window?.contentView?.layoutSubtreeIfNeeded() }
+        view.contentView.scroll(to: NSPoint(x: 0, y: top + document.frame.height - before))
+        view.reflectScrolledClipView(view.contentView)
+        isAdding = false
         isHeading = false
     }
 
@@ -344,9 +348,9 @@ private struct ChatColumn: View {
         let glide = ChatGlide()
         /// The newest row drawn so far: rows behind it have just arrived.
         var newest: String?
-        /// Rows added above the ones it opened with: the first one, whether the reader was at the end and where, and the height
-        /// with them. SwiftUI may tell of them only after the reader has scrolled on.
-        var added: (first: String, atEnd: Bool, from: CGFloat, height: CGFloat)?
+        /// Rows added above the ones it opened with: the first one, and the height with them. SwiftUI may tell of them only
+        /// after the reader has scrolled on.
+        var added: (first: String, height: CGFloat, isSeen: Bool)?
     }
 
     /// An agent's transcript is one turn: it stays as it is.
@@ -406,9 +410,10 @@ private struct ChatColumn: View {
             let heading = scroll.glide.isRunning || scroll.glide.isHeading
             if !scroll.glide.isRunning { scroll.glide.isHeading = false }
             let isAdded = new.contentHeight == scroll.added?.height && new.viewport == old?.viewport
-            // The same height later on comes from something else (the pane got narrower again).
-            if !isAdded { scroll.added?.height = .nan }
-            guard !end.isOpening, !isAdded, new.shouldFollow(from: old, gliding: heading) else {
+            // Once told of, the same height later on comes from something else (the pane got narrower again). Not before: heights
+            // from on the way there may be told of first.
+            if isAdded { scroll.added?.isSeen = true } else if scroll.added?.isSeen == true { scroll.added = nil }
+            guard !end.isOpening, !isAdded, !scroll.glide.isAdding, new.shouldFollow(from: old, gliding: heading) else {
                 if new.isFarFromEnd, !scroll.glide.isRunning, !end.isAway {
                     end.hasNews = false
                     end.isAway = true
@@ -429,9 +434,7 @@ private struct ChatColumn: View {
         }
         .onChange(of: shown.first?.id, initial: true) { old, new in
             firstShown = new
-            if let added = scroll.added, new == added.first {
-                if added.atEnd, scroll.glide.top == added.from { goToEnd(gliding: false) }
-            } else if let old, shown.contains(where: { $0.id == old }) {
+            if scroll.added?.first != new, let old, shown.contains(where: { $0.id == old }) {
                 proxy.scrollTo(old, anchor: .top)
             }
         }
@@ -446,17 +449,17 @@ private struct ChatColumn: View {
             let rows = rows
             let page = ChatPage(rows: rows, firstShown: firstShown)
             guard page.earlier != nil, page.shown.count < ChatPage.limit else { return }
-            let atEnd = scroll.position?.atBottom == true && scroll.glide.isAtEnd, top = scroll.glide.top
-            if !atEnd {
+            if !scroll.glide.isAtEnd {
+                let top = scroll.glide.top
                 // Never under a hand that scrolls.
                 try? await Task.sleep(for: .milliseconds(200))
                 if Task.isCancelled { return }
                 if scroll.glide.top != top { continue }
             }
             let first = rows[max(0, page.shown.startIndex - ChatPage.step)].id
-            scroll.added = (first, atEnd, top, .nan)
+            scroll.added = (first, .nan, false)
             // All of it in one go: a scroll of the reader hardly falls in between.
-            scroll.glide.add(atEnd: atEnd) { firstShown = first }
+            scroll.glide.add { firstShown = first }
             scroll.added?.height = scroll.glide.height
             try? await Task.sleep(for: .milliseconds(24))
         }

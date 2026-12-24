@@ -343,6 +343,11 @@ CI runs `gitleaks` on the repo, plus a fixture linter that fails on `/Users/(?!u
 - Renovate or Dependabot PRs are reviewed like any other PR. No automerge.
 - No Tauri auto-updater in v1 (local builds). The launchd plist is in `~/Library/LaunchAgents`, mode 0644, and points to an absolute daemon path that other users cannot write.
 
+**App updates (2026-12).** The Mac app asks `api.github.com` for the latest release every six hours (a setting turns this
+off) and installs one only on a click. It accepts only files of this repository over HTTPS, with the SHA-256 that GitHub
+lists, the app's bundle id and the announced version. The build has no Developer ID, so nothing proves who made it beyond
+GitHub's word: whoever can publish a release there can offer an update. That is why it is never installed by itself.
+
 ## 5. Consequences
 
 - **Good (if H1/H2 are accepted):** a stolen local token is worthless off the Mac and cannot approve anything. A stolen phone token is worthless from any other node. Every approval can be traced to a device. MCP fan-out is bounded.

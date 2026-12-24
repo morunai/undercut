@@ -100,6 +100,10 @@ open build/DerivedData/Build/Products/Release/ccx.app
 - It is ad-hoc signed. A copy you built yourself opens normally. A downloaded copy is blocked on first launch: open it
   once, then choose **Open Anyway** in System Settings → Privacy & Security, or run
   `xattr -dr com.apple.quarantine /Applications/ccx.app`.
+- A newer version is offered in the sidebar and under **Check for Updates…** (app menu), for a copy in /Applications or
+  ~/Applications. It is installed only when you click **Update**: the app downloads it, compares it with the checksum
+  GitHub lists, replaces itself and opens again. Sessions keep running. Off: Settings → Background Service → **Look for
+  new versions**.
 - Daemon not running? The app says "Undercut's background service isn't running" and reconnects by itself when it
   comes back.
 
@@ -332,8 +336,9 @@ terminal text is streamed and drawn here, so it stays sharp and light on the net
    **Other Macs** in the app menu.
 
 That window works like the app on that Mac: sidebar, tabs, split, drawer terminals, chat, permissions, usage meters.
-Menus and shortcuts act on the window in front. The sidebar footer shows that Mac's name and the round trip. Closing
-the window disconnects; everything keeps running there.
+Menus and shortcuts act on the window in front. The sidebar footer shows that Mac's name and the round trip, and
+**Older version** when Undercut there is behind this Mac's: update it on that Mac. Closing the window disconnects;
+everything keeps running there.
 
 Files:
 - **Drop files** on a terminal, or paste copied files or an image (⌘V; ⌃V in Claude Code): they are sent to that Mac

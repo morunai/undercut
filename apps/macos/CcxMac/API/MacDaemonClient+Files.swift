@@ -2,16 +2,19 @@ import Foundation
 
 /// Another Mac's files, through its daemon (`files` capability): uploads for drops and pastes, folders for Add Project.
 extension MacDaemonClient {
-    /// Send a local file to the daemon's Mac (`POST /v1/uploads`); returns its path there.
-    func upload(_ file: URL, name: String? = nil, threadId: String?,
+    /// Send a local file to the daemon's Mac (`POST /v1/uploads`); returns its path there. `onKeptConnection`: over one the
+    /// client has open, if any; it still works when a new one can't be made (a name that doesn't resolve, a changed route).
+    func upload(_ file: URL, name: String? = nil, threadId: String?, onKeptConnection: Bool = false,
                 progress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> String {
         var query = [URLQueryItem(name: "name", value: name ?? file.lastPathComponent)]
         if let threadId { query.append(URLQueryItem(name: "threadId", value: threadId)) }
         var req = try makeUploadRequest(query: query)
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
-        let session = uploadSessionOverride ?? Self.makeUploadSession(bytes: size)
-        defer { if uploadSessionOverride == nil { session.finishTasksAndInvalidate() } }
+        req.timeoutInterval = Self.uploadTimeout(bytes: size)
+        let own = onKeptConnection || uploadSessionOverride != nil ? nil : Self.makeUploadSession(bytes: size)
+        let session = uploadSessionOverride ?? own ?? self.session
+        defer { own?.finishTasksAndInvalidate() }
         let (data, response) = try await session.upload(for: req, fromFile: file, delegate: progress.map(UploadProgress.init))
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
