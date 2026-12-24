@@ -198,6 +198,7 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertTrue(model(mac("mac-1")).chatThreads == ["thr_remote"])
     }
 
+    #if DEBUG
     /// Another Mac that sleeps is out of reach: its window does not say that a background service hangs.
     func testAnotherMacThatStopsAnsweringIsNotCalledAStalledService() async {
         let defaults = scratchDefaults()
@@ -220,6 +221,7 @@ final class RemoteMacTests: XCTestCase {
             await run.value
         }
     }
+    #endif
 
     /// Removed on the other Mac: said at the first refused request, not after the address was blocked for retrying.
     func testAKeyTheOtherMacRefusesMeansThisMacWasRemoved() async {
