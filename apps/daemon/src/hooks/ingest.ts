@@ -584,6 +584,7 @@ export class DaemonHookIngest implements HookIngest {
     } catch (err) {
       this.deps.log?.("interrupting agents failed", err);
     }
+    this.liveText.drop(thread.id);
     // /clear and /branch end the session but not the claude process.
     if (reason === "clear" || reason === "resume") return;
     const current = store.getThread(thread.id);
@@ -618,7 +619,11 @@ export class DaemonHookIngest implements HookIngest {
       // D16: a real prompt means any open card of the main agent was answered in the terminal.
       this.deps.permissions?.cancelForSession(sid, "answered_in_terminal", { agentId: null });
       if (this.deps.store.getThread(thread.id)?.status === "working") this.midTurn.add(thread.id);
-      else this.midTurn.delete(thread.id);
+      else {
+        this.midTurn.delete(thread.id);
+        // A reply cut off in the turn before got no Stop: it is not the one being written now.
+        this.liveText.drop(thread.id);
+      }
       this.setStatus(thread.id, "working");
       // The first prompt titles a thread that still has its placeholder ("New thread", "Terminal").
       if (prompt && !thread.unmanaged && !p.agent_id)

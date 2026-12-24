@@ -913,6 +913,14 @@ describe("live text (MessageDisplay)", () => {
     // Interrupted: no Stop comes.
     store.updateThread("thr_a", { status: "idle" });
     expect(ingest.liveReplies()).toEqual([]);
+    // The next turn starts with tools: the reply that was cut off is not being written again.
+    await hook("UserPromptSubmit", { prompt: "do it differently" });
+    expect(thread()?.status).toBe("working");
+    expect(ingest.liveReplies()).toEqual([]);
+    // A message sent while Claude writes does not cut its reply off.
+    await hook("MessageDisplay", { ...line, message_id: "m2", final: false });
+    await hook("UserPromptSubmit", { prompt: "and this" });
+    expect(ingest.liveReplies().map((p) => p.messageId)).toEqual(["m2"]);
     ingest.close();
   });
 
