@@ -996,6 +996,8 @@ const PROJECT_DIR = /^prj_[0-9a-hjkmnp-tv-z]{26}$/;
 const THREAD_DIR = /^thr_[0-9a-hjkmnp-tv-z]{26}$/;
 /** hooks/exports.ts exportFileStem: `2026-12-15T01-23-45-678Z.md`, `…-1.md` for a collision. */
 const EXPORT_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(-\d{1,3})?\.md$/;
+/** A long prompt (threads/launch.ts): `<thread id>-<uuid>`. */
+const PROMPT_FILE = /^thr_[0-9a-hjkmnp-tv-z]{26}-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** What zsh writes into ccx's ZDOTDIR (`$CCX_HOME/shell/zsh`): history (/etc/zshrc's HISTFILE), completion dumps. */
 const ZSH_STATE = /^\.(zsh_history|zcompdump.*|zsh_sessions)$/;
 
@@ -1020,8 +1022,8 @@ function isRegularFile(path: string): boolean {
 /**
  * Delete ccx's data, only in a $CCX_HOME ccx provably owns (its marker file, or its database and token) and never
  * a protected root ($HOME, /, a top-level folder). Only files in the exact layout ccx writes: known top-level
- * files, `logs/<name>.log`, `exports/<prj_id>/<thr_id>/<timestamp>.md`, `uploads/<group>/<ms>-<hex>/<name>`, and
- * zsh's state in ccx's own ZDOTDIR.
+ * files, `logs/<name>.log`, `exports/<prj_id>/<thr_id>/<timestamp>.md`, `uploads/<group>/<ms>-<hex>/<name>`,
+ * `prompts/<thr_id>-<uuid>`, and zsh's state in ccx's own ZDOTDIR.
  * A symlink is never followed (a symlinked `logs` or `exports` is left alone); directories only when empty,
  * $CCX_HOME last.
  */
@@ -1078,6 +1080,12 @@ function purgeData(ccxHome: string, home: string, notes: string[]): StepStatus {
       rmEmptyDir(gdir, notes);
     }
     rmEmptyDir(uploads, notes);
+  }
+  // Long prompts on their way to a claude (threads/launch.ts); one that never started leaves its file.
+  const prompts = join(dir, "prompts");
+  if (isRealDir(prompts)) {
+    for (const name of readdirSafe(prompts)) if (PROMPT_FILE.test(name)) rm(join(prompts, name));
+    rmEmptyDir(prompts, notes);
   }
   // Terminal tabs: zsh state in ccx's ZDOTDIR (the generated wrapper files went with uninstall).
   const shell = join(dir, "shell");

@@ -647,6 +647,8 @@ describe("ccx setup", () => {
     writeFileSync(join(upload, "IMG_0001.jpg"), "x");
     mkdirSync(join(w.ccxHome, "uploads", "drops", "1766000000001-0123abcd"), { recursive: true });
     writeFileSync(join(w.ccxHome, "uploads", "drops", "1766000000001-0123abcd", "notes.md"), "x");
+    mkdirSync(join(w.ccxHome, "prompts"));
+    writeFileSync(join(w.ccxHome, "prompts", `thr_${"b".repeat(26)}-${crypto.randomUUID()}`), "a long prompt");
     writeFileSync(join(w.ccxHome, "claude-launch.json"), "{}");
     writeFileSync(join(w.ccxHome, "launch-statusline.cmd"), "");
     const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
