@@ -637,7 +637,8 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
                 drop()
                 connect()
             }
-        } else if canReattach, mayReattach() {
+        } else if canReattach, mayReattach() || link == .ready {
+            // `.ready`: it was let go in `suspend()`; also an ended thread's, which shows what restarts in it.
             reattach.startOver()
             if case .ended = link { link = .reattaching }
             connect()
