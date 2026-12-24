@@ -5,7 +5,8 @@ import UIKit
 /// The keys a phone keyboard lacks, in a row on top of it. Paste and hide-the-keyboard stay in place, the rest scrolls.
 final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
     enum Key: String, CaseIterable {
-        case escape, control, up, down, tab, shiftTab, left, right, slash, pipe, tilde
+        // The four arrows are in sight without scrolling, also on the narrowest iPhone.
+        case escape, left, up, down, right, control, tab, shiftTab, slash, pipe, tilde
 
         /// What it types. Control itself changes the next key instead; of these keys only the arrows and the slash have a
         /// control version.
@@ -76,6 +77,8 @@ final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
     private weak var terminal: TerminalView?
     private var control: UIButton?
     private var repeating: Task<Void, Never>?
+    /// The held key has typed on its own.
+    private var repeated = false
 
     var enableInputClicksWhenVisible: Bool { true }
 
@@ -93,7 +96,7 @@ final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
                 _ = self?.terminal?.resignFirstResponder()
             },
         ])
-        let scroll = UIScrollView()
+        let scroll = KeyRow()
         scroll.showsHorizontalScrollIndicator = false
         scroll.addSubview(keys)
         for row in [keys, fixed] {
@@ -147,15 +150,24 @@ final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
         }
     }
 
+    /// Typed when let go, or on its own once held: a drag that starts on the key scrolls the row instead.
     private func startRepeating(_ key: Key) {
-        press(key)
+        stopRepeating()
+        repeated = false
         repeating = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(450))
             while !Task.isCancelled {
+                self?.repeated = true
                 self?.press(key)
                 try? await Task.sleep(for: .milliseconds(90))
             }
         }
+    }
+
+    private func letGo(_ key: Key) {
+        let typed = repeated
+        stopRepeating()
+        if !typed { press(key) }
     }
 
     private func stopRepeating() {
@@ -173,7 +185,8 @@ final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
         }
         let b = button(symbol: key.symbol, label: key.label, identifier: "terminal.key.\(key.rawValue)", action: nil)
         b.addAction(UIAction { [weak self] _ in self?.startRepeating(key) }, for: .touchDown)
-        b.addAction(UIAction { [weak self] _ in self?.stopRepeating() }, for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+        b.addAction(UIAction { [weak self] _ in self?.letGo(key) }, for: .touchUpInside)
+        b.addAction(UIAction { [weak self] _ in self?.stopRepeating() }, for: [.touchUpOutside, .touchCancel, .touchDragExit])
         return b
     }
 
@@ -201,6 +214,11 @@ final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
         b.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         return b
     }
+}
+
+/// A drag that starts on a key scrolls the row; the key lets go of it.
+private final class KeyRow: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool { true }
 }
 
 /// A key's capsule with the thin edge of the project chips: brightest at the top.

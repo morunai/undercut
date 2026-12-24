@@ -174,6 +174,23 @@ final class ComposerUITests: XCTestCase {
         screenshot(app, "long-draft")
     }
 
+    /// A permission card that comes while you write takes the keyboard's room; the draft stays.
+    @MainActor
+    func testACardThatComesWhileYouWriteClosesTheKeyboard() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ccxMockScript", "demo", "-ccxScreen", "thread", "-ccxThread", "thr_ios_shell",
+                               "-ccxNoNotificationPrompt", "YES"]
+        app.launch()
+        XCTAssertTrue(app.element("composer.field").waitForExistence(timeout: 10))
+        write(app, "and the icon")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(app.element("permission.allow").waitForExistence(timeout: 40))
+        wait(for: app.keyboards.firstMatch, "exists == false", timeout: 5)
+        wait(for: app.element("permission.allow"), "hittable == true", timeout: 5)
+        XCTAssertEqual(app.element("composer.field").value as? String, "and the icon")
+        screenshot(app, "card-while-writing")
+    }
+
     @MainActor
     func testATapInTheChatClosesTheKeyboard() {
         let app = launch("thr_ci_triage", ["-ccxChatTop", "YES"])

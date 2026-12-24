@@ -31,14 +31,15 @@ struct ChatTranscriptView: View {
 
     var body: some View {
         let feed = store.feed(threadId: threadId, agentId: agentId)
-        let rows = TurnFold.rows(feed.rows, working: agentId != nil || running.isOpen(store.isTurnOpen(threadId), atEnd: atBottom),
-                                 open: folds.ids)
+        let working = agentId != nil || running.isOpen(store.isTurnOpen(threadId), atEnd: atBottom)
+        let rows = TurnFold.rows(feed.rows, working: working, open: folds.ids)
         ScrollViewReader { proxy in
             ScrollView {
                 // Not lazy: a lazy stack guesses the heights of rows it has not built, and with a few very long messages among
                 // short ones the chat was at times in empty room behind its end.
                 VStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
-                    let shown = router.chatStartsAtTop ? rows[...] : rows.suffix(window)
+                    let shown = router.chatStartsAtTop ? rows[...]
+                        : Self.latest(window, of: rows, folded: { TurnFold.rows(feed.rows, working: working) }, open: folds.ids)
                     if shown.count < rows.count {
                         ProgressView()
                             .frame(maxWidth: .infinity)
@@ -68,12 +69,13 @@ struct ChatTranscriptView: View {
                 .padding(.horizontal, ChatStyle.margin)
                 .padding(.top, CCXSpace.s12)
                 .padding(.bottom, CCXSpace.s8)
+                // Under the rows' own taps: Copy, Show More and a code block's buttons keep the keyboard.
+                .contentShape(.rect)
+                .onTapGesture {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
             }
             .scrollDismissesKeyboard(.interactively)
-            // Beside the rows' own taps.
-            .simultaneousGesture(TapGesture().onEnded {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            })
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
@@ -162,6 +164,14 @@ struct ChatTranscriptView: View {
             await store.loadTranscript(threadId: threadId, agentId: agentId)
         }
         .showsTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
+    }
+
+    /// The last `count` rows counted as if every turn were folded, with the open ones unfolded: opening a turn's work does
+    /// not push its fold line, or anything above it, out of what is built.
+    static func latest(_ count: Int, of rows: [ChatRowBox], folded: () -> [ChatRowBox], open: Set<String>) -> ArraySlice<ChatRowBox> {
+        guard !open.isEmpty, rows.count > count, let first = folded().suffix(count).first,
+              let start = rows.lastIndex(where: { $0.id == first.id }) else { return rows.suffix(count) }
+        return rows[start...]
     }
 
     /// More rows come in above `first`, which was at the top: it stays there instead of being pushed out of sight.
@@ -517,12 +527,14 @@ private struct UserBubble: View {
         } else {
             VStack(alignment: .trailing, spacing: CCXSpace.s8) {
                 let sent = SentAttachments(message.text ?? "")
+                // The picture is shown above: not Claude Code's "[Image #1]" for it too.
+                let shown = message.images?.isEmpty == false ? SentAttachments.withoutImageMarks(sent.text) : sent.text
                 MessageImages(message: message, alignment: .trailing)
                 SentFileChips(files: sent.files)
-                if !sent.text.isEmpty {
-                    Clamped(height: 176, foldFrom: 352, isLong: sent.text.count > 600, more: "Show Full Message", button: .trailing,
+                if !shown.isEmpty {
+                    Clamped(height: 176, foldFrom: 352, isLong: shown.count > 600, more: "Show Full Message", button: .trailing,
                             isOpen: folds.ids.contains(message.uuid), toggle: { folds.toggle(message.uuid) }) {
-                        Text(LinkText.attributed(sent.text))
+                        Text(LinkText.attributed(shown))
                             .font(ChatStyle.body)
                             .foregroundStyle(Color.ccxTextPrimary)
                             .tint(Color.ccxTextLink)
@@ -630,13 +642,28 @@ private struct AssistantText: View {
     let message: TranscriptMessage
 
     var body: some View {
-        // No .textSelection: it would switch off the inline-code renderer. Long press copies instead.
-        MarkdownText(text: message.text ?? "")
-            .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text ?? "" }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("chat.assistant")
+        VStack(alignment: .leading, spacing: CCXSpace.s4) {
+            // No .textSelection: it would switch off the inline-code renderer. Long press copies instead.
+            MarkdownText(text: message.text ?? "")
+                .contextMenu {
+                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text ?? "" }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat.assistant")
+            if message.truncated == true { ShownInPart() }
+        }
+    }
+}
+
+/// Under a text your Mac cut short (over 32,768 characters): it does not just end there.
+struct ShownInPart: View {
+    var what = "message"
+
+    var body: some View {
+        Text("Long \(what), shown in part")
+            .font(ChatStyle.meta)
+            .foregroundStyle(ChatStyle.muted)
+            .accessibilityIdentifier("chat.shownInPart")
     }
 }
 

@@ -56,8 +56,10 @@ struct TerminalKeyBarTests {
         #expect(typed == 1)
         control.sendActions(for: .primaryActionTriggered)
         try #require(find("terminal.key.left", in: bar)).sendActions(for: .touchDown)
-        #expect(!control.isSelected && !terminal.controlModifier)
+        #expect(control.isSelected, "an arrow types when let go")
         try #require(find("terminal.key.left", in: bar)).sendActions(for: .touchUpInside)
+        #expect(!control.isSelected && !terminal.controlModifier)
+        #expect(typed == 2)
         control.sendActions(for: .primaryActionTriggered)
         for id in ["paste", "hide", "escape"] {
             let key = try #require(find("terminal.key.\(id)", in: bar))
@@ -68,6 +70,35 @@ struct TerminalKeyBarTests {
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
             try picture.pngData()?.write(to: URL(filePath: folder).appending(path: "terminal-keys.png"))
         }
+    }
+
+    /// On the narrowest iPhones too, the arrows need no scrolling.
+    @MainActor @Test func theArrowsAreInSight() throws {
+        func find(_ id: String, in view: UIView) -> UIButton? {
+            if view.accessibilityIdentifier == id { return view as? UIButton }
+            return view.subviews.lazy.compactMap { find(id, in: $0) }.first
+        }
+        for width in [375.0, 393, 402] {
+            let terminal = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: width, height: 400), font: .monospacedSystemFont(ofSize: 10, weight: .regular))
+            let bar = TerminalKeyBar(terminal: terminal)
+            bar.frame.size.width = width
+            bar.layoutIfNeeded()
+            let paste = try #require(find("terminal.key.paste", in: bar))
+            let end = paste.convert(paste.bounds, to: bar).minX
+            for id in ["left", "up", "down", "right"] {
+                let key = try #require(find("terminal.key.\(id)", in: bar))
+                let frame = key.convert(key.bounds, to: bar)
+                #expect(frame.minX >= 0 && frame.maxX <= end, "\(id) at \(width) pt")
+            }
+        }
+    }
+
+    /// Scrolled back in tmux, on any screen: the top row ends in its place.
+    @Test func historyIsSeenOnTheTopRow() {
+        #expect(TerminalBridge.showsHistory(topRow: "  some output                    [9/1980]"))
+        #expect(!TerminalBridge.showsHistory(topRow: "  some output                    [0/1980]"))
+        #expect(!TerminalBridge.showsHistory(topRow: "see [9/1980] in the log"))
+        #expect(!TerminalBridge.showsHistory(topRow: nil))
     }
 
     @Test func aDragBecomesWholeWheelReports() {

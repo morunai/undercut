@@ -19,23 +19,25 @@ enum VideoShrinker {
     /// Up to this size a video is sent as it is.
     static let smallEnough = 10 * 1024 * 1024
 
-    enum Failure: Error { case unreadable, tooLong }
+    /// `notMade`: no copy could be made (the app left the screen meanwhile, say), so it is not known to be too long.
+    enum Failure: Error { case unreadable, tooLong, notMade }
 
     /// `staged` itself or a smaller copy in its place. The original is discarded when it is not what is returned.
-    static func shrink(_ staged: URL, limit: Int = Attachments.maxBytes, smallEnough: Int = smallEnough) async throws -> URL {
+    static func shrink(_ staged: URL, limit: Int = Attachments.maxBytes, smallEnough: Int = smallEnough,
+                       export: (AVURLAsset, String, URL) async throws -> Void = VideoShrinker.export(_:preset:to:)) async throws -> URL {
         do {
             let asset = AVURLAsset(url: staged)
             guard try await asset.load(.isReadable), try await !asset.loadTracks(withMediaType: .video).isEmpty else { throw Failure.unreadable }
             if size(staged) <= smallEnough { return staged }
+            var made = false
             // The second one is for minutes of video.
             for preset in [AVAssetExportPresetHEVC1920x1080, AVAssetExportPresetMediumQuality] {
                 try Task.checkCancellation()
-                guard let export = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
-                export.shouldOptimizeForNetworkUse = true
                 let name = (staged.lastPathComponent as NSString).deletingPathExtension + ".mp4"
                 let smaller = try StagedFile.reserve(name)
                 do {
-                    try await export.export(to: smaller, as: .mp4)
+                    try await export(asset, preset, smaller)
+                    made = true
                 } catch {
                     StagedFile.discard(smaller)
                     if Task.isCancelled { throw CancellationError() }
@@ -48,12 +50,19 @@ enum VideoShrinker {
                 }
                 StagedFile.discard(smaller)
             }
-            guard size(staged) <= limit else { throw Failure.tooLong }
+            guard size(staged) <= limit else { throw made ? Failure.tooLong : Failure.notMade }
             return staged
         } catch {
             StagedFile.discard(staged)
             throw error
         }
+    }
+
+    /// One copy of `asset` at `preset`, as MP4.
+    static func export(_ asset: AVURLAsset, preset: String, to file: URL) async throws {
+        guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { throw Failure.notMade }
+        session.shouldOptimizeForNetworkUse = true
+        try await session.export(to: file, as: .mp4)
     }
 
     /// The first picture, for the chip.

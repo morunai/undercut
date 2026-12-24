@@ -11,6 +11,7 @@ import UIKit
 /// size control to the phone on purpose. Lane shells (opened from the phone) attach as `primary`.
 struct TerminalPane: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     let target: PtyTarget
     /// The thread (terminal tabs: Start Claude / exit states over the terminal).
     var thread: CcxThread?
@@ -54,6 +55,7 @@ struct TerminalPane: View {
                         }
                         statusBanner
                     }
+                    .overlay(alignment: .bottomTrailing) { jumpToLive }
                 }
             }
         }
@@ -69,6 +71,8 @@ struct TerminalPane: View {
             }
         }
         .onChange(of: store.wakes) { bridge.coordinator?.wake() }
+        // The Mac gets its size back when the app goes, not once the daemon finds the socket dead.
+        .onChange(of: scenePhase) { _, phase in if phase == .background { bridge.coordinator?.suspend() } }
         // The daemon is back (it restarted, or the phone found it again).
         .onChange(of: store.connectionEpoch) { bridge.coordinator?.wake() }
         // A restarted shell shows itself.
@@ -80,6 +84,24 @@ struct TerminalPane: View {
             noticeClosed = false
             try? await Task.sleep(for: .seconds(8))
             if !Task.isCancelled { bridge.lostInput = nil }
+        }
+    }
+
+    /// Scrolled back in tmux's history, maybe on the Mac: back to what runs now, for every screen of the thread.
+    @ViewBuilder private var jumpToLive: some View {
+        if bridge.inHistory, case .thread(let id) = target {
+            Button("Jump to Live", systemImage: "arrow.down.to.line") {
+                Task { try? await store.client.scrollToLive(threadId: id) }
+            }
+            .buttonStyle(.plain)
+            .font(CCXFont.meta.weight(.medium))
+            .foregroundStyle(Color.ccxTextPrimary)
+            .padding(.horizontal, CCXSpace.s12)
+            .frame(minHeight: Metrics.minTap)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .padding(CCXSpace.s12)
+            .disabled(store.isOffline)
+            .accessibilityIdentifier("terminal.jumpToLive")
         }
     }
 
@@ -347,6 +369,14 @@ final class TerminalBridge {
     var screenEmpty = false
     /// Someone typed here on this iPhone.
     var typed = false
+    /// tmux shows its history, here or on another screen of the thread.
+    var inHistory = false
+
+    /// tmux's copy mode draws its place (`[9/1980]`) at the right of the top row.
+    nonisolated static func showsHistory(topRow: String?) -> Bool {
+        guard let match = topRow?.firstMatch(of: /\[(\d+)\/\d+\]$/) else { return false }
+        return (Int(match.1) ?? 0) > 0
+    }
     /// When typing last went to a connection that was gone.
     var lostInput: Date?
     /// The controller before this iPhone took the size (to give it back).
@@ -540,6 +570,13 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         drop()
     }
 
+    /// The app left the screen: let go of the terminal. Back on screen, `wake()` attaches again.
+    func suspend() {
+        guard connection != nil else { return }
+        disconnect()
+        canReattach = true
+    }
+
     private func drop() {
         sizePoll?.cancel()
         let old = connection
@@ -693,6 +730,8 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
             view.accessibilityValue = lines.joined(separator: "\n")
             let empty = lines.count { !$0.isEmpty } <= 2
             if empty != self.bridge.screenEmpty { self.bridge.screenEmpty = empty }
+            let history = TerminalBridge.showsHistory(topRow: lines.first)
+            if history != self.bridge.inHistory { self.bridge.inHistory = history }
             self.screenDump = nil
         }
     }

@@ -217,10 +217,10 @@ struct PermissionCard: View {
         guard resolving == nil else { return }
         resolving = decision
         Task {
-            let arrived = await store.resolve(request.id, decision)
-            answered(GivenAnswer(outcome: !arrived ? .notSent : decision == .allow ? .approved : .denied))
+            let held = await store.resolve(request.id, decision)
+            answered(GivenAnswer(outcome: held == nil ? .notSent : held == .allow ? .approved : .denied))
             // Once it arrived the card only waits to be taken away: a second answer would be refused.
-            if !arrived { resolving = nil }
+            if held == nil { resolving = nil }
         }
     }
 }

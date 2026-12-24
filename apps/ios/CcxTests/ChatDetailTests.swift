@@ -224,7 +224,7 @@ struct ChatDetailTests {
         func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
         func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data { Data() }
         func sendPrompt(threadId: String, text: String) async throws -> PromptResponse { PromptResponse(delivery: .submitted, ok: true) }
-        func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {}
+        func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws { if let error { throw error } }
         func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws { if let error { throw error } }
         func openThread(threadId: String) async throws {}
         func trustThread(threadId: String) async throws {}
@@ -243,6 +243,18 @@ struct ChatDetailTests {
             #expect(await store.answer(id, ["Which one?": "A"]) == (error == nil))
             #expect((store.answering[id] == nil) == (error == nil))
             #expect(store.lastError?.message == (error == nil ? nil : "Update Undercut on your Mac to answer from here, or answer in the terminal."))
+        }
+    }
+
+    /// Answered on the Mac a moment before the tap arrived: no error when it went the same way, a plain word when not.
+    @MainActor @Test func aRequestAnsweredOnTheMacMeanwhileIsNoError() async throws {
+        for (word, held) in [("allowed", PermissionDecision.allow), ("denied", .deny)] {
+            let error = DaemonClientError.http(status: 409, code: "conflict", message: "permission already \(word)")
+            let store = AppStore(client: AnswerClient(inner: MockDaemonClient(options: .init(script: .none)), error: error))
+            store.apply(.snapshot(try await store.client.fetchState()))
+            let id = try #require(store.state.permissions.first?.id)
+            #expect(await store.resolve(id, .allow) == held)
+            #expect(store.lastError?.message == (held == .allow ? nil : "Already answered on your Mac: denied."))
         }
     }
 

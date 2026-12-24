@@ -784,19 +784,31 @@ final class AppStore {
 
     /// Decide a pending request. The decision echoes threadId + inputDigest of the record (ADR 0002 D15), so it
     /// needs the request from the snapshot; a push action for a request we no longer hold is refused.
+    /// The decision that holds, nil when none arrived: one given on the Mac a moment earlier wins.
     @discardableResult
-    func resolve(_ permissionId: String, _ decision: PermissionDecision) async -> Bool {
+    func resolve(_ permissionId: String, _ decision: PermissionDecision) async -> PermissionDecision? {
         guard let request = state.permissions.first(where: { $0.id == permissionId }) else {
             lastError = AppError(message: "Couldn't \(decision.rawValue) the request: it was already answered or expired.")
-            return false
+            return nil
         }
         do {
             try await client.decide(request, decision: decision)
-            return true
+            return decision
         } catch {
+            if let held = Self.settled(error) {
+                if held != decision { lastError = AppError(message: "Already answered on your Mac: \(held == .allow ? "allowed" : "denied").") }
+                return held
+            }
             lastError = AppError("Couldn't \(decision.rawValue) the request", error)
-            return false
+            return nil
         }
+    }
+
+    /// The answer the daemon already has, from its refusal "permission already allowed" (409).
+    private static func settled(_ error: any Error) -> PermissionDecision? {
+        guard let error = error as? DaemonClientError, error.status == 409 else { return nil }
+        let text = error.localizedDescription
+        return text.contains("already allowed") ? .allow : text.contains("already denied") ? .deny : nil
     }
 
     /// Answer what Claude asks. The daemon wants an answer to each question.
@@ -808,6 +820,10 @@ final class AppStore {
         do {
             try await client.answer(request, answers)
             answering[permissionId] = nil
+            return true
+        } catch let error where Self.settled(error) != nil {
+            answering[permissionId] = nil
+            if Self.settled(error) == .deny { lastError = AppError(message: "Already answered on your Mac.") }
             return true
         } catch let error as DaemonClientError where error.localizedDescription.contains("unknown property \"answers\"") {
             lastError = AppError(message: "Update \(Brand.name) on your Mac to answer from here, or answer in the terminal.")

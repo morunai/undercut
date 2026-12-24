@@ -66,6 +66,11 @@ struct VideoTests {
         let long = try await Self.video(width: 2560, height: 1440, frames: 4, bitRate: 150_000_000)
         await #expect(throws: VideoShrinker.Failure.tooLong) { try await VideoShrinker.shrink(long, limit: 1000, smallEnough: 1000) }
         #expect(!FileManager.default.fileExists(atPath: long.path))
+        let cut = try await Self.video(width: 2560, height: 1440, frames: 4, bitRate: 150_000_000)
+        await #expect(throws: VideoShrinker.Failure.notMade, "no copy was made: not known to be too long") {
+            try await VideoShrinker.shrink(cut, limit: 1000, smallEnough: 1000) { _, _, _ in throw CocoaError(.fileWriteUnknown) }
+        }
+        #expect(!FileManager.default.fileExists(atPath: cut.path))
         let text = try StagedFile.write(Data("not a video".utf8), name: "Video.mov")
         await #expect(throws: (any Error).self) { try await VideoShrinker.shrink(text) }
         #expect(!FileManager.default.fileExists(atPath: text.path))

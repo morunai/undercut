@@ -339,6 +339,10 @@ final class LiveDaemonClient: DaemonClient {
         return try JSONDecoder().decode(SizeControlResponse.self, from: data)
     }
 
+    func scrollToLive(threadId: String) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))/scroll", method: "POST", body: ["to": "live"]))
+    }
+
     func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview {
         let query = force ? [URLQueryItem(name: "force", value: "true")] : []
         return try JSONDecoder().decode(ThreadDeletePreview.self,

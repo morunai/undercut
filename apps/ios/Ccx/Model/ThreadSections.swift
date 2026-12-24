@@ -82,15 +82,22 @@ enum ThreadSections {
     /// The group a thread shows in: its root's (forks follow their root, api-changes §10; the daemon enforces it,
     /// this keeps a fork under its root while an event for the tree is still on its way). Unknown ids = no group.
     static func groupIds(_ threads: [CcxThread], known: Set<String>) -> [String: String] {
-        let byId = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var out: [String: String] = [:]
-        for t in threads {
-            var root = t
-            var seen: Set<String> = [t.id]
-            while let p = root.parentThreadID, let parent = byId[p], seen.insert(p).inserted { root = parent }
+        for (t, root) in roots(threads) {
             if let g = root.groupID ?? t.groupID, known.contains(g) { out[t.id] = g }
         }
         return out
+    }
+
+    /// Each thread with the root of its tree (itself when it has no parent in `threads`).
+    static func roots(_ threads: [CcxThread]) -> [(CcxThread, CcxThread)] {
+        let byId = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return threads.map { t in
+            var root = t
+            var seen: Set<String> = [t.id]
+            while let p = root.parentThreadID, let parent = byId[p], seen.insert(p).inserted { root = parent }
+            return (t, root)
+        }
     }
 
     /// Sections in display order: groups (by `order`), then threads in no group, then Done.
@@ -105,13 +112,16 @@ enum ThreadSections {
         let sortedGroups = groups.sorted { ($0.order, $0.name) < ($1.order, $1.name) }
         let groupOf = groupIds(threads, known: Set(groups.map(\.id)))
         let visible = threads.filter(filter.matches)
+        // As on the Mac, a tree is Done once all of it is: a fork stays under its open root, and the other way round.
+        let rootOf = Dictionary(roots(threads).map { ($0.0.id, $0.1.id) }, uniquingKeysWith: { a, _ in a })
+        let openTrees = Set(threads.filter { $0.status != .done }.compactMap { rootOf[$0.id] })
         let filtering = filter != .all || searching
 
         var byGroup: [String: [CcxThread]] = [:]
         var ungrouped: [CcxThread] = []
         var done: [CcxThread] = []
         for t in visible {
-            if t.status == .done {
+            if !openTrees.contains(rootOf[t.id] ?? t.id) {
                 done.append(t)
             } else if let g = groupOf[t.id] {
                 byGroup[g, default: []].append(t)

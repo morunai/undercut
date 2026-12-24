@@ -530,12 +530,16 @@ private struct MessagePage: View {
     let part: (TranscriptMessage) -> String?
 
     var body: some View {
-        let text = store.feed(threadId: key.threadId, agentId: key.agentId).message(uuid).flatMap(part) ?? ""
+        let message = store.feed(threadId: key.threadId, agentId: key.agentId).message(uuid)
+        let text = message.flatMap(part) ?? ""
         ScrollView {
-            MarkdownText(text: text)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, CCXSpace.s24)
-                .padding(.vertical, CCXSpace.s8)
+            VStack(alignment: .leading, spacing: CCXSpace.s8) {
+                MarkdownText(text: text)
+                if message?.truncated == true { ShownInPart() }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CCXSpace.s24)
+            .padding(.vertical, CCXSpace.s8)
         }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { CopyButton(text: text) } }
         .navigationTitle(title)
@@ -610,6 +614,9 @@ private struct AgentPage: View {
                             .textSelection(.enabled)
                             .padding(CCXSpace.s16)
                             .well()
+                        if call?.result?.truncated == true {
+                            ShownInPart(what: "output").padding(.horizontal, CCXSpace.s16).padding(.top, CCXSpace.s4)
+                        }
                     }
                 }
             }
@@ -968,6 +975,7 @@ final class Speech: NSObject, AVSpeechSynthesizerDelegate {
     static let shared = Speech()
     private(set) var speaking: String?
     @ObservationIgnored private let synth = AVSpeechSynthesizer()
+    @ObservationIgnored private var utterance: ObjectIdentifier?
 
     override init() {
         super.init()
@@ -975,17 +983,47 @@ final class Speech: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func toggle(_ text: String) {
-        if speaking == text {
-            synth.stopSpeaking(at: .immediate)
-            speaking = nil
-            return
-        }
+        let again = speaking == text
         synth.stopSpeaking(at: .immediate)
+        speaking = nil
+        guard !again else { return }
+        // Heard with the ring switch off; music of other apps is lowered meanwhile and told to go on after.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
+        try? session.setActive(true)
+        let next = AVSpeechUtterance(string: Self.spoken(text))
+        utterance = ObjectIdentifier(next)
         speaking = text
-        synth.speak(AVSpeechUtterance(string: text))
+        synth.speak(next)
+    }
+
+    /// The words of a Markdown text, as read: no marks, link addresses or code blocks.
+    static func spoken(_ markdown: String) -> String {
+        MarkdownParser.parse(markdown).compactMap { block -> String? in
+            switch block.kind {
+            case .paragraph(let s), .heading(_, let s), .quote(let s, _): String(s.characters)
+            case .list(let items): items.map { String($0.text.characters) }.joined(separator: "\n")
+            case .table(let table): table.rows.map { $0.map { String($0.characters) }.joined(separator: ", ") }.joined(separator: "\n")
+            case .code, .rule: nil
+            }
+        }.joined(separator: "\n\n")
+    }
+
+    private func ended(_ id: ObjectIdentifier) {
+        // Not one that was stopped for the next.
+        guard id == utterance else { return }
+        utterance = nil
+        speaking = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.speaking = nil }
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor in self.ended(id) }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor in self.ended(id) }
     }
 }

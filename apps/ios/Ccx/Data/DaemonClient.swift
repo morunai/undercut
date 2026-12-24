@@ -123,6 +123,9 @@ protocol DaemonClient: Sendable {
     /// `POST /v1/threads/:id/size-control {clientId}`: hand size control to that terminal.
     func giveSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse
 
+    /// `POST /v1/threads/:id/scroll {to: "live"}`: every view of the thread leaves tmux's history.
+    func scrollToLive(threadId: String) async throws
+
     /// `GET /v1/threads/:id/delete-preview[?force=true]`: exactly what the delete would do now.
     func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview
 
@@ -246,6 +249,7 @@ extension DaemonClient {
     func giveSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse {
         throw DaemonClientError.unsupported
     }
+    func scrollToLive(threadId: String) async throws { throw DaemonClientError.unsupported }
     func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview {
         throw DaemonClientError.unsupported
     }

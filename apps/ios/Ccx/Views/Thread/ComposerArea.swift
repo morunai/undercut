@@ -68,10 +68,17 @@ struct ComposerArea: View {
                 .allowsHitTesting(false)
         }
         .sensoryFeedback(trigger: answer) { _, new in new?.feedback }
+        // A card that comes while the keyboard is up has no room above it. The draft stays.
+        .onChange(of: permission?.id) { _, id in if id != nil { endEditing() } }
+        .onChange(of: thread.awaitingTrust) { _, trust in if trust == true { endEditing() } }
         .animation(.smooth, value: permission?.id)
         .animation(.smooth, value: next?.id)
         .animation(.smooth, value: thread.awaitingTrust)
         .animation(.smooth, value: thread.claudeRunning)
+    }
+
+    private func endEditing() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     /// A terminal tab with no claude in it.

@@ -39,11 +39,20 @@ private struct BlockView: View {
                 .lineSpacing(ChatStyle.lineSpacing)
                 .padding(.top, ChatStyle.blockSpacing / 2)
         case .list(let items):
+            let widest = items.lazy.filter(\.ordered).map(\.marker).max { $0.count < $1.count } ?? ""
             VStack(alignment: .leading, spacing: ChatStyle.listItemSpacing) {
                 ForEach(items) { item in
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         Group {
-                            if item.marker != "•" {
+                            if item.ordered {
+                                // As wide as the list's widest number ("10."), on one line, so the texts start in line.
+                                ZStack(alignment: .leading) {
+                                    Text(widest).padding(.trailing, CCXSpace.s6).hidden()
+                                    Text(item.marker)
+                                }
+                                .font(ChatStyle.body.monospacedDigit())
+                                .fixedSize()
+                            } else if item.marker != "•" {
                                 Text(item.marker).font(ChatStyle.body.monospacedDigit())
                             } else {
                                 // A solid dot, like the Claude app (the "•" glyph is too light at 17 pt).
@@ -52,7 +61,7 @@ private struct BlockView: View {
                             }
                         }
                         .foregroundStyle(Color.ccxTextPrimary)
-                        .frame(width: ChatStyle.listMarkerWidth, alignment: item.ordered ? .leading : .center)
+                        .frame(minWidth: ChatStyle.listMarkerWidth, alignment: item.ordered ? .leading : .center)
                         .padding(.trailing, ChatStyle.listMarkerGap)
                         Text(item.text).chatBody()
                     }

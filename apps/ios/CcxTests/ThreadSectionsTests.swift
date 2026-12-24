@@ -38,6 +38,20 @@ struct ThreadSectionsTests {
         #expect(open.first { $0.kind == .done }?.visibleRows.map(\.id).sorted() == ["finished", "old"])
     }
 
+    /// As on the Mac: a tree is Done once all of it is.
+    @Test func aTreeIsDoneOnlyWhenAllOfItIs() {
+        let g = [group("g", order: 0)]
+        let open = ThreadSections.build(threads: [thread("r", .done, group: "g"), thread("f", parent: "r")], groups: g)
+        #expect(!open.contains { $0.kind == .done })
+        #expect(open.first { $0.kind == .group("g") }?.rows.map(\.id) == ["r", "f"])
+        #expect(open.first { $0.kind == .group("g") }?.rows.map(\.depth) == [0, 1])
+        let doneFork = ThreadSections.build(threads: [thread("r", group: "g"), thread("f", .done, parent: "r")], groups: g)
+        #expect(doneFork.first { $0.kind == .group("g") }?.rows.map(\.id) == ["r", "f"])
+        let all = ThreadSections.build(threads: [thread("r", .done, group: "g"), thread("f", .done, parent: "r")], groups: g,
+                                       doneExpanded: true)
+        #expect(all.first { $0.kind == .done }?.rows.map(\.id) == ["r", "f"])
+    }
+
     @Test func noDoneOrNoGroupSectionWhenEmptyButEmptyGroupsShow() {
         let sections = ThreadSections.build(threads: [thread("a", group: "g")], groups: [group("g", order: 0), group("empty", order: 1)])
         #expect(sections.map(\.kind) == [.group("g"), .group("empty")])
