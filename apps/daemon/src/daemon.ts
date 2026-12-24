@@ -58,6 +58,7 @@ import { ThreadChangesReader } from "./threads/changes";
 import { allowsUnasked, ClaudeSettings } from "./threads/claude-settings";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
+import { ThreadMessages } from "./threads/messages";
 import { ModelList } from "./threads/models";
 import { PaneMonitor } from "./threads/monitor";
 import { NeedsInputWatcher } from "./threads/needs-input";
@@ -602,6 +603,17 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const uploadSweep = setInterval(sweepUploads, 6 * 60 * 60 * 1000);
     uploadSweep.unref?.();
     cleanups.push(() => clearInterval(uploadSweep));
+    const messages = new ThreadMessages({
+      store,
+      bus,
+      threads,
+      transcripts: tx.tailer,
+      clock,
+      home: config.home,
+      audit,
+      log,
+    });
+    cleanups.push(() => messages.stop());
     server = startServer({
       hostnames: config.bindAddresses,
       port: opts.port ?? config.port,
@@ -615,6 +627,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       lanes,
       terminals,
       changes,
+      messages,
       models: new ModelList({ claudeBin: config.claudeBin, cwd: config.home, env, now: () => clock.now() }),
       takeover: (threadId, confirmed) => elsewhere.takeover(threadId, confirmed),
       ready: () => ready,
@@ -770,6 +783,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       needsInput.start();
       cleanups.push(() => needsInput.stop());
     }
+    messages.start();
     lanes.start();
     terminals.start();
     branches.start();

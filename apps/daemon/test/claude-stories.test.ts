@@ -80,6 +80,48 @@ describe.skipIf(!claude)("a Mac and an iPhone, one daemon", () => {
     expect(t.statuses(0).slice(-2)).toEqual(["working", "idle"]);
   });
 
+  test.concurrent("one thread's Claude gives another work, and hears once when it stopped", async () => {
+    const [lead, worker] = await Promise.all([on.open(), on.open()]);
+    const send = (text: string) =>
+      on.api("POST", `/v1/threads/${worker.id}/prompt`, { text, reportBack: true }, lead.id);
+    const reports = async () => (await lead.said()).filter((m) => m.startsWith("Report from Undercut"));
+    await worker.send("do:nap");
+    await worker.is("working");
+    await Bun.sleep(1000);
+    expect(await send("do:slow the totals")).toMatchObject({ httpStatus: 200, delivery: "queued" });
+    // Busy too when the report comes.
+    await worker.is("idle", 30_000);
+    await lead.send("do:nap");
+    const at = Date.now();
+    await until(async () => (await reports()).length === 1, "the report", 30_000);
+    took("stopped -> report read", Date.now() - at);
+    const got = (await worker.said()).find((m) => m.includes("the totals"));
+    expect(got).toStartWith("Message from Claude in the thread");
+    expect(got).toContain("not from the user");
+    expect((await reports())[0]).toContain(worker.id);
+    expect((await reports())[0]).toContain("Its last message:");
+    await lead.is("idle", 30_000);
+    await Bun.sleep(7000);
+    expect(await reports()).toHaveLength(1);
+  });
+
+  test.concurrent("a message to a thread that asks for permission is refused; a report waits for its agents", async () => {
+    const [lead, worker] = await Promise.all([on.open(), on.open()]);
+    const send = (text: string) =>
+      on.api("POST", `/v1/threads/${worker.id}/prompt`, { text, reportBack: true }, lead.id);
+    const reports = async () => (await lead.said()).filter((m) => m.startsWith("Report from Undercut"));
+    await worker.send("do:ask");
+    await worker.is("needs_input");
+    expect((await send("yes, go on")).httpStatus).toBe(409);
+    worker.key("Escape");
+    await worker.is("idle");
+    const at = Date.now();
+    expect((await send("do:agent")).httpStatus).toBe(200);
+    await until(async () => (await reports()).length === 1, "the report", 60_000);
+    // The turn that its result started was over.
+    expect(worker.statuses(at).filter((s) => s === "idle").length).toBeGreaterThan(1);
+  });
+
   test.concurrent("send now: the turn stops, Claude reads it and stays working", async () => {
     const t = await on.open();
     await t.send("do:long");

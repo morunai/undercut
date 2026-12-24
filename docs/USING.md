@@ -253,6 +253,18 @@ question that is still open. It only reads; nothing is sent to the other threads
 any project, call it "Overview" and pin it) saves explaining it again. Sessions that were already running before an
 update get the tool when they are started again.
 
+### Let one thread run the others
+
+Ask Claude in one thread to hand work to another ("give the totals to the invoice thread"), or to start new ones. When
+a thread it asked stops, that thread's last message arrives in the asking one by itself, so Claude can check it, answer
+it or ask you.
+
+- The other thread reads that the message is from Claude in your thread, not from you.
+- A permission or a question on screen stays yours: a message is refused until you have answered.
+- A report comes once per request, also after the daemon restarted. It waits while the asking thread is not running, for
+  a day at most.
+- There are limits (20 messages per hour from one thread to another), so two threads cannot talk forever.
+
 ## 7. Attach from Warp (or any terminal)
 
 ```sh

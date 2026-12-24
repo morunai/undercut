@@ -3413,6 +3413,11 @@ export type CreateThreadRequest = {
      */
     repoPath?: string;
     /**
+     * Only from another thread's Claude (X-Ccx-Thread-Id), else 400: when this thread stops,
+     * its last message is sent to the calling thread, once.
+     */
+    reportBack?: boolean;
+    /**
      * Display title; control characters and newlines are replaced by spaces.
      */
     title?: string;
@@ -3523,6 +3528,11 @@ export type PromptRequest = {
      */
     asCommand?: boolean;
     /**
+     * Only from another thread's Claude (X-Ccx-Thread-Id), else 400: when this thread stops,
+     * its last message is sent to the calling thread, once.
+     */
+    reportBack?: boolean;
+    /**
      * Press Enter after pasting (default true).
      */
     submit?:       boolean;
@@ -3549,6 +3559,11 @@ export type ForkThreadRequest = {
      */
     branch?: string;
     prompt?: string;
+    /**
+     * Only from another thread's Claude (X-Ccx-Thread-Id), else 400: when this thread stops,
+     * its last message is sent to the calling thread, once.
+     */
+    reportBack?: boolean;
     /**
      * Display title; control characters and newlines are replaced by spaces.
      */

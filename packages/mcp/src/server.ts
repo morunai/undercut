@@ -23,12 +23,17 @@ export const READ_MESSAGES_DEFAULT = 3;
  */
 export const PROMPT_MAX_BYTES = 8 * 1024;
 
-function promptTooLong(prompt: string): CallToolResult | undefined {
+const REPORT_BACK =
+  "Whether you are told when that thread stops (default true): its last message then arrives here as a message, " +
+  "once, so do not wait or poll for it. Pass false when nobody needs the result.";
+const REPORT_COMES = " When it stops, its last message arrives here by itself: do not wait or poll for it.";
+
+function promptTooLong(prompt: string, what = "prompt", outcome = "Nothing was created."): CallToolResult | undefined {
   const bytes = Buffer.byteLength(prompt, "utf8");
   if (bytes <= PROMPT_MAX_BYTES) return undefined;
   return fail(
-    `prompt is ${bytes} bytes; the limit is ${PROMPT_MAX_BYTES} bytes (UTF-8). Shorten it (put details in a file ` +
-      "and reference its path). Nothing was created.",
+    `${what} is ${bytes} bytes; the limit is ${PROMPT_MAX_BYTES} bytes (UTF-8). Shorten it (put details in a file ` +
+      `and reference its path). ${outcome}`,
   );
 }
 
@@ -37,7 +42,7 @@ const INSTRUCTIONS = [
   '(a "thread") organized as Project → Thread → Fork. These tools let you manage your own tab:',
   "after you understand the task, call rename_thread with a short title; use set_status_note for a",
   "one-line progress hint; use set_icon once if another icon fits the work better; use spawn_fork / spawn_thread to start parallel work in new tabs; use",
-  "list_threads to see what else is running. When the user asks how their threads are doing, what is",
+  "list_threads to see what else is running; use send_to_thread to give a thread that exists more work or an answer. When the user asks how their threads are doing, what is",
   "finished or what is stuck, call list_threads, then read_threads on the ones that matter, and answer",
   "from what they say.",
 ].join(" ");
@@ -254,10 +259,11 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
           .max(PROMPT_MAX_BYTES)
           .optional()
           .describe("Optional first message for the fork. Write it as a complete, self-contained instruction."),
+        report_back: z.boolean().optional().describe(REPORT_BACK),
       },
       annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ name, prompt }) => {
+    async ({ name, prompt, report_back }) => {
       if (!threadId) return fail(NOT_IN_CCX);
       const title = singleLine(name);
       if (!title) return fail("name must contain non-whitespace characters. No fork was created.");
@@ -265,11 +271,17 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
       const tooLong = firstMessage ? promptTooLong(firstMessage) : undefined;
       if (tooLong) return tooLong;
       return run(async () => {
-        const t = await api.forkThread(threadId, { title, ...(firstMessage ? { prompt: firstMessage } : {}) });
+        const reports = firstMessage !== undefined && report_back !== false;
+        const t = await api.forkThread(threadId, {
+          title,
+          ...(firstMessage ? { prompt: firstMessage } : {}),
+          ...(reports ? { reportBack: true } : {}),
+        });
         const what = t ? describeThread(t) : `"${title}" (the daemon did not return its id; see list_threads)`;
         return (
           `Forked this session into a new thread ${what}, nested under ${threadId}. ` +
-          (firstMessage ? "The prompt was handed to the fork." : "The fork is idle until the user prompts it.")
+          (firstMessage ? "The prompt was handed to the fork." : "The fork is idle until the user prompts it.") +
+          (reports ? REPORT_COMES : "")
         );
       }, threadId);
     },
@@ -306,10 +318,11 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
           .min(1)
           .max(PROMPT_MAX_BYTES)
           .describe("First message for the new session. Must be self-contained; it has none of this context."),
+        report_back: z.boolean().optional().describe(REPORT_BACK),
       },
       annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ project, title, prompt }) => {
+    async ({ project, title, prompt, report_back }) => {
       const cleanTitle = singleLine(title);
       if (!cleanTitle) return fail("title must contain non-whitespace characters. No thread was created.");
       if (!prompt.trim()) return fail("prompt must not be blank. No thread was created.");
@@ -340,12 +353,14 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
         // The daemon's default is no worktree (claude in repoPath, like a new terminal tab). A spawned thread works
         // in parallel with this one, so in a repo it gets its own worktree; workspaces refuse one (ADR 0003).
         const isWorkspace = target.kind === "workspace";
+        const reports = threadId !== undefined && report_back !== false;
         const t = await api.createThread({
           projectId: target.id,
           title: cleanTitle,
           kind: "task",
           prompt,
           ...(isWorkspace ? {} : { worktree: true }),
+          ...(reports ? { reportBack: true } : {}),
         });
         const what = t ? describeThread(t) : `"${cleanTitle}" (the daemon did not return its id; see list_threads)`;
         const where = t?.worktreePath
@@ -355,8 +370,55 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
             : "";
         return (
           `Started new thread ${what} in project ${target.name} (id ${target.id}).${where} ` +
-          "The prompt was handed to it."
+          `The prompt was handed to it.${reports ? REPORT_COMES : ""}`
         );
+      });
+    },
+  );
+
+  server.registerTool(
+    "send_to_thread",
+    {
+      title: "Send a message to another thread",
+      description:
+        "Send a message to Claude in another ccx thread that already exists: more work, an answer to what it asked, " +
+        "a correction. It reads that the message is from this thread, not from the user, and has none of this " +
+        "conversation, so write it self-contained. A thread in the middle of a turn reads it at its next step; one " +
+        "that is not running is started. It is refused while the thread waits for the user's permission or answer: " +
+        "that is the user's to give, never yours. Messages are capped per hour, so do not chat back and forth.",
+      inputSchema: {
+        thread: z.string().min(1).max(200).describe("The thread's id, as shown by list_threads. Titles are not taken."),
+        message: z.string().min(1).max(PROMPT_MAX_BYTES).describe("What to say. Self-contained."),
+        report_back: z.boolean().optional().describe(REPORT_BACK),
+      },
+      annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ thread, message, report_back }) => {
+      if (!threadId) return fail(NOT_IN_CCX);
+      if (!message.trim()) return fail("message must not be blank. Nothing was sent.");
+      const tooLong = promptTooLong(message, "message", "Nothing was sent.");
+      if (tooLong) return tooLong;
+      return run(async () => {
+        const id = thread.trim();
+        const { threads } = await api.getState();
+        const target = threads.find((t) => t.id === id);
+        if (!target) {
+          throw new CcxError(
+            "not_found",
+            `No ccx thread has the id "${singleLine(id)}". See list_threads. Nothing was sent.`,
+          );
+        }
+        const reports = report_back !== false;
+        const how = await api.sendPrompt(id, { text: message, ...(reports ? { reportBack: true } : {}) });
+        const read =
+          how === "queued"
+            ? "It is in the middle of a turn and reads the message at its next step."
+            : how === "launched"
+              ? "It was not running and was started with the message."
+              : how === "pending"
+                ? "A dialog came up there: the message waits in its input box until the user sends it."
+                : "It has the message.";
+        return `Sent to ${describeThread(target)}. ${read}${reports ? REPORT_COMES : ""}`;
       });
     },
   );

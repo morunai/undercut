@@ -58,6 +58,7 @@ import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
 import type { AuxTerminals } from "../terminals/service";
 import type { ThreadChangesReader } from "../threads/changes";
 import type { HistoryQuery, HistoryService } from "../threads/history";
+import type { ThreadMessages } from "../threads/messages";
 import type { ModelList } from "../threads/models";
 import type { ModelChoice } from "../tmux/inject";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
@@ -105,6 +106,8 @@ export interface HttpDeps {
   terminals?: TerminalRoutes;
   /** GET /v1/threads/:id/changes (threads/changes.ts). Absent → 501. */
   changes?: Pick<ThreadChangesReader, "read">;
+  /** Prompts of another thread's Claude, and the reports they ask for (threads/messages.ts). Absent → 501. */
+  messages?: Pick<ThreadMessages, "send" | "expect">;
   /** GET /v1/models (threads/models.ts). Absent → 501. */
   models?: Pick<ModelList, "list">;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
@@ -360,6 +363,15 @@ function fullDiskAccessField(info: HealthResponse["fullDiskAccess"]): Pick<Healt
 }
 
 export function createFetchHandler(deps: HttpDeps) {
+  /** What to call with the new thread when its maker wants to hear how it ended. */
+  const reportsTo = (origin: SpawnOrigin, wanted: boolean | undefined): ((threadId: string) => void) | undefined => {
+    if (!wanted) return undefined;
+    const to = origin.spawnedBy;
+    if (to === undefined) throw new CcxError("bad_request", "reportBack needs a calling thread");
+    const messages = deps.messages;
+    if (!messages) throw notImplemented("messages between threads");
+    return (threadId) => messages.expect(to, threadId);
+  };
   const maxBody = deps.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const listener: ListenerClass = deps.listener ?? "local";
   const local = listener === "local";
@@ -456,10 +468,21 @@ export function createFetchHandler(deps: HttpDeps) {
       if (input.repoPath !== undefined && !isAbsolute(input.repoPath)) {
         throw new CcxError("bad_request", "repoPath must be absolute");
       }
-      return json(await deps.threads.createThread(input, spawnOrigin(req)), 201);
+      const { reportBack, ...wanted } = input;
+      const origin = spawnOrigin(req);
+      const report = reportsTo(origin, reportBack);
+      const made = await deps.threads.createThread(wanted, origin);
+      report?.(made.thread.id);
+      return json(made, 201);
     })
     .add("POST", ROUTES.prompt.path, async ({ req }, { id }) => {
-      const input = await body(req, "PromptRequest");
+      const { reportBack, ...input } = await body(req, "PromptRequest");
+      const { spawnedBy: caller } = spawnOrigin(req);
+      if (caller !== undefined) {
+        if (!deps.messages) throw notImplemented("messages between threads");
+        return json(await deps.messages.send(caller, id as string, input.text, reportBack === true));
+      }
+      reportsTo({}, reportBack);
       const res: PromptResponse = (await deps.threads.sendPrompt(id as string, input)) ?? {
         ok: true,
         delivery: "submitted",
@@ -501,7 +524,12 @@ export function createFetchHandler(deps: HttpDeps) {
       if (input.branch !== undefined && input.worktree !== true) {
         throw new CcxError("bad_request", "branch requires worktree: true");
       }
-      return json(await deps.threads.forkThread(id as string, input, spawnOrigin(req)), 201);
+      const { reportBack, ...wanted } = input;
+      const origin = spawnOrigin(req);
+      const report = reportsTo(origin, reportBack);
+      const made = await deps.threads.forkThread(id as string, wanted, origin);
+      report?.(made.thread.id);
+      return json(made, 201);
     })
     .add("PATCH", ROUTES.updateThread.path, async ({ req }, { id }) => {
       const input = await body(req, "UpdateThreadRequest");

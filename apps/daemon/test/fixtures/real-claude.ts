@@ -8,7 +8,15 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PromptRequest, StateSnapshot, Statusline, Thread, ThreadStatus, TranscriptMessage } from "@ccx/protocol";
+import {
+  HOOK_HEADERS,
+  type PromptRequest,
+  type StateSnapshot,
+  type Statusline,
+  type Thread,
+  type ThreadStatus,
+  type TranscriptMessage,
+} from "@ccx/protocol";
 import type { BusEvent } from "../../src/events";
 import { tempDir, testTmuxSocket } from "../../src/testing";
 import { startFakeModel } from "./fake-model";
@@ -167,10 +175,16 @@ export async function startRealClaude(
     method: string,
     path: string,
     body?: unknown,
+    /** The thread whose Claude asks, as ccx's own tools do. */
+    from?: string,
   ): Promise<T & { httpStatus: number }> {
     const res = await fetch(`${url}${path}`, {
       method,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        ...(from === undefined ? {} : { [HOOK_HEADERS.threadId]: from }),
+      },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { httpStatus: res.status, ...((await res.json()) as T) };

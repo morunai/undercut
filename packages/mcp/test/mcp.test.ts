@@ -97,6 +97,7 @@ describe("tool listing", () => {
         "read_threads",
         "rename_branch",
         "rename_thread",
+        "send_to_thread",
         "set_group",
         "set_icon",
         "set_status_note",
@@ -281,7 +282,7 @@ describe("spawn_fork", () => {
     expect(r.text).toContain("nested under t1");
     const req = must(daemon.requests[0]);
     expect([req.method, req.path]).toEqual(["POST", "/v1/threads/t1/fork"]);
-    expect(req.body).toEqual({ title: "try Redis", prompt: "Swap the cache for Redis." });
+    expect(req.body).toEqual({ title: "try Redis", prompt: "Swap the cache for Redis.", reportBack: true });
     expect(daemon.state.threads.find((t) => t.id === "t100")?.parentThreadId).toBe("t1");
   });
 
@@ -307,7 +308,9 @@ describe("spawn_thread", () => {
       kind: "task",
       prompt: "Add CSV export.",
       worktree: true,
+      reportBack: true,
     });
+    expect(r.text).toContain("do not wait or poll");
     expect(r.text).toContain("It works in its own git worktree at /tmp/wt/");
   });
 
@@ -357,9 +360,42 @@ describe("spawn_thread", () => {
     const ok = await call(s, "spawn_thread", { project: "my-app", title: "x", prompt: "y" });
     expect(ok.isError).toBe(false);
     expect(daemon.requests[1]?.body).not.toHaveProperty("spawnedByThreadId");
+    // Nobody to report to.
+    expect(daemon.requests[1]?.body).not.toHaveProperty("reportBack");
     const bad = await call(s, "spawn_thread", { title: "x", prompt: "y" });
     expect(bad.isError).toBe(true);
     expect(bad.text).toContain("CCX_THREAD_ID is not set");
+  });
+});
+
+describe("send_to_thread", () => {
+  test("posts to the thread with that id, for this thread, and says how it was read", async () => {
+    const s = await connect(ccxEnv());
+    const r = await call(s, "send_to_thread", { thread: " t4 ", message: "Add the totals too." });
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain("invoice export");
+    expect(r.text).toContain("do not wait or poll");
+    const post = must(daemon.requests.at(-1));
+    expect(`${post.method} ${post.path}`).toBe("POST /v1/threads/t4/prompt");
+    expect(post.threadHeader).toBe("t1");
+    expect(post.body).toEqual({ text: "Add the totals too.", reportBack: true });
+    const quiet = await call(s, "send_to_thread", { thread: "t4", message: "FYI", report_back: false });
+    expect(quiet.text).not.toContain("arrives here");
+    expect(must(daemon.requests.at(-1)).body).toEqual({ text: "FYI" });
+  });
+
+  test("a title, a blank message, a long one and a session outside ccx send nothing", async () => {
+    const s = await connect(ccxEnv());
+    expect((await call(s, "send_to_thread", { thread: "invoice export", message: "x" })).text).toContain(
+      "No ccx thread",
+    );
+    expect((await call(s, "send_to_thread", { thread: "t4", message: "  " })).isError).toBe(true);
+    expect((await call(s, "send_to_thread", { thread: "t4", message: "ư".repeat(5000) })).text).toContain(
+      "Nothing was sent",
+    );
+    const outside = await connect({ CCX_DAEMON_URL: daemon.url, CCX_HOME: home });
+    expect((await call(outside, "send_to_thread", { thread: "t4", message: "x" })).isError).toBe(true);
+    expect(daemon.requests.some((q) => q.method === "POST")).toBe(false);
   });
 });
 

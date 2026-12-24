@@ -15,10 +15,14 @@ It is spawned by `claude` and talks to the ccx daemon over HTTP. It holds no sta
 | `set_icon`        | `icon` (a kind of work, `THREAD_ICON_KINDS`)                                   | `PATCH /v1/threads/$CCX_THREAD_ID {icon}`; an icon the user picked stays                         |
 | `spawn_fork`      | `name` (1–80), `prompt?`                                                       | `POST /v1/threads/$CCX_THREAD_ID/fork {title, prompt?}`                                          |
 | `spawn_thread`    | `project?` (name, id or repo dir name; defaults to current), `title`, `prompt` | `GET /v1/state` → `POST /v1/threads` (`worktree: true` unless the project is a workspace)        |
+| `send_to_thread`  | `thread` (id), `message`, `report_back?` (default true)                        | `GET /v1/state` → `POST /v1/threads/:id/prompt {text, reportBack?}`                              |
 | `list_threads`    | `project?`                                                                     | `GET /v1/state` → compact text tree                                                              |
 | `read_threads`    | `threads` (1–10 ids or titles), `messages?` (1–20, default 3)                  | `GET /v1/state` → `GET /v1/threads/:id/transcript` for each → the end of each conversation       |
 | `rename_branch`   | `name` (git branch name)                                                       | `POST /v1/threads/$CCX_THREAD_ID/rename-branch {name}`                                           |
 | `set_group`       | `name` (≤ 100 chars, `""` ungroups; created when the project has none)         | `GET /v1/state` → `POST /v1/projects/:id/groups`? → `PATCH /v1/threads/$CCX_THREAD_ID {groupId}` |
+
+`spawn_thread`, `spawn_fork` with a prompt and `send_to_thread` take `report_back` (default true): when that thread
+stops, its last message arrives in the calling thread, once.
 
 Request/response shapes: [API_CONTRACT.md](API_CONTRACT.md).
 
