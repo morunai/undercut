@@ -154,7 +154,8 @@ export class SessionTitleSync {
   request(threadId: string, raw: string): Promise<void> {
     const title = label(raw);
     const thread = this.deps.store.getThread(threadId);
-    if (!title || !thread) return Promise.resolve();
+    // Only Claude Code has `/rename` and these lines.
+    if (!title || !thread || thread.agent) return Promise.resolve();
     const sid = thread.activeSessionId;
     // Dedupe by value: the session already has it (ccx sent it, or Claude reported it).
     if (!this.pending.has(threadId) && sid && (this.latestSent(sid) === title || this.lastSeen.get(sid) === title)) {
@@ -236,7 +237,7 @@ export class SessionTitleSync {
     const p = this.pending.get(threadId);
     if (!p || this.stopped) return;
     const thread = this.deps.store.getThread(threadId);
-    if (!thread) {
+    if (!thread || thread.agent) {
       this.forget(threadId);
       return;
     }

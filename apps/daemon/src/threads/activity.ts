@@ -181,7 +181,7 @@ export class ActivityMonitor {
   start(): void {
     this.stopped = false;
     this.unsubscribe ??= this.deps.bus.subscribe((e) => this.onEvent(e));
-    for (const t of this.deps.store.listThreads({ status: ["working"] })) this.working.add(t.id);
+    for (const t of this.deps.store.listThreads({ status: ["working"] })) if (!t.agent) this.working.add(t.id);
     this.arm();
   }
 
@@ -252,7 +252,25 @@ export class ActivityMonitor {
     } else if (e.type === "thread.deleted") this.forget(e.payload.threadId, false);
   }
 
+  /** For an agent that says itself what it does (codex/link.ts): its screen is not read. */
+  report(threadId: string, activity: Omit<ThreadActivity, "threadId" | "updatedAt"> | undefined): void {
+    if (this.stopped) return;
+    if (!activity) {
+      this.clear(threadId);
+      return;
+    }
+    const prev = this.current.get(threadId);
+    this.current.set(threadId, { ...activity, threadId, updatedAt: this.deps.clock.now() });
+    // Clients count the seconds from `startedAt`.
+    const news = (["state", "verb", "startedAt", "tokens"] as const).some((k) => prev?.[k] !== activity[k]);
+    if (news) this.deps.bus.publish("thread.activity", { threadId, activity: this.current.get(threadId) }, threadId);
+  }
+
   private statusChanged(threadId: string, status: ThreadStatus): void {
+    if (this.deps.store.getThread(threadId)?.agent) {
+      if (status !== "working" && status !== "needs_input" && status !== "idle") this.clear(threadId);
+      return;
+    }
     if (status === "working") {
       this.cancelSettle(threadId);
       if (!this.working.has(threadId)) {

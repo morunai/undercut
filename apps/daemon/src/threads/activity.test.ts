@@ -161,7 +161,7 @@ function setup(screens: Record<string, string>) {
     store.updateThread(id, { status });
     bus.publish("thread.status", { threadId: id, status, ...(before ? { previousStatus: before } : {}) }, id);
   };
-  return { monitor, bus, events, over, setStatus, clock, screens, captures: () => captures };
+  return { store, monitor, bus, events, over, setStatus, clock, screens, captures: () => captures };
 }
 
 describe("ActivityMonitor", () => {
@@ -204,6 +204,33 @@ describe("ActivityMonitor", () => {
     s.setStatus("thr_a", "working");
     expect(payloads(s.events).at(-1)).toBeNull();
     expect(s.monitor.get("thr_a")).toBeUndefined();
+    await s.monitor.stop();
+  });
+
+  test("an agent that says what it does: its screen is not read, and clients hear what changed", async () => {
+    const s = setup({ "%1": pane("working-ideating.txt") });
+    s.store.updateThread("thr_a", { agent: "codex" });
+    s.monitor.start();
+    s.setStatus("thr_a", "working");
+    await s.monitor.tick();
+    expect(s.captures()).toBe(0);
+    const line = { state: "working" as const, glyph: "•", verb: "Working", startedAt: 5, text: "Working… (1s)" };
+    s.monitor.report("thr_a", { ...line, elapsedSec: 1 });
+    s.monitor.report("thr_a", { ...line, elapsedSec: 2 }); // clients count themselves
+    s.monitor.report("thr_a", { ...line, elapsedSec: 2, tokens: 40 });
+    s.setStatus("thr_a", "idle");
+    s.monitor.report("thr_a", { state: "done", glyph: "•", verb: "Worked", elapsedSec: 3, text: "Worked for 3s" });
+    await Bun.sleep(20);
+    expect(s.captures()).toBe(0);
+    expect(payloads(s.events).map((a) => [a?.verb, a?.tokens])).toEqual([
+      ["Working", undefined],
+      ["Working", 40],
+      ["Worked", undefined],
+    ]);
+    expect(s.monitor.list()).toHaveLength(1);
+    s.setStatus("thr_a", "exited");
+    expect(payloads(s.events).at(-1)).toBeNull();
+    expect(s.monitor.list()).toEqual([]);
     await s.monitor.stop();
   });
 

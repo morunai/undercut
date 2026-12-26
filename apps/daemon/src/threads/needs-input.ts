@@ -170,7 +170,7 @@ export class NeedsInputWatcher {
    */
   recheck(threadId: string, opts: { ended?: boolean } = {}): boolean {
     const thread = this.deps.store.getThread(threadId);
-    if (this.stopped || !thread?.tmuxPaneId || thread.unmanaged) return false;
+    if (this.stopped || !thread?.tmuxPaneId || thread.unmanaged || thread.agent) return false;
     if (opts.ended) {
       this.ended.add(threadId);
       this.streak.delete(threadId); // what was seen before the Stop says nothing
@@ -336,7 +336,8 @@ export class NeedsInputWatcher {
   /** The thread when its screen matters now; else it is not watched any more. */
   private target(threadId: string): Thread | undefined {
     const thread = this.deps.store.getThread(threadId);
-    if (!thread || thread.unmanaged || !thread.tmuxPaneId) {
+    // The screen of another agent than Claude cannot be read; it says itself when it waits (codex/link.ts).
+    if (!thread || thread.unmanaged || !thread.tmuxPaneId || thread.agent) {
       this.forget(threadId);
       return undefined;
     }
