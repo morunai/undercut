@@ -331,7 +331,7 @@ export class ActivityMonitor {
     // The status may have moved on while capture-pane ran.
     if (want === "working" && !this.working.has(threadId)) return false;
     const thread = this.deps.store.getThread(threadId);
-    if (!thread) return false;
+    if (!thread || thread.agent) return false;
     const parsed = parseActivity(capture);
     if (want === "working" && this.looksOver(threadId, capture, parsed)) this.deps.onTurnOver?.(threadId);
     if (!parsed || parsed.state !== want) return false;
@@ -395,6 +395,11 @@ export class ActivityMonitor {
   private clear(threadId: string): void {
     if (!this.current.delete(threadId)) return;
     this.deps.bus.publish("thread.activity", { threadId }, threadId);
+  }
+
+  /** Its agent was stopped for another one: its last line says nothing of that, and its window is not read any more. */
+  handedOver(threadId: string): void {
+    this.forget(threadId, true);
   }
 
   private forget(threadId: string, publish: boolean): void {

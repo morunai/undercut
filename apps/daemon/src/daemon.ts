@@ -645,7 +645,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       transcripts: tx.tailer,
       agents: agentsInfo,
       writing: (threadId) => hooks.liveReplies().find((r) => r.threadId === threadId)?.text,
-      sessionEnded: (_threadId, sessionId, at) => {
+      sessionEnded: (threadId, sessionId, at) => {
+        activity?.handedOver(threadId);
         permissions.cancelForSession(sessionId, "session_ended");
         void interrupted(sessionId, at);
       },

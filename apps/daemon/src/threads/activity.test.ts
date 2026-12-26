@@ -6,6 +6,7 @@ import { ManualClock } from "../clock";
 import type { BusEvent } from "../events";
 import { InMemoryEventBus } from "../events";
 import { createStore } from "../store";
+import { waitUntil } from "../tmux/testkit";
 import {
   ActivityMonitor,
   parseActivity,
@@ -204,6 +205,22 @@ describe("ActivityMonitor", () => {
     s.setStatus("thr_a", "working");
     expect(payloads(s.events).at(-1)).toBeNull();
     expect(s.monitor.get("thr_a")).toBeUndefined();
+    await s.monitor.stop();
+  });
+
+  test("handed over to another agent: nothing is left of Claude's line, and its window is not read any more", async () => {
+    const s = setup({ "%1": pane("working-ideating.txt") });
+    s.monitor.start();
+    s.setStatus("thr_a", "working");
+    await waitUntil(() => s.monitor.get("thr_a") !== undefined);
+    s.monitor.handedOver("thr_a");
+    s.store.updateThread("thr_a", { agent: "codex" });
+    s.setStatus("thr_a", "idle");
+    expect(payloads(s.events).at(-1)).toBeNull();
+    const before = s.captures();
+    await s.monitor.tick();
+    await Bun.sleep(30);
+    expect([s.captures(), s.monitor.polling, s.monitor.list()]).toEqual([before, 0, []]);
     await s.monitor.stop();
   });
 
