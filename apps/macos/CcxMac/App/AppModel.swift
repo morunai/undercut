@@ -120,6 +120,9 @@ final class AppModel {
     var expandedWorktrees: Set<String> = []
     /// Threads whose lanes are folded in the sidebar.
     var foldedLanes: Set<String> = []
+    /// Threads whose running agents are only a number, and those that list more than the first few.
+    var foldedAgents: Set<String> = []
+    var allAgents: Set<String> = []
     var collapsedProjects: Set<String> = []
     var renamingGroup: String?
     /// A group to bring into view (palette "Jump to group").
@@ -200,6 +203,7 @@ final class AppModel {
         expandedDone = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedDone", remote)) ?? [])
         expandedWorktrees = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedWorktrees", remote)) ?? [])
         foldedLanes = Set(defaults.stringArray(forKey: Self.stateKey("ccx.foldedLanes", remote)) ?? [])
+        foldedAgents = Set(defaults.stringArray(forKey: Self.stateKey("ccx.foldedAgents", remote)) ?? [])
         chatDrafts = ChatDrafts(defaults: defaults, key: Self.stateKey("ccx.chatDrafts", remote), isRemote: remote != nil)
         let manager = self.daemon
         store.supportsHomeTerminals = { manager.supports("terminals.home") }
@@ -1140,6 +1144,23 @@ final class AppModel {
     func toggleLanes(_ threadId: String) {
         if foldedLanes.contains(threadId) { foldedLanes.remove(threadId) } else { foldedLanes.insert(threadId) }
         defaults.set(Array(foldedLanes), forKey: Self.stateKey("ccx.foldedLanes", remote))
+    }
+
+    func toggleAgents(_ threadId: String) {
+        if foldedAgents.contains(threadId) { foldedAgents.remove(threadId) } else { foldedAgents.insert(threadId) }
+        defaults.set(Array(foldedAgents), forKey: Self.stateKey("ccx.foldedAgents", remote))
+    }
+
+    func toggleAllAgents(_ threadId: String) {
+        if allAgents.contains(threadId) { allAgents.remove(threadId) } else { allAgents.insert(threadId) }
+    }
+
+    /// A click on an agent in the sidebar: its thread's chat, on that agent, to read.
+    func openAgent(_ agentId: String, of threadId: String) {
+        open(.thread(threadId))
+        // It may have ended since the click: then its thread is what opens.
+        guard let thread = store.thread(threadId), let agent = store.state.agent(agentId, forThread: threadId) else { return }
+        showChat(thread, agent: agent)
     }
 
     func toggleWorktreesShown(_ projectId: String, _ shown: Bool) {
