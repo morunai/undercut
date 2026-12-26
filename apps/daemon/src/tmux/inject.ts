@@ -210,11 +210,22 @@ export class PromptInjector {
    * goes back to `main` and refuses. Only arrow keys, and Enter in the list.
    */
   async viewAgent(target: PromptTarget, path: readonly AgentStep[]): Promise<void> {
+    // Straight from the agent on screen: its own agents, listed only now, can be in the way. From `main` they are not.
+    const shown = agentList(await this.deps.tmux.capturePane(target.paneId, { ansi: true }))?.shown;
+    if (shown === "agent" && (await this.walkTo(target, path, 1))) return;
     await this.atMain(target);
+    if (await this.walkTo(target, path, AGENT_TRIES)) return;
+    await this.atMain(target);
+    const label = path.at(-1)?.label;
+    throw new CcxError("conflict", `Claude Code's list in thread ${target.threadId} does not show "${label}"`);
+  }
+
+  /** `tries`: rows to look at per step. The arrow keys of a step go out together, so that it looks like one move. */
+  private async walkTo(target: PromptTarget, path: readonly AgentStep[], tries: number): Promise<boolean> {
     let shown = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
-    const press = async (key: string, there: () => boolean, looks: number) => {
+    const press = async (keys: readonly string[], there: () => boolean, looks: number) => {
       if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return false;
-      await this.deps.tmux.sendKeysToPane(target.paneId, [key]);
+      await this.deps.tmux.sendKeysToPane(target.paneId, keys);
       for (let i = 0; i < looks; i++) {
         shown = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
         if (there()) return true;
@@ -223,30 +234,31 @@ export class PromptInjector {
       return false;
     };
     const list = () => agentList(shown);
-    const atAgent = () => list()?.at === "agent";
-    // Into the list: a draft of several lines takes some Downs.
-    for (let i = 0; list() && !list()?.at && i < LIST_STEPS; i++) await press("Down", () => !!list()?.at, 5);
-    let found = list()?.at === "main";
+    // Into the list, on `main`: a draft of several lines takes some Downs. Keys left in the list go up there.
+    for (let i = 0; list() && list()?.at !== "main" && i < LIST_STEPS; i++) {
+      await press([list()?.at ? "Up" : "Down"], () => list()?.at === "main", 3);
+    }
+    if (list()?.at !== "main") return false;
     for (const { row, label } of path) {
-      if (!found) break;
-      found = false;
+      let found = false;
       const isIt = () => list()?.shown === "agent" && sameTitle(boxTitle(shown), label);
-      for (let i = 0; i < row; i++) await press("Down", atAgent, 5);
-      for (let i = 0; i < AGENT_TRIES && !found; i++) {
-        if (!(await press("Down", atAgent, 5))) continue;
+      for (let i = 0; i < tries && !found; i++) {
+        const downs = i === 0 ? row + 1 : 1;
+        if (!(await press(Array(downs).fill("Down"), () => list()?.at === "agent", 5))) continue;
         const before = boxTitle(shown);
         const another = () => list()?.shown === "agent" && boxTitle(shown) !== before;
-        await press("Enter", () => isIt() || another(), 20);
+        await press(["Enter"], () => isIt() || another(), 20);
         found = isIt();
       }
+      if (!found) return false;
     }
-    if (!found) {
-      await this.atMain(target);
-      const label = path.at(-1)?.label;
-      throw new CcxError("conflict", `Claude Code's list in thread ${target.threadId} does not show "${label}"`);
-    }
-    // Back to the input box: in the list, letters are commands (`x` stops an agent).
-    for (let i = 0; list()?.at && i < LIST_STEPS; i++) await press("Up", () => !list()?.at, 3);
+    // Back to the input box: in the list, letters are commands (`x` stops an agent). Not one Up more: in the box it
+    // would bring back an earlier prompt.
+    // Together only where the way back is known: with an agent's own agents on it the list has changed since.
+    const [only, ...more] = path;
+    if (only && more.length === 0) await press(Array(only.row + 1).fill("Up"), () => list()?.at !== "agent", 5);
+    for (let i = 0; list()?.at && i < LIST_STEPS; i++) await press(["Up"], () => !list()?.at, 3);
+    return true;
   }
 
   /**

@@ -514,22 +514,25 @@ describe("PromptInjector (D25)", () => {
         ...Array.from({ length: agents + 1 }, (_, i) => row(i)),
       ].join("\n");
     };
+    const press = (key: string) => {
+      if (opts.stuck) return void did.push(key);
+      if (key === "Escape") did.push(shown ? `stopped ${shown}` : "stopped main");
+      else if (key === "C-s") text = "";
+      else if (key === "Down") at = at === undefined ? 0 : Math.min(at + 1, agents);
+      else if (key === "Up") at = at ? at - 1 : undefined;
+      else if (key === "Enter" && at !== undefined) shown = at;
+      else if (key === "Enter") {
+        did.push(`${text} → ${shown || "main"}`);
+        text = "";
+      }
+    };
     const tmux = {
       capturePane: async () => screen(),
       pasteBracketed: async (_pane: string, pasted: string) => {
         [text, at] = [pasted, undefined];
       },
-      sendKeysToPane: async (_pane: string, [key = ""]: readonly string[]) => {
-        if (opts.stuck) return void did.push(key);
-        if (key === "Escape") did.push(shown ? `stopped ${shown}` : "stopped main");
-        else if (key === "C-s") text = "";
-        else if (key === "Down") at = at === undefined ? 0 : Math.min(at + 1, agents);
-        else if (key === "Up") at = at ? at - 1 : undefined;
-        else if (key === "Enter" && at !== undefined) shown = at;
-        else if (key === "Enter") {
-          did.push(`${text} → ${shown || "main"}`);
-          text = "";
-        }
+      sendKeysToPane: async (_pane: string, keys: readonly string[]) => {
+        for (const key of keys) press(key);
       },
     };
     return { did, state: () => ({ shown, at, text }), injector: new PromptInjector({ tmux, settleMs: 0 }) };
