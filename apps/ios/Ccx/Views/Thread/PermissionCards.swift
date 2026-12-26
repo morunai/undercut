@@ -231,13 +231,18 @@ struct Answer<Buttons: View>: View {
     let showTerminal: () -> Void
     @ViewBuilder var buttons: Buttons
 
+    /// Claude Code waits ten minutes for a card, Codex a day: a clock is only news when it runs out.
+    static func note(left: TimeInterval) -> String {
+        left > 600 ? "You can also answer in the terminal." : "\(Format.countdown(left)) left to answer here. The terminal can answer too."
+    }
+
     var body: some View {
         TimelineView(.aligned(every: 1)) { ctx in
             let left = request.expiresDate.timeIntervalSince(ctx.date)
             VStack(alignment: .leading, spacing: CCXSpace.s12) {
                 if left > 0 {
                     buttons
-                    Text("\(Format.countdown(left)) left to answer here. The terminal can answer too.")
+                    Text(Self.note(left: left))
                         .font(CCXFont.meta)
                         .foregroundStyle(Color.ccxTextTertiary)
                         .monospacedDigit()

@@ -120,14 +120,20 @@ struct ModelSheet: View {
             .listRowBackground(Color.ccxFillHover)
             if let levels = inUse?.efforts, !levels.isEmpty {
                 Section {
-                    Picker("Effort", selection: Binding(get: { choice.setting?.effort ?? line?.effort ?? "" },
+                    let picker = Picker("Effort", selection: Binding(get: { choice.setting?.effort ?? line?.effort ?? "" },
                                                         set: { level in Task { await choice.choose(.init(effort: level)) } })) {
                         ForEach(levels, id: \.self) { Text(ModelChoice.effort($0)).tag($0) }
                     }
-                    .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
                     .accessibilityIdentifier("model.effort")
+                    if ModelChoice.fitsInARow(levels) {
+                        picker.pickerStyle(.segmented)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    } else {
+                        picker.pickerStyle(.menu)
+                            .tint(Color.ccxTextPrimary)
+                            .listRowBackground(Color.ccxFillHover)
+                    }
                 } header: {
                     Text("Effort")
                 } footer: {

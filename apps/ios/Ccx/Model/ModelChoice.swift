@@ -98,6 +98,9 @@ final class ModelChoice {
 
     nonisolated static func effort(_ level: String) -> String { level == "xhigh" ? "X-High" : level.prefix(1).uppercased() + level.dropFirst() }
 
+    /// Beside each other, whole words on a phone and in the Mac's popover. More are a menu.
+    nonisolated static func fitsInARow(_ levels: [String]) -> Bool { levels.count <= 5 }
+
     /// "Opus 5.6" for the pill: without "(1M context)".
     nonisolated static func short(_ name: String) -> String {
         name.firstIndex(of: "(").map { name[..<$0].trimmingCharacters(in: .whitespaces) } ?? name

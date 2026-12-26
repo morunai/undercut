@@ -82,12 +82,13 @@ private struct ModelPanel: View {
         }
         if let levels = inUse?.efforts, !levels.isEmpty {
             Text("Effort").font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textTertiary)
-            Picker("Effort", selection: Binding(get: { choice.setting?.effort ?? line?.effort ?? "" },
+            let picker = Picker("Effort", selection: Binding(get: { choice.setting?.effort ?? line?.effort ?? "" },
                                                 set: { level in Task { await choice.choose(.init(effort: level)) } })) {
                 ForEach(levels, id: \.self) { Text(ModelChoice.effort($0)).tag($0) }
             }
-            .pickerStyle(.segmented).labelsHidden()
+            .labelsHidden()
             .accessibilityIdentifier("model.effort")
+            if ModelChoice.fitsInARow(levels) { picker.pickerStyle(.segmented) } else { picker.pickerStyle(.menu) }
         }
         if !choice.models.isEmpty {
             Text("For this session only. New sessions start with your default.")
