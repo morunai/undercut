@@ -462,6 +462,12 @@ extension PendingInput {
         return t.isEmpty ? "\(agent) is asking in the terminal." : "\(agent) is asking in the terminal: \(t)"
     }
 
+    /// The same for an agent that was given a thread and asks before it takes the work.
+    func beforeHandoff(to agent: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: ["."])
+        return (t.isEmpty ? "" : t + ". ") + "Once it is answered, \(agent) takes over."
+    }
+
     /// Short form for a list row: the first line of `text`, or the tool.
     var rowText: String {
         let first = text.split(separator: "\n", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""

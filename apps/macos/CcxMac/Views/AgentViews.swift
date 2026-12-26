@@ -69,7 +69,8 @@ struct AgentSwitch: View {
     }
 }
 
-/// "Continue in Codex…" for a thread's menus: one item per agent that can go on with its work.
+/// "Continue in Codex…" for a thread's menus: one item per agent that can go on with its work. While one has not got it yet,
+/// the way back.
 struct HandoffMenuItems: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
@@ -79,6 +80,9 @@ struct HandoffMenuItems: View {
             Button("Continue in \(agent.name)…") { model.sheet = .handoff(thread.id, to: agent.id) }
                 .disabled(!agent.ready)
                 .help(agent.reason ?? "")
+        }
+        if let handoff = thread.unfinishedHandoff {
+            Button("Back to \(CodingAgent.name(handoff.from))") { model.undoHandoff(thread) }
         }
     }
 }

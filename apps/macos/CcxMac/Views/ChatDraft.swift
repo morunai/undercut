@@ -135,7 +135,7 @@ final class ChatDraft {
     /// Why nothing can be sent now, or nil.
     func blockReason(in model: AppModel) -> String? {
         guard let thread = shownThread(in: model) else { return nil }
-        return dialog(of: thread, in: model) ?? (attaching > 0 ? "Still attaching. Send again in a moment." : nil)
+        return dialog(of: thread, in: model) ?? thread.handoffBlock ?? (attaching > 0 ? "Still attaching. Send again in a moment." : nil)
     }
 
     /// `reason` is what `blockReason` says now: a notice about an earlier one follows it, or goes.

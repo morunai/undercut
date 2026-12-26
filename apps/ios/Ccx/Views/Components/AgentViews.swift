@@ -97,7 +97,8 @@ struct AgentSwitch: View {
     }
 }
 
-/// "Continue in Codex…" for a thread's menus: one item per agent that can go on with its work.
+/// "Continue in Codex…" for a thread's menus: one item per agent that can go on with its work. While one has not got it yet,
+/// the way back.
 struct HandoffMenuItems: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
@@ -111,6 +112,13 @@ struct HandoffMenuItems: View {
             }
             .disabled(!agent.ready || store.isOffline)
             .accessibilityIdentifier("thread.handoff.\(agent.id)")
+        }
+        if let handoff = thread.unfinishedHandoff {
+            Button { Task { await store.undoHandoff(thread) } } label: {
+                Label("Back to \(CodingAgent.name(handoff.from))", systemImage: "arrow.uturn.backward")
+            }
+            .disabled(store.isOffline)
+            .accessibilityIdentifier("thread.handoff.undo")
         }
     }
 }

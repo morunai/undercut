@@ -111,8 +111,12 @@ struct ThreadBanners: View {
                 PermissionBanner(request: p).id(p.id)
             } else if let q = asksBehindTheChat {
                 // No card can answer it (Esc, an expired request): say what it asks and go to the terminal.
-                Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot,
-                       title: "\(thread.agentName) is asking in the terminal", detail: q.text) {
+                Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot, title: "\(thread.agentName) is asking in the terminal",
+                       detail: thread.isHandingOver ? q.beforeHandoff(to: thread.agentName) : q.text) {
+                    if let handoff = thread.unfinishedHandoff {
+                        Button("Back to \(CodingAgent.name(handoff.from))") { model.undoHandoff(thread) }.buttonStyle(SecondaryButtonStyle())
+                            .accessibilityIdentifier("handoff.undo")
+                    }
                     Button("Show Terminal") { model.showTerminal(thread.id) }.buttonStyle(PrimaryButtonStyle())
                 }
                 .accessibilityIdentifier("banner.pendingInput")

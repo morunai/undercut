@@ -29,7 +29,7 @@ struct ComposerArea: View {
                         .id(permission.id)
                         .transition(.blurReplace)
                 } else if let question = thread.terminalQuestion(hasPermission: false) {
-                    TerminalQuestionCard(question: question, agent: thread.agentName, showTerminal: showTerminal)
+                    TerminalQuestionCard(thread: thread, question: question, showTerminal: showTerminal)
                         .transition(.blurReplace)
                 } else if let elsewhere = thread.openElsewhere, selection == .main, store.supports(.takeover, thread) {
                     TakeoverCard(thread: thread, elsewhere: elsewhere)
@@ -100,7 +100,7 @@ enum SendBlock {
         if offline { return "Offline. You can send this once your Mac is back." }
         if permission || thread.awaitingTrust == true { return "Answer the card above first." }
         if thread.terminalQuestion(hasPermission: false) != nil { return "\(thread.agentName) is waiting for an answer in the terminal." }
-        return nil
+        return thread.handoffBlock
     }
 }
 
@@ -822,13 +822,15 @@ struct HandoffFailedCard: View {
 
 /// Claude waits on a dialog no card can answer (Esc, an expired request; §12): what it asks, and the terminal.
 private struct TerminalQuestionCard: View {
+    @Environment(AppStore.self) private var store
+    let thread: CcxThread
     let question: PendingInput
-    let agent: String
     let showTerminal: () -> Void
+    @State private var goingBack = false
 
     var body: some View {
         SlotCard(status: .needsInput, symbol: "apple.terminal", title: "Answer in the terminal") {
-            Text(question.sentence(agent: agent))
+            Text(thread.isHandingOver ? question.beforeHandoff(to: thread.agentName) : question.sentence(agent: thread.agentName))
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -839,6 +841,19 @@ private struct TerminalQuestionCard: View {
             .buttonStyle(.primaryAction)
             .controlSize(.large)
             .accessibilityIdentifier("pendingInput.showTerminal")
+            if let handoff = thread.unfinishedHandoff {
+                Button {
+                    goingBack = true
+                    Task {
+                        await store.undoHandoff(thread)
+                        goingBack = false
+                    }
+                } label: { Text("Back to \(CodingAgent.name(handoff.from))").frame(maxWidth: .infinity) }
+                    .buttonStyle(.quietAction)
+                    .controlSize(.large)
+                    .disabled(goingBack || store.isOffline)
+                    .accessibilityIdentifier("handoff.undo")
+            }
         }
     }
 }

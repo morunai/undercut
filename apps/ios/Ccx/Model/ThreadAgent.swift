@@ -49,6 +49,15 @@ extension CcxThread {
     var isHandingOver: Bool { handoff?.state == "starting" && handoff?.to == agentId }
     /// It ended before that. Any state this app does not know counts as done.
     var failedHandoff: ThreadHandoff? { handoff.flatMap { $0.state == "failed" ? $0 : nil } }
+    /// The new agent has the thread and not the text, now or for good: back is the only way it can go on by a button.
+    var unfinishedHandoff: ThreadHandoff? { handoff.flatMap { $0.to == agentId && ["starting", "failed"].contains($0.state) ? $0 : nil } }
+    /// Why nothing can be sent to an agent that has not got the text.
+    var handoffBlock: String? {
+        unfinishedHandoff.map {
+            $0.state == "starting" ? "\(agentName) is taking over. You can send this in a moment."
+                : "\(agentName) didn't get the work. Try the handoff again or go back to \(CodingAgent.name($0.from)) first."
+        }
+    }
 }
 
 extension AgentInfo: Equatable, @unchecked Sendable {
