@@ -2,8 +2,12 @@ import SwiftUI
 
 extension HandoffDraft {
     convenience init(threadId: String, to: String, store: MacStore) {
-        self.init(to: to, load: { try await store.api.handoffPreview(threadId: threadId, to: to) },
-                  handOver: { store.apply(.threadUpserted(try await store.api.handOff(threadId: threadId, $0))) },
+        self.init(to: to, note: store.handoffNotes[threadId] ?? "", load: { try await store.api.handoffPreview(threadId: threadId, to: to) },
+                  handOver: {
+                      let thread = try await store.api.handOff(threadId: threadId, $0)
+                      store.handoffNotes[threadId] = $0.note
+                      store.apply(.threadUpserted(thread))
+                  },
                   sentence: { ErrorText.unanswered($0, HandoffDraft.look) ?? ErrorText.humanize($0).sentence })
     }
 }
@@ -19,7 +23,8 @@ struct HandoffSheet: View {
     @FocusState private var noteFocused: Bool
 
     var body: some View {
-        let from = model.store.thread(threadId)?.agentName ?? CodingAgent.name(nil), name = CodingAgent.name(to)
+        // Of the text once it is there: the thread has the other agent before the sheet is gone.
+        let from = CodingAgent.name(draft?.preview?.from ?? model.store.thread(threadId)?.agentId), name = CodingAgent.name(to)
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: CodingAgent.symbol(to))

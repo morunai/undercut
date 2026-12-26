@@ -10,7 +10,7 @@ final class HandoffDraft {
     private(set) var preview: HandoffPreview?
     private(set) var problem: String?
     private(set) var isSending = false
-    var note = ""
+    var note: String
     @ObservationIgnored private let makePreview: () async throws -> HandoffPreview
     @ObservationIgnored private let handOver: (HandoffRequest) async throws -> Void
     @ObservationIgnored private let sentence: (any Error) -> String
@@ -20,9 +20,11 @@ final class HandoffDraft {
     /// Where to look when no answer came.
     nonisolated static let look = "The thread's mark changes when it is done."
 
-    init(to: String, load: @escaping () async throws -> HandoffPreview, handOver: @escaping (HandoffRequest) async throws -> Void,
+    /// `note`: of a handoff that did not get through.
+    init(to: String, note: String = "", load: @escaping () async throws -> HandoffPreview, handOver: @escaping (HandoffRequest) async throws -> Void,
          sentence: @escaping (any Error) -> String) {
         self.to = to
+        self.note = note
         self.makePreview = load
         self.handOver = handOver
         self.sentence = sentence

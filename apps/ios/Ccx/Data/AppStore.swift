@@ -55,6 +55,8 @@ final class AppStore {
     private var newThreadAgents = UserDefaults.standard.dictionary(forKey: "ccx.newThreadAgents") as? [String: String] ?? [:]
     /// Handoffs that failed and were closed: thread id → that handoff's `at`.
     private var dismissedHandoffs: [String: Int] = [:]
+    /// Notes of handoffs that have not got through yet, by thread: for the next try.
+    @ObservationIgnored private var handoffNotes: [String: String] = [:]
     var lastError: AppError?
     /// What was picked for a question that is still open, by request: it is there again after a look elsewhere.
     var answering: [String: QuestionAnswers] = [:]
@@ -448,14 +450,17 @@ final class AppStore {
             }
             f.append(messages)
         case .threadUpserted(let t):
+            let before = state.current.thread(t.id)
             state.apply(event)
+            if t.handoff?.state == "done" { handoffNotes[t.id] = nil }
             let key = TranscriptKey(threadId: t.id, agentId: nil)
             if let active = t.activeSessionID, !active.isEmpty, let feed = feeds[key] {
                 if let held = feed.sessionId {
                     if held != active { switchSession(key, to: active) }
-                } else if feed.load == .loaded, !loadedTranscripts.contains(key), isShown(key) {
-                    // Emptied by a handoff, and now there is a conversation again.
-                    Task { await loadTranscript(key) }
+                } else if t.handoff != nil || before?.handoff != nil, before?.activeSessionID != active || !loadedTranscripts.contains(key) {
+                    // Emptied by a handoff, or opened while the new agent had no conversation: there is one (again).
+                    loadedTranscripts.remove(key)
+                    if isShown(key) { Task { await loadTranscript(key) } }
                 }
             }
             leaveHandedOver(t)
@@ -881,9 +886,10 @@ final class AppStore {
     func dismissHandoff(_ thread: CcxThread) { dismissedHandoffs[thread.id] = thread.handoff?.at }
 
     func handoffDraft(_ threadId: String, to agent: String) -> HandoffDraft {
-        HandoffDraft(to: agent, load: { [client] in try await client.handoffPreview(threadId: threadId, to: agent) },
+        HandoffDraft(to: agent, note: handoffNotes[threadId] ?? "", load: { [client] in try await client.handoffPreview(threadId: threadId, to: agent) },
                      handOver: { [weak self, client] in
                          let thread = try await client.handOff(threadId: threadId, $0)
+                         self?.handoffNotes[threadId] = $0.note
                          self?.apply(.threadUpserted(thread))
                      },
                      sentence: {

@@ -129,6 +129,8 @@ final class MacStore {
     static let maxFeeds = 24
     static let maxHiddenMessages = 2_000
     @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
+    /// Notes of handoffs that have not got through yet, by thread: for the next try.
+    @ObservationIgnored var handoffNotes: [String: String] = [:]
     @ObservationIgnored private var loadingOlder: Set<TranscriptKey> = []
     /// Bumped by every newest-page load and every session switch: an overtaken fetch is dropped.
     @ObservationIgnored private var loadGeneration: [TranscriptKey: Int] = [:]
@@ -512,18 +514,21 @@ final class MacStore {
         default:
             break
         }
-        let agentBefore: String? = if case .threadUpserted(let t) = event { state.current.thread(t.id)?.agentId } else { nil }
+        let before: CcxThread? = if case .threadUpserted(let t) = event { state.current.thread(t.id) } else { nil }
         state.apply(event, now: now)
         if case .snapshot = event { activity.seed(threads: state.current.threads) }
         if case .threadUpserted(let t) = event {
             let key = TranscriptKey(threadId: t.id, agentId: nil)
+            if t.handoff?.state == "done" { handoffNotes[t.id] = nil }
             if let active = t.activeSessionID, !active.isEmpty {
                 if let held = feeds[key]?.sessionId {
                     if held != active { switchSession(key, to: active) }
-                } else if t.handoff != nil, shownFeeds.contains(key), !loadedTranscripts.contains(key) {
-                    Task { await loadTranscript(key) }
+                } else if t.handoff != nil || before?.handoff != nil, before?.activeSessionID != active || !loadedTranscripts.contains(key) {
+                    // Emptied by a handoff, or opened while the new agent had no conversation: there is one (again).
+                    loadedTranscripts.remove(key)
+                    if shownFeeds.contains(key) { Task { await loadTranscript(key) } }
                 }
-            } else if let agentBefore, agentBefore != t.agentId, let feed = feeds[key] {
+            } else if let before, before.agentId != t.agentId, let feed = feeds[key] {
                 // Handed over, and the new agent has no session yet: what is held is the other one's conversation.
                 feed.reset()
                 feed.load = .loaded
