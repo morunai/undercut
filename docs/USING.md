@@ -219,9 +219,13 @@ ccx thread list
   coloured cells stay opaque.
 - **Fork:** the fork button in the thread header or **Fork into New Tab** (⇧⌘F), Fork in a row's right-click
   or ⋯ menu, `/branch` in the TUI, or `ccx thread fork <thread>`. The fork opens in a new tab.
-- **Agents and shells:** what Claude left running in the background shows on a line under its thread ("2 agents", "1
-  shell"); rest the pointer on it for their names. Settings → Terminal → **Sidebar** turns the line into two small counts
-  beside the title.
+- **Agents and shells:** what Claude left running in the background shows under its thread ("2 agents", "1 shell"), with a
+  line for each agent: what it does and for how long. Click one to see it: the terminal
+  switches to that agent, as in Claude Code's own list, or in chat mode the chat does. Click the thread to go back. Only the first five show when
+  there are many, **+25 more** lists the rest, and a click on "30 agents" folds them away. Settings → Terminal →
+  **Sidebar** turns all of it into two small counts beside the title.
+- **A terminal on an agent:** you can switch the terminal to one of Claude's agents (↓, then Enter). What you send from
+  the chat, and Stop, still go to Claude itself: the terminal goes back to it first.
 - **Pull requests:** a thread whose branch has a pull request on GitHub shows its number in the sidebar and in the
   thread's header: green is open, grey a draft, purple merged, red closed. While it is open, a mark tells its checks: ✓
   passed, × failed, a dotted circle still running. Click it to open the page; right-click for **Open** and **Copy Link**

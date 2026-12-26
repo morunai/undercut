@@ -9,6 +9,11 @@ final class ThreadChatTests: XCTestCase {
         return AppModel(config: config, api: api, defaults: defaults ?? scratchDefaults())
     }
 
+    private func eventually(_ done: () -> Bool, line: UInt = #line) async throws {
+        for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(done(), line: line)
+    }
+
     private func agent(_ id: String, thread: CcxThread, claudeId: String? = nil, kind: String = "subagent") -> Agent {
         var json: [String: Any] = ["id": id, "threadId": thread.id, "sessionId": "session", "kind": kind,
                                    "label": "Check checkout", "startedAt": 1000, "status": "running"]
@@ -38,6 +43,10 @@ final class ThreadChatTests: XCTestCase {
         let a = agent("tool", thread: thread, claudeId: "agent")
         model.store.apply(.agentUpserted(a))
         model.toggleAgentsPanel()
+        model.store.apply(.threadUpserted(thread))
+        model.openAgent(a.id, of: thread.id)
+        XCTAssertEqual(model.selectedTab, .thread(thread.id), "from the sidebar: also when another tab is in front")
+        XCTAssertEqual(model.chatAgent(for: thread)?.id, a.id)
         model.showChat(thread, agent: a)
         XCTAssertTrue(model.showsChat(thread))
         XCTAssertTrue(model.agentsPanelOpen)
@@ -48,6 +57,40 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertTrue(model.showsChat(thread))
         XCTAssertEqual(TranscriptKey(thread: thread, agent: model.chatAgent(for: thread)),
                        TranscriptKey(threadId: thread.id, agentId: nil))
+    }
+
+    func testAnAgentOpensInTheTerminalWhenThatIsWhatTheThreadShows() async throws {
+        let api = FakeAPI(), thread = Fixtures.thread()
+        api.healthResult = HealthInfo(version: "1", capabilities: ["thread.viewAgent"])
+        let model = makeModel(api: api), a = agent("tool", thread: thread, claudeId: "agent")
+        await model.daemon.refreshHealth()
+        model.store.apply(.threadUpserted(thread))
+        model.store.apply(.agentUpserted(a))
+        func views() -> [String] { api.calls.filter { $0.hasPrefix("view ") } }
+
+        model.openAgent(a.id, of: thread.id)
+        XCTAssertFalse(model.showsChat(thread))
+        XCTAssertEqual(model.shownAgentId(thread), a.id)
+        try await eventually { views() == ["view \(thread.id) tool"] }
+        model.openRow(thread.id)
+        XCTAssertNil(model.shownAgentId(thread))
+        try await eventually { views().last == "view \(thread.id) main" }
+        model.openRow(thread.id)
+
+        // In the chat it stays in the chat.
+        model.showChat(thread)
+        model.openAgent(a.id, of: thread.id)
+        XCTAssertEqual(model.chatAgent(for: thread)?.id, a.id)
+        model.openRow(thread.id)
+        XCTAssertTrue(model.showsChat(thread))
+        XCTAssertNil(model.chatAgent(for: thread))
+        XCTAssertEqual(views().count, 2)
+
+        // The terminal cannot get there: the chat shows it.
+        model.toggleChat(thread)
+        api.viewRefusal = DaemonClientError.http(status: 409, code: "conflict", message: nil)
+        model.openAgent(a.id, of: thread.id)
+        try await eventually { model.chatAgent(for: thread)?.id == a.id }
     }
 
     func testPendingAgentWaitsForItsOwnTranscriptId() {

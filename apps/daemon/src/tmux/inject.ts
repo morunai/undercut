@@ -22,7 +22,9 @@ import type { PromptRequest, PromptResponse, SetModelResponse, ThreadStatus } fr
 import { CcxError } from "../errors";
 import type { ScreenInspector, ScreenState, TmuxServerControl } from "../interfaces";
 import {
+  agentList,
   boxText,
+  boxTitle,
   classifyScreen,
   createScreenInspector,
   type ModelPicker,
@@ -76,6 +78,16 @@ const CLEAR_TRIES = 3;
 /** Looks at a thread that is idle while its screen still shows the turn: about a second. */
 const ENDING_TRIES = 10;
 const PICKER_TRIES = 30;
+/** Keys to get from any row of the list of agents to `main`; a long draft takes some Downs to leave. */
+const LIST_STEPS = 80;
+/** One level of the way to an agent in Claude Code's list. */
+export interface AgentStep {
+  row: number;
+  label: string;
+}
+
+/** Rows further down to look at: an agent that has just ended stays in the list for a moment. */
+const AGENT_TRIES = 4;
 /** The input box is back (also with a draft in it). */
 const AT_PROMPT: ReadonlySet<ScreenState> = new Set(["ready", "busy", "input_pending"]);
 /** Claude Code's `chat:stash`; with an empty box it brings the draft back. */
@@ -104,7 +116,7 @@ export class PromptInjector {
     if (target.permissionPending) {
       throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
     }
-    let before = await this.screen.inspect(target.paneId);
+    let before = await this.atMain(target);
     // The turn is over, and Claude Code still runs its Stop hooks: the screen follows in a moment.
     for (let i = 0; before === "busy" && !queueing && i < ENDING_TRIES; i++) {
       if (this.settleMs > 0) await Bun.sleep(this.settleMs / 3);
@@ -152,6 +164,101 @@ export class PromptInjector {
     await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
     if (!drafted) await this.clearReturned(target);
     return { ok: true, delivery: "submitted" };
+  }
+
+  /**
+   * What the screen shows, with the input box on the conversation itself. The terminal may show one of its agents: a
+   * prompt would go to that agent, and Esc would stop it. Only arrow keys, and Enter on the row `main`; a draft in the
+   * box comes along.
+   */
+  private async atMain(target: PromptTarget): Promise<ScreenState> {
+    const see = () => this.deps.tmux.capturePane(target.paneId, { ansi: true });
+    let shown = await see();
+    for (let i = 0; i < LIST_STEPS; i++) {
+      const list = agentList(shown);
+      if (!list || (list.shown === "main" && !list.at)) return classifyScreen(shown);
+      if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return classifyScreen(shown);
+      // On the row `main` of a list that shows it already, Up goes back to the box.
+      const key = !list.at ? "Down" : list.at === "main" && list.shown === "agent" ? "Enter" : "Up";
+      await this.deps.tmux.sendKeysToPane(target.paneId, [key]);
+      const now = () => JSON.stringify(agentList(shown));
+      const before = now();
+      // From one agent up to the next nothing changes that `agentList` tells.
+      const looks = key === "Up" && list.at === "agent" ? 3 : 20;
+      for (let j = 0; j < looks && now() === before; j++) {
+        if (this.settleMs > 0) await Bun.sleep(this.settleMs / 10);
+        shown = await see();
+      }
+      // A second Enter could reach the box and send the draft in it.
+      if (key === "Enter" && now() === before) break;
+    }
+    throw new CcxError(
+      "conflict",
+      `the terminal of thread ${target.threadId} shows one of its agents; go back to main there first`,
+    );
+  }
+
+  /** The terminal shows the conversation itself. */
+  async viewMain(target: PromptTarget): Promise<void> {
+    await this.atMain(target);
+  }
+
+  /**
+   * The terminal shows an agent of Claude Code's list. `path`: from an agent of the conversation down to it, as an
+   * agent's own agents are only listed while that one is on screen; `row` counts from the first below `main` or below
+   * that agent. Taken is that row or one just below it, whichever has `label` over its input box; when none has, it
+   * goes back to `main` and refuses. Only arrow keys, and Enter in the list.
+   */
+  async viewAgent(target: PromptTarget, path: readonly AgentStep[]): Promise<void> {
+    // Straight from the agent on screen: its own agents, listed only now, can be in the way. From `main` they are not.
+    const shown = agentList(await this.deps.tmux.capturePane(target.paneId, { ansi: true }))?.shown;
+    if (shown === "agent" && (await this.walkTo(target, path, 1))) return;
+    await this.atMain(target);
+    if (await this.walkTo(target, path, AGENT_TRIES)) return;
+    await this.atMain(target);
+    const label = path.at(-1)?.label;
+    throw new CcxError("conflict", `Claude Code's list in thread ${target.threadId} does not show "${label}"`);
+  }
+
+  /** `tries`: rows to look at per step. The arrow keys of a step go out together, so that it looks like one move. */
+  private async walkTo(target: PromptTarget, path: readonly AgentStep[], tries: number): Promise<boolean> {
+    let shown = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
+    const press = async (keys: readonly string[], there: () => boolean, looks: number) => {
+      if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return false;
+      await this.deps.tmux.sendKeysToPane(target.paneId, keys);
+      for (let i = 0; i < looks; i++) {
+        shown = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
+        if (there()) return true;
+        if (this.settleMs > 0) await Bun.sleep(this.settleMs / 10);
+      }
+      return false;
+    };
+    const list = () => agentList(shown);
+    // Into the list, on `main`: a draft of several lines takes some Downs. Keys left in the list go up there.
+    for (let i = 0; list() && list()?.at !== "main" && i < LIST_STEPS; i++) {
+      await press([list()?.at ? "Up" : "Down"], () => list()?.at === "main", 3);
+    }
+    if (list()?.at !== "main") return false;
+    for (const { row, label } of path) {
+      let found = false;
+      const isIt = () => list()?.shown === "agent" && sameTitle(boxTitle(shown), label);
+      for (let i = 0; i < tries && !found; i++) {
+        const downs = i === 0 ? row + 1 : 1;
+        if (!(await press(Array(downs).fill("Down"), () => list()?.at === "agent", 5))) continue;
+        const before = boxTitle(shown);
+        const another = () => list()?.shown === "agent" && boxTitle(shown) !== before;
+        await press(["Enter"], () => isIt() || another(), 20);
+        found = isIt();
+      }
+      if (!found) return false;
+    }
+    // Back to the input box: in the list, letters are commands (`x` stops an agent). Not one Up more: in the box it
+    // would bring back an earlier prompt.
+    // Together only where the way back is known: with an agent's own agents on it the list has changed since.
+    const [only, ...more] = path;
+    if (only && more.length === 0) await press(Array(only.row + 1).fill("Up"), () => list()?.at !== "agent", 5);
+    for (let i = 0; list()?.at && i < LIST_STEPS; i++) await press(["Up"], () => !list()?.at, 3);
+    return true;
   }
 
   /**
@@ -295,7 +402,7 @@ export class PromptInjector {
     if (target.permissionPending) {
       throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
     }
-    let screen = await this.screen.inspect(target.paneId);
+    let screen = await this.atMain(target);
     const sentAt = this.sent.get(target.paneId) ?? 0;
     const atPrompt = () => screen === "ready" || screen === "input_pending";
     while (target.status !== "working" && atPrompt() && Date.now() - sentAt < JUST_SENT_MS) {
@@ -391,4 +498,11 @@ function screenRefusal(threadId: string, state: ScreenState, title: string): str
     default:
       return `thread ${threadId} is not at an empty input prompt${open}`;
   }
+}
+
+/** Claude Code shortens a long name with `…`, and breaks no line in it. */
+function sameTitle(title: string | undefined, label: string): boolean {
+  if (!title) return false;
+  const name = label.replace(/\s+/g, " ").trim();
+  return title.endsWith("…") ? name.startsWith(title.slice(0, -1).trimEnd()) : title === name;
 }

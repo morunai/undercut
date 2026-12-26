@@ -66,7 +66,16 @@ struct ThreadRow: View {
             .padding(.trailing, 6)
             .frame(height: row.isFork && !preview ? 24 : SB.rowHeight)
             if let below { line(belowLine(below)) }
-            if hasBackgroundLine, backgroundOut { line(BackgroundCount(row: row, spelled: true)) }
+            if hasBackgroundLine, backgroundOut {
+                if row.agents.isEmpty {
+                    line(BackgroundCount(row: row, spelled: true))
+                } else {
+                    line(BackgroundCount(row: row, spelled: true, folded: agentsFolded))
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.toggleAgents(row.id) }
+                    if !agentsFolded { agentLines }
+                }
+            }
         }
         .task(id: hasBackgroundLine) { await unfoldBackground() }
         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(rowFill))
@@ -84,7 +93,7 @@ struct ThreadRow: View {
         }
         .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(SB.working, lineWidth: dropTarget ? 1.5 : 0))
         .contentShape(Rectangle())
-        .onTapGesture { model.open(.thread(row.id)) }
+        .onTapGesture { model.openRow(row.id) }
         .onHover { hover = $0 }
         .contextMenu { ThreadRowMenu(threadId: row.id) }
         .draggable(ThreadDrag.payload(row.id)) {
@@ -105,12 +114,20 @@ struct ThreadRow: View {
         .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
         .accessibilityHint("Opens the thread")
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
-        .accessibilityAction { model.open(.thread(row.id)) }
+        .accessibilityAction { model.openRow(row.id) }
         .accessibilityAction(named: "Delete") { model.sheet = .deleteThread(row.id) }
         .accessibilityActions {
             if let link = row.pullRequests.first?.link { Button("Open Pull Request") { openURL(link) } }
             if !row.lanes.isEmpty && !preview {
                 Button(lanesFolded ? "Show Worktrees" : "Hide Worktrees") { model.toggleLanes(row.id) }
+            }
+            if hasBackgroundLine, !row.agents.isEmpty {
+                Button(agentsFolded ? "Show Agents" : "Hide Agents") { model.toggleAgents(row.id) }
+                if !agentsFolded {
+                    ForEach(shownAgents) { agent in
+                        Button("Open Agent \(agent.label)") { model.openAgent(agent.id, of: row.id) }
+                    }
+                }
             }
         }
     }
@@ -141,6 +158,34 @@ struct ThreadRow: View {
 
     private var hasBackgroundLine: Bool {
         !preview && !model.compactBackground && row.runningAgents + row.runningShells > 0
+    }
+
+    private var agentsFolded: Bool { model.foldedAgents.contains(row.id) }
+
+    private var shownAgents: ArraySlice<SidebarAgent> {
+        row.agents.prefix(model.allAgents.contains(row.id) ? .max : SidebarAgentLines.shown(of: row.agents.count))
+    }
+
+    @ViewBuilder private var agentLines: some View {
+        let open = selected ? model.store.thread(row.id).flatMap { model.shownAgentId($0) } : nil
+        let few = SidebarAgentLines.shown(of: row.agents.count)
+        VStack(spacing: 0) {
+            ForEach(shownAgents) { agent in
+                AgentLine(agent: agent, open: agent.id == open, inset: 4 + tileSize + 6, now: now) {
+                    model.openAgent(agent.id, of: row.id)
+                }
+            }
+            if few < row.agents.count {
+                let all = model.allAgents.contains(row.id)
+                Button(all ? "Show fewer" : "+\(row.agents.count - few) more") { model.toggleAllAgents(row.id) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11)).foregroundStyle(SB.faint)
+                    .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+                    .padding(.leading, 4 + tileSize + 6 + 14)
+                    .contentShape(Rectangle())
+            }
+        }
+        .padding(.bottom, 3)
     }
 
     private func unfoldBackground() async {
@@ -720,12 +765,51 @@ func confirmAlert(title: String, message: String, button: String) -> Bool {
     return alert.runModal() == .alertFirstButtonReturn
 }
 
+enum SidebarAgentLines {
+    /// How many of a thread's running agents have a line at first. "+1 more" would take the line of the one it hides.
+    static func shown(of count: Int) -> Int { count <= 6 ? count : 5 }
+}
+
+/// A running subagent under its thread: what it does, and for how long. A click shows that agent.
+private struct AgentLine: View {
+    let agent: SidebarAgent
+    let open: Bool
+    let inset: CGFloat
+    let now: Date
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "diamond").font(.system(size: 7, weight: .semibold)).foregroundStyle(SB.workingFg)
+                .frame(width: 9)
+            Text(agent.label).foregroundStyle(open ? .white : hover ? SB.text : SB.muted)
+                .lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            Text(SidebarTime.running(Int(now.timeIntervalSince1970) - agent.startedAt / 1000))
+                .font(SB.mono).foregroundStyle(SB.faint).fixedSize()
+        }
+        .font(.system(size: 11))
+        .padding(.leading, 4).padding(.trailing, 6)
+        .frame(height: 18)
+        .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .fill(Color.white.opacity(open ? 0.09 : hover ? 0.05 : 0)))
+        .padding(.leading, inset - 4)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture(perform: action)
+        .help("\(agent.label)\nClick to see this agent")
+    }
+}
+
 /// What a thread runs besides its own turn: its subagents, and its background commands (often a dev server that runs all
 /// day, so quieter). Spelled out on its own line, or as two small numbers beside the title. Beside a row that waits for its
 /// agents only the shells: the line below already tells the agents.
 private struct BackgroundCount: View {
     let row: SidebarRow
     let spelled: Bool
+    /// Whether the agents' own lines below are folded away; nil without such lines.
+    var folded: Bool?
 
     var body: some View {
         let agents = row.awaitsAgents && !spelled ? 0 : row.runningAgents
@@ -733,6 +817,10 @@ private struct BackgroundCount: View {
             HStack(spacing: spelled ? 9 : 6) {
                 if agents > 0 { count(agents, "agent", "person.2.fill", SB.workingFg) }
                 if row.runningShells > 0 { count(row.runningShells, "shell", "apple.terminal", SB.muted) }
+                if let folded {
+                    Image(systemName: "chevron.right").font(.system(size: 7, weight: .bold)).foregroundStyle(SB.faint)
+                        .rotationEffect(.degrees(folded ? 0 : 90))
+                }
             }
             .contentShape(Rectangle())
             .help(help)

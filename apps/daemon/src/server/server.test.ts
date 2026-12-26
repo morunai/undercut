@@ -76,6 +76,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.openThread.method, routePath("openThread", { id: "thr_a" })],
   [ROUTES.prompt.method, routePath("prompt", { id: "thr_a" }), { text: "hi" }],
   [ROUTES.interruptThread.method, routePath("interruptThread", { id: "thr_a" })],
+  [ROUTES.viewAgent.method, routePath("viewAgent", { id: "thr_a" }), {}],
   [ROUTES.models.method, ROUTES.models.path],
   [ROUTES.setModel.method, routePath("setModel", { id: "thr_a" }), { effort: "high" }],
   [ROUTES.fork.method, routePath("fork", { id: "thr_a" }), {}],

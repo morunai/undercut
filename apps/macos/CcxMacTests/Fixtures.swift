@@ -341,6 +341,11 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         try record("interrupt \(id)")
         await onInterrupt?()
     }
+    var viewRefusal: (any Error)?
+    func viewAgent(threadId: String, agentId: String?) async throws {
+        try record("view \(threadId) \(agentId ?? "main")")
+        if let viewRefusal { throw viewRefusal }
+    }
     var models: [ClaudeModel] = []
     func listModels() async throws -> [ClaudeModel] { models }
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {

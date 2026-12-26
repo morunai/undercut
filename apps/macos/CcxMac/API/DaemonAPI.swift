@@ -65,6 +65,8 @@ protocol DaemonAPI: Sendable {
     func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse
     /// `POST /v1/threads/:id/interrupt`: stop the turn (Esc). 409 while a dialog is open, 404 from an older daemon.
     func interruptThread(id: String) async throws
+    /// `POST /v1/threads/:id/view-agent` (capability `thread.viewAgent`): the terminal shows that agent, or Claude (`nil`).
+    func viewAgent(threadId: String, agentId: String?) async throws
     /// `GET /v1/models`, `POST /v1/threads/:id/model` (capability `thread.model`): for this session only.
     func listModels() async throws -> [ClaudeModel]
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse

@@ -104,6 +104,12 @@ enum SidebarTime {
         return m < 60 ? "Working \(m)m" : "Working \(m / 60)h \(m % 60)m"
     }
 
+    /// "", "3m", "1h 5m": how long an agent runs, by the minute as `working`.
+    static func running(_ seconds: Int) -> String {
+        let m = seconds / 60
+        return m < 1 ? "" : m < 60 ? "\(m)m" : "\(m / 60)h \(m % 60)m"
+    }
+
     /// "now", "8m", "2h", "3d", "5w".
     static func ago(_ epochMs: Int, now: Date) -> String {
         let s = Int(now.timeIntervalSince1970) - epochMs / 1000

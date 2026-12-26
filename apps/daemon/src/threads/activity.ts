@@ -17,7 +17,7 @@
  */
 import type { Thread, ThreadActivity, ThreadStatus } from "@ccx/protocol";
 import type { BusEvent, Clock, EventBus, Store, Unsubscribe } from "../interfaces";
-import { BOX_RULE, classifyScreen, stripAnsi } from "../tmux/screen";
+import { agentList, BOX_RULE, classifyScreen, stripAnsi } from "../tmux/screen";
 
 export interface ParsedActivity {
   state: ThreadActivity["state"];
@@ -328,6 +328,9 @@ export class ActivityMonitor {
     if (parsed?.state === "working") return false;
     const screen = classifyScreen(capture);
     if (screen !== "ready" && screen !== "input_pending") return false;
+    // One of its agents is on screen, or the keys are in their list, which hides "esc to interrupt".
+    const list = agentList(capture);
+    if (list && (list.shown === "agent" || list.at)) return false;
     // Stopped before it wrote anything, Claude Code takes the prompt back without a word.
     if (showsTurnEnd(capture) || this.unanswered.has(threadId)) return true;
     if (screen === "input_pending") return false;

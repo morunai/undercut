@@ -108,6 +108,7 @@ import {
   writersUnknown,
   writerVerdict,
 } from "./adopt";
+import { agentPath } from "./agent-path";
 import { branchChange, listBranches, planWorktree, siblingPath, type WorktreeRequest } from "./branches";
 import { branchStillDeletable, type DeletePlan, planLaneDeletes, planThreadDelete } from "./delete-plan";
 import { writtenSessionsInArgs } from "./elsewhere";
@@ -163,7 +164,7 @@ export interface ThreadServiceDeps {
   /** Worktrees go to `<root>/<repo-name>/<slug>`; default `<repo>/../.ccx-worktrees/...` (git/worktrees.ts). */
   worktreeRoot?: string;
   /** D25 gated injection. Default: PromptInjector over deps.tmux. */
-  injector?: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt" | "chooseModel">;
+  injector?: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt" | "chooseModel" | "viewAgent" | "viewMain">;
   /** D25.1: pending PermissionRequest cards of a thread (PermissionBroker). Default: none. */
   pendingPermissions?: (threadId: string) => number;
   /** The turn may have ended without a Stop (NeedsInputWatcher.recheck). */
@@ -249,7 +250,10 @@ type WindowState =
 
 export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private readonly locks = new KeyedLock();
-  private readonly injector: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt" | "chooseModel">;
+  private readonly injector: Pick<
+    PromptInjector,
+    "inject" | "answerTrust" | "interrupt" | "chooseModel" | "viewAgent" | "viewMain"
+  >;
   private readonly screen: ScreenInspector;
   private readonly forkSink: ForkThreadSink;
   private readonly probes = new Map<string, AbortController>();
@@ -933,6 +937,19 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         // An interrupted turn sends no Stop.
         () => this.deps.recheckTurn?.(threadId),
       );
+    });
+  }
+
+  async viewAgent(threadId: string, agentId?: string): Promise<void> {
+    await this.locks.run(threadId, async () => {
+      const thread = this.requireManaged(threadId, "showing an agent");
+      const win = await this.window(thread);
+      if (win.kind !== "running") throw new CcxError("conflict", `thread ${threadId} is not running; open it first`);
+      const target = this.promptTarget(thread, win.paneId, await this.claudeGuard(thread, win));
+      if (agentId === undefined) return this.injector.viewMain(target);
+      const path = agentPath(this.deps.store.listAgents({ threadId, kind: "subagent" }), agentId);
+      if (!path) throw new CcxError("conflict", `agent ${agentId} of thread ${threadId} is not running`);
+      await this.injector.viewAgent(target, path);
     });
   }
 

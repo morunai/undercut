@@ -111,11 +111,11 @@ private struct TerminalSettingsPane: View {
             Section("Sidebar") {
                 @Bindable var model = model
                 Picker("Agents and shells a thread runs", selection: $model.compactBackground) {
-                    Text("Line below").tag(false)
+                    Text("Lines below").tag(false)
                     Text("Small count").tag(true)
                 }
                 .pickerStyle(.segmented)
-                Text("What Claude left running in the background: on a line under the thread, or as two small numbers beside its title.")
+                Text("What Claude left running in the background: under the thread, with a line for each agent, or as two small numbers beside its title.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section("Thread Terminals") {

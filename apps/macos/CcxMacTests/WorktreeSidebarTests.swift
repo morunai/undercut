@@ -75,6 +75,10 @@ final class WorktreeSidebarTests: XCTestCase {
         model.toggleLanes("thr_1")
         XCTAssertTrue(make().foldedLanes.isEmpty)
 
+        XCTAssertTrue(model.foldedAgents.isEmpty, "running agents are listed by default")
+        model.toggleAgents("thr_1")
+        XCTAssertEqual(make().foldedAgents, ["thr_1"], "remembered across launches")
+
         model.projectLanding = "prj_1"
         model.showWorktree("/src/shop/.claude/worktrees/a", projectId: "prj_1")
         XCTAssertEqual(model.worktreeLanding, "/src/shop/.claude/worktrees/a")

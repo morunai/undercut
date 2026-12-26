@@ -218,6 +218,10 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         _ = try await send("POST", "v1/threads/\(escape(id))/interrupt")
     }
 
+    func viewAgent(threadId: String, agentId: String?) async throws {
+        _ = try await send("POST", "v1/threads/\(escape(threadId))/view-agent", body: ViewAgentRequest(agentID: agentId))
+    }
+
     func listModels() async throws -> [ClaudeModel] {
         try JSONDecoder().decode(ListModelsResponse.self, from: await send("GET", "v1/models")).models
     }

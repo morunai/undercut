@@ -1680,6 +1680,19 @@
         }
       }
     },
+    "ViewAgentRequest": {
+      "title": "ViewAgentRequest",
+      "description": "POST /v1/threads/:id/view-agent: whom the thread's terminal shows.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Agent.id of a running subagent of the thread. Absent: the conversation itself."
+        }
+      }
+    },
     "SetModelRequest": {
       "title": "SetModelRequest",
       "description": "POST /v1/threads/:id/model. `model`, `effort` or both, for this session only.",

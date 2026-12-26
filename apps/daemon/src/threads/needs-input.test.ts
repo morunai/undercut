@@ -100,6 +100,10 @@ describe("screen classification", () => {
     expect(seenOf(PROMPT)).toBe("prompt");
     expect(seenOf(BUSY)).toBe("busy");
     expect(seenOf("loading")).toBe("other");
+    // The terminal shows one of its agents: whether Claude itself is done is not on screen.
+    const agents = (main: string, agent: string) =>
+      [PROMPT, "", `  ${main} main`, `  ${agent} general-purpose  Tests`].join("\n");
+    expect([seenOf(agents("⏺", "◯")), seenOf(agents("◯", "⏺"))]).toEqual(["prompt", "other"]);
     expect(dialogQuestion(DIALOG)).toBe("Do you want to proceed?");
   });
 });

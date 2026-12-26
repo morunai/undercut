@@ -23,6 +23,7 @@ import type {
   UpdateProjectRequest,
   UpdateTerminalRequest,
   UpdateThreadRequest,
+  ViewAgentRequest,
 } from "@ccx/protocol";
 import { SCHEMAS } from "@ccx/protocol";
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020";
@@ -40,6 +41,7 @@ export interface RequestBodies {
   UpdateThreadRequest: UpdateThreadRequest;
   PromptRequest: PromptRequest;
   SetModelRequest: SetModelRequest;
+  ViewAgentRequest: ViewAgentRequest;
   ForkThreadRequest: ForkThreadRequest;
   PermissionDecisionRequest: PermissionDecisionRequest;
   HookIngestRequest: HookIngestRequest;
@@ -112,6 +114,7 @@ export function warmValidators(): void {
     "UpdateThreadRequest",
     "PromptRequest",
     "SetModelRequest",
+    "ViewAgentRequest",
     "ForkThreadRequest",
     "PermissionDecisionRequest",
     "HookIngestRequest",

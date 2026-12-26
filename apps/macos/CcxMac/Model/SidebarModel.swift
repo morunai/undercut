@@ -60,6 +60,15 @@ struct SidebarWorktree: Identifiable, Equatable, Sendable {
     var name: String { (path as NSString).lastPathComponent }
 }
 
+/// A subagent that runs now, on a line of its own under its thread.
+struct SidebarAgent: Identifiable, Equatable, Sendable {
+    var id: String
+    /// What it was asked to do, in a few words.
+    var label: String
+    /// Epoch ms.
+    var startedAt: Int
+}
+
 /// One thread row, with everything the view draws (the view never reads the daemon state itself).
 struct SidebarRow: Identifiable, Equatable, Sendable {
     var id: String
@@ -88,6 +97,8 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var runningAgents: Int
     var runningShells: Int
     var background: [String] = []
+    /// The subagents among them, the oldest first: one that ends leaves its line to the next.
+    var agents: [SidebarAgent] = []
     /// Epoch ms the oldest of them started.
     var backgroundSince: Int?
     /// Claude's own turn is over; what still works are the agents it started.
@@ -284,7 +295,10 @@ struct SidebarModel: Equatable, Sendable {
                               depth: depth, isTerminal: t.kind == .terminal,
                               workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
                               lanes: lanes, runningAgents: background.count - shells, runningShells: shells,
-                              background: background.map { firstLine($0.label) }, backgroundSince: background.first?.startedAt,
+                              background: background.map { firstLine($0.label) },
+                              agents: background.filter { $0.kind == .subagent }
+                                  .map { SidebarAgent(id: $0.id, label: firstLine($0.label), startedAt: $0.startedAt) },
+                              backgroundSince: background.first?.startedAt,
                               awaitsAgents: awaitingAgents, pinned: t.pinned,
                               unread: t.unread != nil && [.idle, .shell, .dormant, .exited, .failed].contains(glyph),
                               unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,

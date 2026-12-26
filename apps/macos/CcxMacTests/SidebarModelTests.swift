@@ -300,6 +300,11 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(rows["thr_shell"].flatMap(SidebarA11y.backgroundText), "1 shell")
         XCTAssertEqual(rows["thr_bg"]?.background, ["Fix typing races", "Update notice handling"])
         XCTAssertEqual(rows["thr_bg"].flatMap(SidebarA11y.backgroundText), "2 agents")
+        XCTAssertEqual(rows["thr_bg"]?.agents, [SidebarAgent(id: "tu_1", label: "Fix typing races", startedAt: 5_000),
+                                                SidebarAgent(id: "tu_2", label: "Update notice handling", startedAt: 7_000)])
+        XCTAssertEqual(rows["thr_shell"]?.agents, [], "a shell has no chat to read")
+        // A line that says "+1 more" would take the place of the agent it hides.
+        XCTAssertEqual([1, 5, 6, 7, 30].map(SidebarAgentLines.shown), [1, 5, 6, 5, 5])
         for id in ["thr_done", "thr_exit", "thr_esc"] {
             XCTAssertNil(rows[id].flatMap(SidebarA11y.backgroundText), id)
         }

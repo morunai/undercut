@@ -76,6 +76,7 @@
 //   let listWorktreesResponse = try? JSONDecoder().decode(ListWorktreesResponse.self, from: jsonData)
 //   let claudeModel = try? JSONDecoder().decode(ClaudeModel.self, from: jsonData)
 //   let listModelsResponse = try? JSONDecoder().decode(ListModelsResponse.self, from: jsonData)
+//   let viewAgentRequest = try? JSONDecoder().decode(ViewAgentRequest.self, from: jsonData)
 //   let setModelRequest = try? JSONDecoder().decode(SetModelRequest.self, from: jsonData)
 //   let setModelResponse = try? JSONDecoder().decode(SetModelResponse.self, from: jsonData)
 //   let threadChangesResponse = try? JSONDecoder().decode(ThreadChangesResponse.self, from: jsonData)
@@ -4169,6 +4170,21 @@ public struct ClaudeModel: Codable {
         self.id = id
         self.modelID = modelID
         self.name = name
+    }
+}
+
+/// POST /v1/threads/:id/view-agent: whom the thread's terminal shows.
+// MARK: - ViewAgentRequest
+public struct ViewAgentRequest: Codable {
+    /// Agent.id of a running subagent of the thread. Absent: the conversation itself.
+    public let agentID: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case agentID = "agentId"
+    }
+
+    public init(agentID: String?) {
+        self.agentID = agentID
     }
 }
 
