@@ -1,0 +1,43 @@
+#!/usr/bin/env bun
+/**
+ * Stand-in for the real `codex` binary in tests (CCX_CODEX_BIN). Never talks to OpenAI, never reads CODEX_HOME.
+ *
+ *   --version, login status       a signed-in Codex of the tested version
+ *   app-server --listen unix://S  answers `initialize`; like the real one it goes on at SIGHUP while a turn runs
+ *                                 (FAKE_CODEX_BUSY=1), and at SIGTERM too when stubborn (FAKE_CODEX_STUBBORN=1)
+ *   --remote unix://S …           the terminal: prints its arguments and folder, then echoes what is typed; exits when
+ *                                 the server is not there
+ */
+import { existsSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const args = process.argv.slice(2);
+const after = (flag: string) => args[args.indexOf(flag) + 1]?.replace(/^unix:\/\//, "") ?? "";
+
+if (args[0] === "--version") console.log("codex-cli 0.177.4");
+else if (args[0] === "login") console.log("Logged in using ChatGPT");
+else if (args[0] === "app-server") {
+  if (process.env.FAKE_CODEX_BUSY === "1" || process.env.FAKE_CODEX_STUBBORN === "1") process.on("SIGHUP", () => {});
+  if (process.env.FAKE_CODEX_STUBBORN === "1") process.on("SIGTERM", () => {});
+  Bun.serve({
+    unix: after("--listen"),
+    fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("", { status: 400 })),
+    websocket: {
+      message(ws, raw) {
+        const { id, method } = JSON.parse(String(raw)) as { id?: number; method: string };
+        if (id === undefined) return;
+        const answer = method === "initialize" ? { result: {} } : { error: { code: -32601, message: method } };
+        ws.send(JSON.stringify({ id, ...answer }));
+      },
+    },
+  });
+} else {
+  if (!existsSync(after("--remote"))) {
+    console.error("failed to connect to remote app server");
+    process.exit(1);
+  }
+  console.log(`fake-codex args: ${JSON.stringify(args)}`);
+  console.log(`fake-codex thread: ${process.env.CCX_THREAD_ID ?? ""} cwd: ${process.cwd()}`);
+  process.stdout.write("› ");
+  for await (const line of createInterface({ input: process.stdin })) process.stdout.write(`fake-codex got: ${line}\n› `);
+}

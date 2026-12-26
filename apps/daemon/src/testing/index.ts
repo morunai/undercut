@@ -21,6 +21,11 @@ export function fakeClaudeBin(): string {
   return required("CCX_CLAUDE_BIN");
 }
 
+/** Fake `codex` script path (CCX_CODEX_BIN). */
+export function fakeCodexBin(): string {
+  return required("CCX_CODEX_BIN");
+}
+
 /** Fresh directory under the per-run temp root (removed on exit). */
 export function tempDir(prefix = "t-"): string {
   return mkdtempSync(join(required("CCX_TEST_ROOT"), prefix));
