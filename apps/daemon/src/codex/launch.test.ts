@@ -162,3 +162,9 @@ describe("launching Codex", () => {
     expect(await p.exited).toBe(1);
   });
 });
+
+test("a thread that was handed over is no fork any more: its source is of the other agent", async () => {
+  const handoff = { from: "claude", to: "codex", at: 1, state: "starting", sessionId: "s1" };
+  const mode = await codexLaunchMode({ forkedFromSessionId: "s0", handoff }, async () => false);
+  expect(mode).toEqual({ kind: "new" });
+});

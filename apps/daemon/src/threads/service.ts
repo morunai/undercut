@@ -97,6 +97,7 @@ import type {
 import type { AuditLog } from "../permissions/audit";
 import { DEFAULT_AGENT, HOME_PROJECT_ID } from "../store/rows";
 import type { ThreadQueries } from "../store/sqlite";
+import { ended, isAlive, type Signals } from "../system/ended";
 import { singleLine } from "../text";
 import { isThreadWindow } from "../tmux/adapter";
 import { type ModelChoice, PromptInjector, type PromptTarget } from "../tmux/inject";
@@ -151,7 +152,7 @@ import { lastLine, unreadAfter } from "./unread";
 export type ThreadTmux = TmuxAdapter &
   Pick<
     TmuxServerControl,
-    "paneRef" | "release" | "setHold" | "respawnPane" | "capturePane" | "pasteBracketed" | "sendKeysToPane"
+    "paneRef" | "release" | "setHold" | "respawnPane" | "parkPane" | "capturePane" | "pasteBracketed" | "sendKeysToPane"
   > & {
     /** CliTmuxServer: true when this call released a placeholder (preferred over release). */
     tryRelease?(name: string): Promise<boolean>;
@@ -176,6 +177,8 @@ export interface ThreadServiceDeps {
   pendingPermissions?: (threadId: string) => number;
   /** The turn may have ended without a Stop (NeedsInputWatcher.recheck, CodexLinks.recheck). */
   recheckTurn?: (threadId: string) => unknown;
+  /** Something was said to the thread's agent (handoff/service.ts). */
+  prompted?: (threadId: string, prompt: string) => void;
   /** D4.5: whether a session's transcript exists (TranscriptTailer.locate). Default: assume it does. */
   sessionExists?: (sessionId: string) => Promise<boolean>;
   /** D30 probe after each launch: attempts × intervalMs of capture-pane. false disables. Default 20 × 500 ms. */
@@ -213,6 +216,10 @@ export interface ThreadServiceDeps {
   paneInspector?: PaneInspector;
   /** Pids of the claude processes whose hooks reported `sessionId` (ElsewhereTracker). Default: none known. */
   claudePids?: (sessionId: string) => number[];
+  /** Whether a process of a window that was cleared still runs, and its end (tests). Default: the system's. */
+  signals?: Signals;
+  /** How long what runs in a window may take to end when it is hung up on for a handoff. Default 5 s. */
+  hangUpMs?: number;
   /**
    * Re-detect claude processes outside ccx (ElsewhereTracker.scan) right before a stopped thread is started, so a
    * session resumed elsewhere meanwhile is never started a second time. Resolves false (or throws) when the scan
@@ -243,6 +250,19 @@ export interface ThreadServiceDeps {
    * Absent: off. `locate`: a session's transcript (TranscriptTailer.locate); `retryMs`/`retries` while claude is busy.
    */
   sessionTitles?: { locate?: (sessionId: string) => Promise<string | undefined>; retryMs?: number; retries?: number };
+}
+
+/** What a handoff does with the window of a thread (handoff/service.ts), while nothing else happens to the thread. */
+export interface ThreadHands {
+  /** Refuses when an agent cannot start here: the folder is gone, or the conversation runs in another terminal. */
+  check(): Promise<void>;
+  /**
+   * Ends the agent by hanging up on it, and keeps the window from starting one. No Esc before that: Claude Code sends
+   * what is queued as soon as a turn is interrupted. False: something did not end, not even when it was killed.
+   */
+  clear(message: string): Promise<boolean>;
+  /** Starts the agent the thread has now, in the conversation it has now. */
+  start(prompt?: string, newSessionId?: string): Promise<void>;
 }
 
 /** Thread statuses in which claude sits at its input prompt (PromptInjector accepts a paste). */
@@ -1064,6 +1084,48 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     });
   }
 
+  /** For a handoff: the thread and its window to itself. */
+  async withHands<T>(threadId: string, work: (hands: ThreadHands) => Promise<T>): Promise<T> {
+    return this.locks.run(threadId, () =>
+      work({
+        check: async () => {
+          const thread = this.requireManaged(threadId, "handoff");
+          await folderGate().require(threadCwd(thread));
+          if (!existsSync(threadCwd(thread))) {
+            throw new CcxError("conflict", `The folder ${threadCwd(thread)} no longer exists.`);
+          }
+          this.refuseIfOpenElsewhere(await this.freshOwnership(thread));
+        },
+        clear: (message) => this.clearWindow(threadId, message),
+        start: async (prompt, newSessionId) => {
+          const thread = this.requireThread(threadId);
+          const mode = newSessionId ? { kind: "new" as const, newSessionId } : undefined;
+          await this.start(thread, await this.window(thread), prompt, false, undefined, mode);
+          await this.deps.tmux.setHold?.(thread.tmuxWindow, false);
+        },
+      }),
+    );
+  }
+
+  private async clearWindow(threadId: string, message: string): Promise<boolean> {
+    const thread = this.requireThread(threadId);
+    const win = await this.window(thread);
+    if (win.kind === "lazy") await this.deps.tmux.setHold?.(thread.tmuxWindow, true);
+    let gone = true;
+    if (win.kind === "running" || win.kind === "legacy") {
+      const pid = win.panePid;
+      const snap = pid === undefined ? undefined : await (this.deps.paneInspector ?? systemPaneInspector)(pid);
+      const pids = new Set([...(pid === undefined ? [] : [pid]), ...(snap ? terminalClaudes(snap) : [])]);
+      // Should the daemon end now, the window opens what it had.
+      const back = buildThreadLaunch(this.launchCtx(), thread, await this.launchMode(thread));
+      await this.deps.tmux.parkPane(thread.tmuxWindow, win.paneId, back, message);
+      gone = await ended([...pids], this.deps.hangUpMs ?? 5000, this.deps.signals);
+    }
+    // A server in the middle of a turn outlives its window.
+    if (thread.agent && this.deps.codex) gone = (await this.deps.codex.end(threadId)) && gone;
+    return gone;
+  }
+
   async openThread(threadId: string): Promise<void> {
     await this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "open");
@@ -1432,8 +1494,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     asCommand: boolean,
     /** Last check right before tmux starts the process (throws to abort; nothing was started). */
     beforeLaunch?: () => Promise<void>,
+    /** Default: what the thread has. */
+    wanted?: LaunchMode,
   ): Promise<void> {
-    const mode = await this.launchMode(thread);
+    const mode = wanted ?? (await this.launchMode(thread));
     // A missing or placeholder window means tmux lost it: a terminal whose claude was running resumes it.
     const recovering = win.kind === "missing" || win.kind === "lazy" || win.kind === "legacy";
     // Session name: a title queued for the session (or a new session of a thread the user named) goes in as --name.
@@ -2169,7 +2233,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const win = await this.window(thread);
       if (win.kind === "running" && (thread.kind !== "terminal" || thread.claudeRunning)) return false;
     }
-    if ((this.deps.claudePids?.(sessionId) ?? []).some(alive)) return false;
+    if ((this.deps.claudePids?.(sessionId) ?? []).some(isAlive)) return false;
     const session = this.deps.store.getSession(sessionId);
     const age = transcriptAgeMs(session?.transcriptPath, this.deps.clock.now());
     if (age !== undefined && age < ADOPT_QUIET_MS) return false;
@@ -2320,6 +2384,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const updated = this.deps.store.updateThread(threadId, { statusNote: null });
       this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
     }
+    this.deps.prompted?.(threadId, prompt);
     const title = promptTitle(prompt);
     if (title) this.autoTitle(threadId, title, "prompt");
   }
@@ -2455,16 +2520,6 @@ function quietError(ageMs: number): CcxError {
 }
 
 /** Titles/names: single line, no control characters, at most 200 characters. */
-/** A pid that still exists (signal 0). */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 function label(s: string | undefined): string {
   return s === undefined ? "" : singleLine(s).slice(0, 200).trim();
 }

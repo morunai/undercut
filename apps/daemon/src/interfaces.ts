@@ -612,6 +612,11 @@ export interface TmuxServerControl {
   setHold?(name: string, held: boolean): Promise<void>;
   /** D28: respawn a pane by id (`respawn-pane`, `-k` when kill is true for a live pane). */
   respawnPane(paneId: string, launch: LaunchSpec, opts?: { kill?: boolean }): Promise<void>;
+  /**
+   * What runs in the pane of window `name` is hung up on (`respawn-pane -k`), and a held placeholder of `launch` is
+   * there instead: nothing starts it until setHold(name, false), and the next respawnPane replaces it.
+   */
+  parkPane(name: string, paneId: string, launch: LaunchSpec, message: string): Promise<void>;
   /** capture-pane by pane id (D25.2 / D30 screen gates). */
   capturePane(paneId: string, opts?: CaptureOptions): Promise<string>;
   /**
@@ -806,9 +811,12 @@ export interface EventBus {
  * How a thread's claude process is (re)started. D1: resume runs in the thread's own worktree.
  * D4: app/MCP forks always pass `newSessionId` (fresh crypto.randomUUID(), `--session-id`), stored as
  * Thread.pendingSessionId before launch; recovery re-runs the same fork launch while the file is missing.
+ * A `new` one has it only when Claude takes over a thread (handoff/service.ts). Codex always chooses its own.
  */
 export type LaunchMode =
-  { kind: "new" } | { kind: "resume"; sessionId: string } | { kind: "fork"; sessionId: string; newSessionId?: string };
+  | { kind: "new"; newSessionId?: string }
+  | { kind: "resume"; sessionId: string }
+  | { kind: "fork"; sessionId: string; newSessionId?: string };
 
 export interface LaunchSpec {
   cwd: string;

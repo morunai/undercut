@@ -137,6 +137,9 @@ export function launchArgs(
   if (opts.skipPermissions) argv.push(SKIP_PERMISSIONS_FLAG);
   if (opts.mcpConfig) argv.push("--mcp-config", opts.mcpConfig);
   if (opts.settingsPath) argv.push("--settings", opts.settingsPath);
+  if (mode.kind === "new" && mode.newSessionId !== undefined) {
+    argv.push("--session-id", checkSessionId(mode.newSessionId));
+  }
   if (mode.kind === "resume") argv.push("--resume", checkSessionId(mode.sessionId));
   if (mode.kind === "fork") {
     argv.push("--resume", checkSessionId(mode.sessionId), "--fork-session");
@@ -301,11 +304,12 @@ export function forkSourceSession(
 }
 
 /**
- * What a (re)start of a Codex thread runs. A fork gets its id from Codex, so one that has none yet is made again. A
- * conversation that had messages is always asked for, also when ccx's copy of it is gone: Codex has its own.
+ * What a (re)start of a Codex thread runs. A fork gets its id from Codex, so one that has none yet is made again; not one
+ * that was handed over since, whose fork source is of the other agent. A conversation that had messages is always asked
+ * for, also when ccx's copy of it is gone: Codex has its own.
  */
 export async function codexLaunchMode(
-  thread: Pick<Thread, "activeSessionId" | "resumable" | "forkedFromSessionId">,
+  thread: Pick<Thread, "activeSessionId" | "resumable" | "forkedFromSessionId" | "handoff">,
   exists: (sessionId: string) => Promise<boolean>,
 ): Promise<LaunchMode> {
   const { activeSessionId: own, forkedFromSessionId: source } = thread;
@@ -313,7 +317,7 @@ export async function codexLaunchMode(
     const said = thread.resumable || (await exists(own).catch(() => true));
     return said ? { kind: "resume", sessionId: own } : { kind: "new" };
   }
-  return source ? { kind: "fork", sessionId: source } : { kind: "new" };
+  return source && !thread.handoff ? { kind: "fork", sessionId: source } : { kind: "new" };
 }
 
 export const HISTORY_REMOVED_NOTE = "Claude Code no longer has this conversation's history; it starts over";

@@ -175,15 +175,19 @@ export class CodexLinks {
     for (const id of sessionIds) dropHistory(this.deps.ccxHome, id);
   }
 
-  /** The thread's window was just closed for good: resolves when nothing of its Codex runs, and removes its files. */
-  async end(threadId: string): Promise<void> {
+  /**
+   * The thread's window was just closed for good, or has something else in it: resolves when nothing of its Codex runs,
+   * and removes its files. False: something did not end.
+   */
+  async end(threadId: string): Promise<boolean> {
     const socket = codexSocket(this.deps.ccxHome, threadId);
     const pid = readPid(socket);
     const server = pid === undefined ? undefined : await processOf(pid);
-    if (isServer(server, socket)) await this.finish(threadId, socket, server.pgid, TERM_AT);
+    const ended = !isServer(server, socket) || (await this.finish(threadId, socket, server.pgid, TERM_AT));
     this.unlink(threadId);
     this.before.delete(threadId);
     for (const file of [socket, `${socket}.pid`, `${socket}.log`]) rmSync(file, { force: true });
+    return ended;
   }
 
   private unlink(threadId: string): void {
@@ -254,7 +258,7 @@ export class CodexLinks {
    * Ends what the group `pgid` runs on the socket: the server, a terminal that did not go with its window, and what a
    * `codex` that is a script of its package manager started. `termAt`: how long it may take to end by itself.
    */
-  private async finish(threadId: string, socket: string, pgid: number, termAt: number): Promise<void> {
+  private async finish(threadId: string, socket: string, pgid: number, termAt: number): Promise<boolean> {
     // Told to stop, it has nothing to finish, and Codex notes the turn as interrupted.
     const link = this.links.get(threadId)?.link;
     if (link?.following) await link.interrupt(INTERRUPT_MS).catch(() => {});
@@ -292,6 +296,7 @@ export class CodexLinks {
       await Bun.sleep(300);
     }
     if (left.length > 0) this.deps.log?.(`Codex did not end (pid ${left.map((p) => p.pid).join(", ")})`);
+    return left.length === 0;
   }
 }
 
