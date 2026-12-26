@@ -1,9 +1,9 @@
 /** A thread of Codex from its creation to its end: a real daemon and tmux, the stand-in for codex. */
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CreateThreadResponse, ListAgentsResponse, StateSnapshot, Thread } from "@ccx/protocol";
+import type { CreateThreadResponse, ListAgentsResponse, StateSnapshot, Thread, TranscriptPage } from "@ccx/protocol";
 import { codexRunDir, codexSocket } from "../src/codex/launch";
 import { type Daemon, startDaemon } from "../src/daemon";
 import { fakeCodexBin, tempDir } from "../src/testing";
@@ -110,6 +110,47 @@ test("its terminal ends: the server goes too, and opening the thread starts both
   expect(serverPid(thread.id)).not.toBe(pid);
   expect((await now()).agent).toBe("codex");
   await api("DELETE", `/v1/threads/${thread.id}`);
+});
+
+test("its chat, prompts and Stop over the API, and what an installed app offers that only Claude has", async () => {
+  const { thread } = await create({ agent: "codex", prompt: "fix the login" });
+  const path = `/v1/threads/${thread.id}`;
+  const now = async () =>
+    (await api<StateSnapshot>("GET", "/v1/state")).threads.find((t) => t.id === thread.id) as Thread;
+  const chat = async () =>
+    (await api<TranscriptPage>("GET", `${path}/transcript`)).messages.map((m) => ("text" in m ? m.text : m.kind));
+  await waitUntil(async () => (await chat()).at(-1) === "Echo: fix the login", 10_000);
+  await waitUntil(async () => (await now()).resumable);
+  expect(await now()).toMatchObject({ status: "idle", title: "fix the login" });
+  expect((await now()).unread?.text).toBe("Echo: fix the login");
+
+  expect(await api("POST", `${path}/prompt`, { text: "slow one" })).toMatchObject({ delivery: "submitted" });
+  await waitUntil(async () => (await now()).status === "working");
+  expect((await api("POST", `${path}/prompt`, { text: "two" })).httpStatus).toBe(409);
+  const queued = await api("POST", `${path}/prompt`, { text: "two", whileWorking: "queue" });
+  expect(queued).toMatchObject({ delivery: "queued" });
+  expect((await api("POST", `${path}/interrupt`)).httpStatus).toBe(200);
+  await waitUntil(async () => (await now()).status === "idle");
+  await waitUntil(async () => (await chat()).at(-1) === "[Request interrupted by user]");
+  expect((await chat()).slice(2, 4)).toEqual(["slow one", "two"]);
+  // Typed there: only a command, and text that is not to be sent.
+  await api("POST", `${path}/prompt`, { text: "/compact", asCommand: true });
+  await waitUntil(async () => (await screen(thread.id)).includes("fake-codex got: /compact"));
+
+  await expect(daemon.threads.chooseModel(thread.id, {})).rejects.toThrow("choose the model in its terminal");
+  type Refused = { error: { message: string } };
+  for (const [route, body] of [
+    ["fork", {}],
+    ["trust", undefined],
+  ] as const) {
+    const refused = await api<Refused>("POST", `${path}/${route}`, body);
+    expect([route, refused.httpStatus]).toEqual([route, 409]);
+    expect(refused.error.message).toStartWith("This is a Codex thread:");
+  }
+  const session = join(ccxHome, "codex/history", (await now()).activeSessionId as string);
+  expect(existsSync(session)).toBe(true);
+  await api("DELETE", path);
+  expect(existsSync(session)).toBe(false);
 });
 
 test("without `agent`, and with `claude`, a thread is Claude's as ever", async () => {

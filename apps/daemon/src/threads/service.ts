@@ -65,6 +65,8 @@ import type {
   UpdateThreadRequest,
 } from "@ccx/protocol";
 import { folderGate } from "../access";
+import type { CodexLinks } from "../codex/links";
+import { codexDraft } from "../codex/screen";
 import { CcxError } from "../errors";
 import { type BranchGit, createBranchGit } from "../git/branches";
 import { checkoutOf } from "../git/common-dir";
@@ -98,6 +100,7 @@ import { singleLine } from "../text";
 import { isThreadWindow } from "../tmux/adapter";
 import { type ModelChoice, PromptInjector, type PromptTarget } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
+import { promptText } from "../tmux/text";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
 import {
   ADOPT_QUIET_MS,
@@ -169,7 +172,7 @@ export interface ThreadServiceDeps {
   injector?: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt" | "chooseModel" | "viewAgent" | "viewMain">;
   /** D25.1: pending PermissionRequest cards of a thread (PermissionBroker). Default: none. */
   pendingPermissions?: (threadId: string) => number;
-  /** The turn may have ended without a Stop (NeedsInputWatcher.recheck). */
+  /** The turn may have ended without a Stop (NeedsInputWatcher.recheck, CodexLinks.recheck). */
   recheckTurn?: (threadId: string) => unknown;
   /** D4.5: whether a session's transcript exists (TranscriptTailer.locate). Default: assume it does. */
   sessionExists?: (sessionId: string) => Promise<boolean>;
@@ -187,8 +190,8 @@ export interface ThreadServiceDeps {
   laneScan?: () => Promise<void>;
   /** The agents a thread can run (agents-info.ts). Absent → snapshots carry no `availableAgents`, only Claude starts. */
   agents?: AvailableAgents;
-  /** What Codex threads leave behind when their window is closed (codex/links.ts). */
-  codex?: { end(threadId: string): Promise<void> };
+  /** The running Codex of threads that have one, and what it leaves behind (codex/links.ts). */
+  codex?: Pick<CodexLinks, "prompt" | "ready" | "interrupt" | "end" | "forget">;
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
   /** Pull requests by thread (PullRequestTracker.list) for snapshots. */
@@ -765,6 +768,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     spawnedBy: string | undefined,
   ): Promise<ForkThreadResponse> {
     const parent = this.requireThread(threadId);
+    claudeOnly(parent, "it cannot be forked from here yet; type /fork in its terminal");
     const project = this.requireProject(parent.projectId);
     // Said for people (the app shows it as is): what to do, no ids.
     if (!parent.activeSessionId) {
@@ -893,6 +897,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "prompts");
       const win = await this.window(thread);
+      if (win.kind === "running" && thread.agent && this.deps.codex) {
+        return this.promptCodex(this.deps.codex, thread, win.paneId, req);
+      }
       const claudeOwnsPane = await this.claudeGuard(thread, win);
       if (win.kind === "running") {
         return this.injector.inject(this.promptTarget(thread, win.paneId, claudeOwnsPane), req, { makeRoom: true });
@@ -906,6 +913,29 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       await this.start(thread, win, req.text, req.asCommand === true);
       return { ok: true, delivery: "launched" };
     });
+  }
+
+  /** To Codex itself, so that a draft in its terminal stays. Only what must be typed there goes through the terminal. */
+  private async promptCodex(
+    codex: NonNullable<ThreadServiceDeps["codex"]>,
+    thread: Thread,
+    paneId: string,
+    req: PromptRequest,
+  ): Promise<PromptResponse> {
+    if (req.submit !== false && !req.asCommand) {
+      return { ok: true, delivery: await codex.prompt(thread.id, req.text, req.whileWorking) };
+    }
+    const text = promptText(req.text, { asCommand: req.asCommand === true });
+    await codex.ready(thread.id, req.submit === false ? "queue" : req.whileWorking);
+    if (req.submit !== false && codexDraft(await this.deps.tmux.capturePane(paneId, { ansi: true }))) {
+      throw new CcxError("conflict", "There is unsent text in Codex's input box; send or clear it there first.");
+    }
+    await this.deps.tmux.pasteBracketed(paneId, text);
+    if (req.submit === false) return { ok: true, delivery: "pending" };
+    // The list of commands opens first; an Enter that comes with the text is taken for a new line.
+    await Bun.sleep(300);
+    await this.deps.tmux.sendKeysToPane(paneId, ["Enter"]);
+    return { ok: true, delivery: "submitted" };
   }
 
   private promptTarget(thread: Thread, paneId: string, claudeOwnsPane?: () => Promise<boolean>): PromptTarget {
@@ -945,6 +975,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   async chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse> {
     return this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "choosing a model");
+      claudeOnly(thread, "choose the model in its terminal");
       const win = await this.window(thread);
       if (win.kind !== "running") throw new CcxError("conflict", `thread ${threadId} is not running; open it first`);
       const claudeOwnsPane = await this.claudeGuard(thread, win);
@@ -958,6 +989,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const win = await this.window(thread);
       if (win.kind !== "running") return;
       if (thread.kind === "terminal" && !thread.claudeRunning) return;
+      if (thread.agent && this.deps.codex) return this.deps.codex.interrupt(threadId);
       const claudeOwnsPane = await this.claudeGuard(thread, win);
       await this.injector.interrupt(
         this.promptTarget(thread, win.paneId, claudeOwnsPane),
@@ -970,6 +1002,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   async viewAgent(threadId: string, agentId?: string): Promise<void> {
     await this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "showing an agent");
+      claudeOnly(thread, "its agents are shown in its terminal");
       const win = await this.window(thread);
       if (win.kind !== "running") throw new CcxError("conflict", `thread ${threadId} is not running; open it first`);
       const target = this.promptTarget(thread, win.paneId, await this.claudeGuard(thread, win));
@@ -1321,6 +1354,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   async trustThread(threadId: string): Promise<void> {
     await this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "trust");
+      claudeOnly(thread, "answer its questions in its terminal");
       const win = await this.window(thread);
       if (win.kind !== "running") throw new CcxError("conflict", `thread ${threadId} is not running`);
       await this.injector.answerTrust(threadId, win.paneId);
@@ -1567,8 +1601,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const sessions = [thread.activeSessionId, thread.pendingSessionId, ...thread.sessionIds].filter(
         (s): s is string => !!s,
       );
+      const own = this.deps.store.listSessions({ threadId }).flatMap((s) => (s.agent ? [s.id] : []));
       this.deps.store.dismissSessions([...new Set(sessions)], this.deps.clock.now());
       this.deps.store.deleteThread(threadId);
+      this.deps.codex?.forget(own);
       this.probes.get(threadId)?.abort();
       this.deps.bus.publish("thread.deleted", { threadId }, threadId);
       for (const child of children) {
@@ -2336,6 +2372,11 @@ export function deletionOrder(threads: readonly Thread[]): string[] {
   for (const r of roots) visit(r);
   for (const t of threads) visit(t.id); // cycles (never expected): still delete everything
   return out;
+}
+
+/** What only Claude Code can do here, said for people: installed apps offer it on every thread. */
+function claudeOnly(thread: Thread, instead: string): void {
+  if (thread.agent) throw new CcxError("conflict", `This is a Codex thread: ${instead}.`);
 }
 
 /** Why a prompt to a terminal tab was refused (nothing was typed). */

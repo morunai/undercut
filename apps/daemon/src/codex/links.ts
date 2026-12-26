@@ -1,5 +1,8 @@
 /**
- * The Codex servers of the threads (codex/launch.ts), and their end.
+ * The Codex servers of the threads (codex/launch.ts): the link to each that runs (codex/link.ts), and their end.
+ *
+ * The folder of their sockets says which there are, so a server is found however its window was started: by the daemon,
+ * before it, or by a click on a placeholder.
  *
  * A server ends with its window, except in the middle of a turn: hung up on, it finishes the turn first, alone, for as
  * long as that takes, and keeps the conversation locked meanwhile. So whatever is left of a window that is gone is
@@ -9,17 +12,36 @@
  * Only processes of ccx's own are ever signalled. A pid says nothing, it may belong to the user's own Codex by now (the
  * ChatGPT app and editors run app servers too): the command line must name this thread's socket.
  */
-import { readdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import {
+  type FSWatcher,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  watch,
+} from "node:fs";
+import { basename, join } from "node:path";
+import type { PromptDelivery, PromptWhileWorking } from "@ccx/protocol";
+import { CcxError } from "../errors";
 import { processReader } from "../system/processes";
 import { exec } from "../tmux/exec";
+import { dropHistory } from "./history";
 import { codexRunDir, codexSocket, serverArgs } from "./launch";
+import type { CodexLink, CodexLinkDeps } from "./link";
+
+/** What only the server's process tells its link. */
+export type CodexServer = Pick<CodexLinkDeps, "threadId" | "socket" | "since" | "open" | "terminal">;
 
 export interface CodexLinksDeps {
   /** Config.home. */
   ccxHome: string;
   /** Default 3000 ms; 0 disables the timer (call sweep() yourself). */
   intervalMs?: number;
+  /** Follows a server from now on; undefined: nobody's. Default: none is followed. */
+  link?: (server: CodexServer) => CodexLink | undefined;
   log?: (message: string, err?: unknown) => void;
 }
 
@@ -34,32 +56,96 @@ type Process = Entry & { args: string };
 const TERM_AT = 700;
 const TERM_AGAIN_AT = 1000;
 const KILL_AT = 2000;
+/** For the turn of a server that is to end anyway. */
+const INTERRUPT_MS = 1000;
 
 export class CodexLinks {
   private timer: ReturnType<typeof setInterval> | undefined;
   private sweeping: Promise<void> | undefined;
+  private lookAgain = false;
+  private stopped = false;
+  private watcher: FSWatcher | undefined;
+  /** By thread, with the pid of the server it follows. */
+  private readonly links = new Map<string, { pid: number; link: CodexLink }>();
 
   constructor(private readonly deps: CodexLinksDeps) {}
 
   start(): void {
     const every = this.deps.intervalMs ?? 3000;
     if (every <= 0) return;
-    const look = () => {
-      this.sweeping ??= this.sweep()
-        .catch((err) => this.deps.log?.("looking for left Codex servers failed", err))
-        .finally(() => {
-          this.sweeping = undefined;
-        });
-    };
-    look();
-    this.timer = setInterval(look, every);
+    this.look();
+    this.timer = setInterval(() => this.look(), every);
     this.timer.unref?.();
+    try {
+      const dir = codexRunDir(this.deps.ccxHome);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      this.watcher = watch(dir, (_event, name) => {
+        if (!name?.endsWith(".log")) this.look();
+      });
+      this.watcher.on("error", () => this.watcher?.close());
+    } catch (err) {
+      this.deps.log?.("new Codex servers are found a few seconds later", err);
+    }
+  }
+
+  private look(): void {
+    if (this.sweeping) {
+      this.lookAgain = true;
+      return;
+    }
+    this.lookAgain = false;
+    this.sweeping = this.sweep()
+      .catch((err) => this.deps.log?.("looking for Codex servers failed", err))
+      .finally(() => {
+        this.sweeping = undefined;
+        if (this.lookAgain && !this.stopped) this.look();
+      });
   }
 
   /** The servers go on: they belong to their windows, not to the daemon. */
   async stop(): Promise<void> {
+    this.stopped = true;
     clearInterval(this.timer);
+    this.watcher?.close();
     await this.sweeping;
+    for (const { link } of this.links.values()) link.close();
+    this.links.clear();
+  }
+
+  // -- for the threads ---------------------------------------------------------------------------
+
+  async prompt(threadId: string, text: string, whileWorking?: PromptWhileWorking): Promise<PromptDelivery> {
+    return (await this.linkOf(threadId)).prompt(text, whileWorking);
+  }
+
+  /** Its terminal takes input: nothing is asked there, and no turn runs unless `whileWorking`. */
+  async ready(threadId: string, whileWorking?: PromptWhileWorking): Promise<void> {
+    await (await this.linkOf(threadId)).ready(whileWorking);
+  }
+
+  async interrupt(threadId: string): Promise<void> {
+    await (await this.linkOf(threadId)).interrupt();
+  }
+
+  /** The thread's status may be wrong: Codex is asked. */
+  recheck(threadId: string): void {
+    this.links.get(threadId)?.link.recheck();
+  }
+
+  /** A window that was just opened has its server in a moment. */
+  private async linkOf(threadId: string): Promise<CodexLink> {
+    for (const until = Date.now() + 5000; ; await Bun.sleep(50)) {
+      const found = this.links.get(threadId);
+      // Not that of the window before.
+      if (found && found.pid === readPid(codexSocket(this.deps.ccxHome, threadId))) return found.link;
+      if (Date.now() > until) throw new CcxError("conflict", "Codex is still starting; try again in a moment.");
+      this.look();
+    }
+  }
+
+  /** Conversations that were deleted with their thread. Codex keeps its own copy. */
+  forget(sessionIds: readonly string[]): void {
+    for (const id of sessionIds) dropHistory(this.deps.ccxHome, id);
   }
 
   /** The thread's window was just closed for good: resolves when nothing of its Codex runs, and removes its files. */
@@ -67,11 +153,17 @@ export class CodexLinks {
     const socket = codexSocket(this.deps.ccxHome, threadId);
     const pid = readPid(socket);
     const server = pid === undefined ? undefined : await serverOf(socket, pid);
-    if (server) await this.finish(socket, server.pgid, TERM_AT);
+    if (server) await this.finish(threadId, socket, server.pgid, TERM_AT);
+    this.unlink(threadId);
     for (const file of [socket, `${socket}.pid`, `${socket}.log`]) rmSync(file, { force: true });
   }
 
-  /** One pass: ends the servers whose terminal is gone. */
+  private unlink(threadId: string): void {
+    this.links.get(threadId)?.link.close();
+    this.links.delete(threadId);
+  }
+
+  /** One pass: follows the servers whose terminal runs, ends those whose terminal is gone. */
   async sweep(): Promise<void> {
     let names: string[];
     try {
@@ -82,27 +174,52 @@ export class CodexLinks {
     await Promise.all(
       names.map(async (name) => {
         if (!name.endsWith(".sock.pid")) return;
+        const threadId = name.slice(0, -".sock.pid".length);
         const socket = join(codexRunDir(this.deps.ccxHome), name.slice(0, -".pid".length));
         const pid = readPid(socket);
         if (pid === undefined) return;
         const server = await serverOf(socket, pid);
         // The window's process is the leader of the server's group. While it lives, so does the thread's Codex.
-        if (server && alive(server.pgid)) return;
+        if (server && alive(server.pgid)) {
+          this.follow(threadId, socket, server);
+          return;
+        }
         if (server) {
           this.deps.log?.(`ending the Codex server of a closed window (pid ${pid})`);
-          await this.finish(socket, server.pgid, 0);
+          await this.finish(threadId, socket, server.pgid, 0);
         }
+        if (this.links.get(threadId)?.pid === pid) this.unlink(threadId);
         // Unless the window was opened again meanwhile.
         if (readPid(socket) === pid) rmSync(`${socket}.pid`, { force: true });
       }),
     );
   }
 
+  private follow(threadId: string, socket: string, { pid, pgid }: Entry): void {
+    const now = this.links.get(threadId);
+    // Its socket comes a moment after its pid.
+    if (!this.deps.link || now?.pid === pid || !lstatSync(socket, { throwIfNoEntry: false })) return;
+    this.unlink(threadId);
+    const link = this.deps.link({
+      threadId,
+      socket,
+      since: statSync(`${socket}.pid`, { throwIfNoEntry: false })?.mtimeMs ?? Date.now(),
+      open: () => alive(pgid),
+      terminal: () => hasClient(pid, socket),
+    });
+    if (!link) return;
+    this.links.set(threadId, { pid, link });
+    link.start();
+  }
+
   /**
    * Ends what the group `pgid` runs on the socket: the server, a terminal that did not go with its window, and what a
    * `codex` that is a script of its package manager started. `termAt`: how long it may take to end by itself.
    */
-  private async finish(socket: string, pgid: number, termAt: number): Promise<void> {
+  private async finish(threadId: string, socket: string, pgid: number, termAt: number): Promise<void> {
+    // Told to stop, it has nothing to finish, and Codex notes the turn as interrupted.
+    const link = this.links.get(threadId)?.link;
+    if (link?.following) await link.interrupt(INTERRUPT_MS).catch(() => {});
     const mine = async () =>
       (await processes((all) => all.filter((p) => p.pgid === pgid))).filter((p) => p.args.includes(`unix://${socket}`));
     let left = await mine();
@@ -147,6 +264,22 @@ function readPid(socket: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether the terminal has connected to the server: macOS lists every connection to a socket under its name, beside the
+ * socket itself. Codex gives a long path a short one to listen on.
+ */
+async function hasClient(pid: number, socket: string): Promise<boolean> {
+  if (process.platform !== "darwin") return true;
+  let name = socket;
+  try {
+    name = readlinkSync(socket);
+  } catch {
+    // It listens on the path itself.
+  }
+  const r = await exec(["/usr/sbin/lsof", "-a", "-w", "-n", "-P", "-p", String(pid), "-U", "-Fn"], { timeoutMs: 5000 });
+  return r.stdout.split("\n").filter((line) => line.endsWith(basename(name))).length > 1;
 }
 
 /** What `pick` wants of everything that runs: command lines are read for that only. */

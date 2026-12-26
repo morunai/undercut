@@ -3,16 +3,19 @@
  * Stand-in for the real `codex` binary in tests (CCX_CODEX_BIN). Never talks to OpenAI, never reads CODEX_HOME.
  *
  *   --version, login status       a signed-in Codex of the tested version
- *   app-server --listen unix://S  answers `initialize`; like the real one it goes on at SIGHUP while a turn runs
- *                                 (FAKE_CODEX_BUSY=1), and at SIGTERM too when stubborn (FAKE_CODEX_STUBBORN=1);
- *                                 FAKE_CODEX_COMMAND runs in a session of its own and is left behind
- *   --remote unix://S …           the terminal: prints its arguments and folder, then echoes what is typed; exits when
- *                                 the server is not there
+ *   app-server --listen unix://S  a conversation that echoes (fake-codex-server.ts); like the real one it goes on at
+ *                                 SIGHUP while a turn runs (FAKE_CODEX_BUSY=1), and at SIGTERM too when stubborn
+ *                                 (FAKE_CODEX_STUBBORN=1); FAKE_CODEX_COMMAND runs in a session of its own and is left
+ *                                 behind
+ *   --remote unix://S …           the terminal: opens a conversation or the one to resume and sends its prompt there,
+ *                                 prints its arguments and folder, then echoes what is typed; exits when the server is
+ *                                 not there. FAKE_CODEX_ASKS=1: it asks something first and opens nothing
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { basename, dirname } from "node:path";
 import { createInterface } from "node:readline";
+import { CodexRpc } from "../../src/codex/rpc";
+import { fakeCodexServer } from "./fake-codex-server";
 
 const args = process.argv.slice(2);
 const after = (flag: string) => args[args.indexOf(flag) + 1]?.replace(/^unix:\/\//, "") ?? "";
@@ -24,27 +27,24 @@ else if (args[0] === "app-server") {
   if (process.env.FAKE_CODEX_STUBBORN === "1") process.on("SIGTERM", () => {});
   const command = process.env.FAKE_CODEX_COMMAND;
   if (command) spawn("/bin/sh", ["-c", `exec ${command}`], { detached: true, stdio: "ignore" });
-  // By name from its folder: the system takes no socket path over 104 bytes, and temp folders are long.
-  process.chdir(dirname(after("--listen")));
-  Bun.serve({
-    unix: basename(after("--listen")),
-    fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("", { status: 400 })),
-    websocket: {
-      message(ws, raw) {
-        const { id, method } = JSON.parse(String(raw)) as { id?: number; method: string };
-        if (id === undefined) return;
-        const answer = method === "initialize" ? { result: {} } : { error: { code: -32601, message: method } };
-        ws.send(JSON.stringify({ id, ...answer }));
-      },
-    },
-  });
+  fakeCodexServer(after("--listen"));
 } else {
   if (!existsSync(after("--remote"))) {
     console.error("failed to connect to remote app server");
     process.exit(1);
   }
+  const rpc = await CodexRpc.connect(after("--remote"), { message: () => {}, close: () => {} });
+  await rpc.call("initialize", {});
+  if (process.env.FAKE_CODEX_ASKS !== "1") {
+    const opened = args.includes("resume")
+      ? await rpc.call<{ thread: { id: string } }>("thread/resume", { threadId: after("resume") })
+      : await rpc.call<{ thread: { id: string } }>("thread/start", {});
+    const input = [{ type: "text", text: after("--") }];
+    if (args.includes("--")) await rpc.call("turn/start", { threadId: opened.thread.id, input });
+  }
   console.log(`fake-codex args: ${JSON.stringify(args)}`);
   console.log(`fake-codex thread: ${process.env.CCX_THREAD_ID ?? ""} cwd: ${process.cwd()}`);
   process.stdout.write("› ");
   for await (const line of createInterface({ input: process.stdin })) process.stdout.write(`fake-codex got: ${line}\n› `);
+  process.exit(0);
 }

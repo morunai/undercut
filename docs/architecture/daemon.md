@@ -55,6 +55,7 @@ apps/daemon/src/
   permissions/              PermissionBroker (long-poll, CAS, expiry, D16/D17), audit.jsonl, push seam
   agents/                   AgentTracker (D19-D21 from hooks and transcripts)
   transcripts/              TranscriptTailer, TranscriptNormalizer, ForkDetector, pipeline, transcript route
+  codex/                    threads of Codex: launch, link to its server, history file (see "Codex threads")
   pty/                      PtyBridge (Bun terminal spawn of `tmux attach`), PTY WS handler
   recovery/                 start-up reconcile (D29 lazy path; legacy path for plain adapters)
   install/                  `ccx install` / `uninstall` / `doctor`, mcp.json, launch-settings.json; setup.ts: `ccx setup`
@@ -381,6 +382,59 @@ conversation locked. `codex/links.ts` ends it: after a delete at once (TERM afte
 and otherwise when a look every 3 s finds that the window's process, the leader of the server's group, is gone. Commands
 that such a server was running are ended too. A pid alone is never enough: other programs run Codex servers as well.
 
+### Following it
+
+`codex/links.ts` keeps one link (`codex/link.ts`) per server whose window runs. The link is a second client of the server
+beside the terminal, over a WebSocket on the unix socket (`codex/rpc.ts`). Nothing is read from the screen.
+
+```
+window ── codex --remote unix://SOCK ──┐
+          codex app-server (SOCK) ◄────┤
+                 ▲                     
+     codex/link.ts ─ events ─▶ HookIngest.ingest(…, {agent: "codex"}) ─▶ status, title, unread, exports, branches
+                   ─ items ──▶ $CCX_HOME/codex/history/<session>/<session>.jsonl ─▶ TranscriptTailer ─▶ chat, search, MCP
+                   ◀ turn/start, turn/steer, turn/interrupt
+```
+
+- **Same words as Claude.** `codex/translate.ts` turns Codex's items into the lines of a Claude transcript and its events
+  into hook events. Commands are `Bash`, a patch is one `Edit` or `Write` per file, so apps that know nothing of Codex
+  show them. An item it does not know is one plain line.
+- **Whose event.** `HookIngest` drops an event whose agent is not the thread's: a `claude -p` that Codex runs inherits
+  `CCX_THREAD_ID`.
+- **The first client names the program** in Codex's requests to its provider, so the link connects only once the terminal
+  has (`lsof` shows a second end of the socket; after 15 s without that it connects anyway).
+- **Which conversation.** The one that began or got busy last, without agents (`parentThreadId`) and hidden ones
+  (`ephemeral`). So `/new`, `/fork` and `/resume` in the terminal change the thread's session as with Claude.
+- **Joining** is the same at the start, after a lost connection and after a daemon restart: `thread/resume`, then
+  `thread/turns/list` back to a turn the file has, then the status from the newest turn. What the server says meanwhile
+  waits. A conversation without a message cannot be resumed yet; its first turn starts the join.
+- **The history file** is append-only and every line has the id of its item, so nothing is written twice. Rewinding in the
+  terminal (`thread/reverted`) writes it anew. It is deleted with the thread; Codex keeps its own. The words of a reply
+  that was cut off are only here.
+
+| Codex says | Thread |
+|---|---|
+| `turn/started` and its first message | `working`; later messages of the turn change nothing |
+| `turn/completed`: completed | `idle`, unread with the reply |
+| `turn/completed`: interrupted | `idle`, "Stopped" in the chat |
+| `turn/completed`: failed | `idle`, failed, Codex's words as an error in the chat |
+| `error` with `willRetry` | `working`, the line says "Reconnecting" |
+| a conversation of this server waits for an answer for 1 s, and no card asks | `needs_input`, `pendingInput` with what is asked |
+| connected and nothing is open after 3 s | `needs_input`: the terminal asks about the folder, a model or an account |
+| no connection for 20 s | `needs_input`: "Undercut cannot follow this Codex; use its terminal" |
+
+If `turn/completed` gets lost, an idle status (after 1 s) or a look every 15 s finds the end.
+
+**Prompts** go to the server, so a draft in the terminal stays: `turn/start` when idle, `turn/steer` for `queue`,
+`turn/interrupt` and then `turn/start` for `interrupt`. If the turn ended just before, the prompt starts the next one. If
+the answer to a send gets lost, the message is looked for by its `clientUserMessageId` and sent again only when it is not
+there; one sent into a running turn is never sent twice, the user is told instead. While Codex waits for an answer, prompts
+get a 409: a message sent then is lost when the user answers with Esc. `asCommand` and `submit: false` are pasted into the terminal, a command only when its input
+box is empty. **Stop** is `turn/interrupt`; as with Esc in the terminal, a command that Codex has moved to the background
+goes on.
+
+Choosing a model, forking from an app, showing an agent and the trust button answer 409 with a sentence for the user.
+
 ## Recovery (SPEC §4.6, D29)
 
 Recovery runs inside `startDaemon` before the gate opens (`recovery/reconcile.ts`, lazy path): ensure the `-L ccx`
@@ -469,6 +523,7 @@ the thread without touching the lane. `src/lanes/workspace.test.ts` covers detec
 removal and lane shells against real git and a private tmux socket.
 
 `bun run check:codex` runs the installed Codex against a local model (`test/fixtures/fake-codex-model.ts`), with a home
-folder, a `CODEX_HOME`, a daemon and a tmux server of its own. It uses no account and sends nothing out.
+folder, a `CODEX_HOME`, a daemon and a tmux server of its own. It uses no account and sends nothing out. Without it, tests
+use `test/fixtures/fake-codex-server.ts`, a stand-in for `codex app-server` that can be made to say anything.
 
 Commands: `bun install`, `bun run gen`, `bun run gen:check`, `bun run typecheck`, `bun run test`, `bun run lint`.

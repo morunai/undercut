@@ -14,7 +14,7 @@
  * restart, crash) kills nothing. stop() closes terminals, the server, watchers and the database only.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import type { RecoveryInfo, RecoveryTerminal, ShellCount, Thread } from "@ccx/protocol";
@@ -23,6 +23,8 @@ import { FullDiskAccess } from "./access/helper";
 import { agentSignalsFromHook } from "./agents";
 import { AgentsInfo } from "./agents-info";
 import { systemClock } from "./clock";
+import { codexHistoryDir } from "./codex/history";
+import { CodexLink } from "./codex/link";
 import { CodexLinks } from "./codex/links";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
 import { findTailscale, LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
@@ -350,13 +352,33 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const codex = new CodexLinks({
       ccxHome: config.home,
       ...(opts.codexLinksMs !== undefined ? { intervalMs: opts.codexLinksMs } : {}),
+      link: (server) => {
+        if (store.getThread(server.threadId)?.agent !== "codex") return undefined;
+        return new CodexLink({
+          ...server,
+          ccxHome: config.home,
+          store,
+          threads,
+          hooks,
+          bus,
+          clock,
+          pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
+          activity: (threadId, a) => activity?.report(threadId, a),
+          log,
+        });
+      },
       log,
     });
     cleanups.push(() => codex.stop());
 
     let activity: ActivityMonitor | undefined;
     let turnWatcher: NeedsInputWatcher | undefined;
-    const recheckTurn = (threadId: string, opts?: { ended?: boolean }) => turnWatcher?.recheck(threadId, opts) ?? false;
+    const recheckTurn = (threadId: string, opts?: { ended?: boolean }) => {
+      if (!store.getThread(threadId)?.agent) return turnWatcher?.recheck(threadId, opts) ?? false;
+      // Codex says when a turn is over; nothing has to be waited for.
+      if (!opts?.ended) codex.recheck(threadId);
+      return false;
+    };
     let lastRecovery: RecoveryInfo | undefined;
     // Created below (it needs `threads`); the thread service asks it about outside claude processes.
     let elsewhereTracker: ElsewhereTracker | undefined;
@@ -426,6 +448,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     cleanups.push(() => permissions.dispose());
 
     const unmanaged = createUnmanagedSessions({ store, bus, ids, clock });
+    mkdirSync(codexHistoryDir(config.home), { recursive: true, mode: 0o700 });
     transcripts = createTranscripts({
       store,
       bus,
@@ -437,6 +460,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       searchedPath: join(config.home, "lineage-searched.json"),
       ...(config.syncSessionTitle ? { titles: threads } : {}),
       ...(opts.claudeProjectsDir ? { projectsDir: opts.claudeProjectsDir } : {}),
+      ownDirs: [codexHistoryDir(config.home)],
     });
     const tx = transcripts;
     cleanups.push(() => tx.stop());
@@ -457,7 +481,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const hooks = createHookIngestService({
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
       // A completed turn proves claude is signed in (settings-based keys, helpers, anything not readable here).
-      onTurnCompleted: () => prerequisites.verifySignIn(),
+      onTurnCompleted: (threadId) => {
+        if (!store.getThread(threadId)?.agent) prerequisites.verifySignIn();
+      },
       onTurnFailed: (threadId, text, at) => threads.turnFinished(threadId, text, at, true),
       recheckTurn,
       store,
@@ -475,6 +501,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       },
       permissions,
       allowsUnasked: (thread, request) => {
+        if (thread.agent) return false; // what the user allows Claude is not said of others
         const folders = new Set([request.cwd, thread.cwd, thread.worktreePath].filter((d) => d !== undefined));
         const own = [...folders].flatMap((d) => [
           join(d, ".claude/settings.json"),
