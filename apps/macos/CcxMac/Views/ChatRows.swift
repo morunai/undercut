@@ -34,7 +34,7 @@ struct ChatRow: View {
         case .plan(let use, let result):
             PlanCard(plan: ChatPlan(use: use, result: result))
         case .error(let m):
-            if let error = m.chatError { ErrorCard(error: error) }
+            if let error = m.chatError { ErrorCard(error: error, threadId: key.threadId) }
         case .boundary(let m):
             CompactionRow(message: m)
         case .timestamp(_, let date):
@@ -448,15 +448,18 @@ private struct PlanCard: View {
 }
 
 private struct ErrorCard: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.chatScale) private var k
     let error: ChatError
+    let threadId: String
     @State private var isOpen = false
 
     var body: some View {
         let tint = error.isUsageLimit ? CCXStatus.needsInput.fg : CCXStatus.failed.fg
+        let thread = model.store.thread(threadId)
         let isLong = error.text.count > 600 || error.text.split(separator: "\n").count > 6
         VStack(alignment: .leading, spacing: 4) {
-            Label(error.title, systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
+            Label(error.title(agent: thread?.agentName ?? CodingAgent.name(nil)), systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
             Text(error.text).foregroundStyle(Chrome.textSecondary).lineSpacing(3).lineLimit(isLong && !isOpen ? 6 : nil)
             if isLong {
                 Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }.buttonStyle(.plain).foregroundStyle(Chrome.textSecondary).fontWeight(.medium)

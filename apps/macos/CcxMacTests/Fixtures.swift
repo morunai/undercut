@@ -225,12 +225,12 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         guard let moveResponse else { throw DaemonClientError.http(status: 409, code: nil, message: "claude is running in it") }
         return moveResponse
     }
-    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async throws -> CcxThread {
-        try record("createThread \(projectId) \(kind.rawValue) in \(path)")
+    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String, agent: String?) async throws -> CcxThread {
+        try record("createThread \(projectId) \(kind.rawValue) in \(path)" + (agent.map { " agent=\($0)" } ?? ""))
         return createdThread
     }
-    func createWorktreeThread(projectId: String, branch: BranchPick) async throws -> CcxThread {
-        try record("createWorktree \(projectId) \(branch)")
+    func createWorktreeThread(projectId: String, branch: BranchPick, agent: String?) async throws -> CcxThread {
+        try record("createWorktree \(projectId) \(branch)" + (agent.map { " agent=\($0)" } ?? ""))
         return createdThread
     }
     func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws {
@@ -239,8 +239,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func answerQuestion(id: String, threadId: String, inputDigest: String, answers: [String: String]) async throws {
         try record("answer \(id) " + answers.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; "))
     }
-    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
-        try record("createThread \(projectId) \(kind.rawValue)" + (groupId.map { " group=\($0)" } ?? ""))
+    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?, agent: String?) async throws -> CcxThread {
+        try record("createThread \(projectId) \(kind.rawValue)" + (groupId.map { " group=\($0)" } ?? "") + (agent.map { " agent=\($0)" } ?? ""))
         return createdThread
     }
     var groupResult: GroupInfo?
@@ -347,7 +347,12 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         if let viewRefusal { throw viewRefusal }
     }
     var models: [ClaudeModel] = []
-    func listModels() async throws -> [ClaudeModel] { models }
+    func listModels(threadId: String?) async throws -> [ClaudeModel] {
+        if let threadId { try record("models \(threadId)") }
+        return models
+    }
+    var agentsResult: [AgentInfo] = []
+    func listAgents() async throws -> [AgentInfo] { try record("agents"); return agentsResult }
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
         try record("model \(threadId) \(request.model ?? "-") \(request.effort ?? "-")")
         return SetModelResponse(applied: true, confirm: nil)

@@ -58,9 +58,9 @@ final class MacDaemonClientTests: XCTestCase {
 
     /// Making or removing a worktree, or waiting for claude, can take the daemon long.
     func testWhatTakesTheDaemonAWhileMayTakeAWhile() async throws {
-        _ = try? await client.createThread(projectId: "p", kind: .claude, title: nil, groupId: nil)
-        _ = try? await client.createThread(projectId: "p", kind: .claude, inWorktree: "/w")
-        _ = try? await client.createWorktreeThread(projectId: "p", branch: .existing("b"))
+        _ = try? await client.createThread(projectId: "p", kind: .claude, title: nil, groupId: nil, agent: nil)
+        _ = try? await client.createThread(projectId: "p", kind: .claude, inWorktree: "/w", agent: nil)
+        _ = try? await client.createWorktreeThread(projectId: "p", branch: .existing("b"), agent: nil)
         _ = try? await client.forkThread(id: "t")
         _ = try? await client.moveWorktree(threadId: "t", name: nil)
         _ = try? await client.deleteThread(id: "t", choices: .defaults)
@@ -74,7 +74,7 @@ final class MacDaemonClientTests: XCTestCase {
         StubProtocol.handler = { _ in
             (201, Fixtures.data(["project": Fixtures.projectJSON(), "thread": Fixtures.threadJSON(id: "thr_t", kind: "terminal")]))
         }
-        let t = try await client.createThread(projectId: "prj_1", kind: .terminal, title: nil, groupId: nil)
+        let t = try await client.createThread(projectId: "prj_1", kind: .terminal, title: nil, groupId: nil, agent: nil)
         XCTAssertEqual(t.id, "thr_t")
         let r = try XCTUnwrap(StubProtocol.requests.last)
         XCTAssertEqual(r.httpMethod, "POST")

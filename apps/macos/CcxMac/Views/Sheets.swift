@@ -160,7 +160,7 @@ enum DeleteThreadSheetText {
         if t.isUnmanaged {
             out.append("Removes it from \(Brand.name). The session in your other terminal keeps running.")
         } else {
-            out.append("Closes its terminal and quits the claude running in it.")
+            out.append("Closes its terminal and quits the \(t.agentId) running in it.")
         }
         if let wt = t.worktreePath, t.branch != nil, !t.isUnmanaged {
             if case .needsForce = result {
@@ -172,8 +172,8 @@ enum DeleteThreadSheetText {
         } else {
             out.append("Files in the project folder are not touched.")
         }
-        if t.activeSessionID != nil {
-            out.append("The conversation stays on disk: `claude --resume` can still open it.")
+        if t.activeSessionID != nil, let resume = CodingAgent.resumeCommand(t.agent, session: "") {
+            out.append("The conversation stays on disk: `\(resume.trimmingCharacters(in: .whitespaces))` can still open it.")
         }
         return out
     }

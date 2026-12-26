@@ -72,14 +72,15 @@ final class Notifier {
             if p.status == .pending {
                 guard notifiedPermissions[p.id] == nil else { return }
                 notifiedPermissions[p.id] = p.threadID
-                let thread = store.thread(p.threadID)?.title ?? "Claude"
+                let agent = store.thread(p.threadID)?.agentName ?? CodingAgent.name(nil)
+                let thread = store.thread(p.threadID)?.title ?? agent
                 // A question is answered in the terminal and a plan is read first: those only open the thread. So does
                 // a request the one line does not say whole: its banner offers Review.
                 let (title, said, category): (String, String?, String?) = switch PermissionAsk(p) {
-                case .question(let questions): ("Claude has a question", questions.first?.text, nil)
-                case .plan: ("Claude proposes a plan", nil, nil)
+                case .question(let questions): ("\(agent) has a question", questions.first?.text, nil)
+                case .plan: ("\(agent) proposes a plan", nil, nil)
                 case .tool(let name):
-                    ("Claude wants to use \(name)", p.summary, PermissionDetail(p).omitted ? nil : Self.permissionCategory)
+                    ("\(agent) wants to use \(name)", p.summary, PermissionDetail(p).omitted ? nil : Self.permissionCategory)
                 }
                 post(.permission, id: "perm-\(p.id)", title: title, body: [thread, said].compactMap { $0 }.joined(separator: " — "),
                      info: ["threadId": p.threadID, "permissionId": p.id, "digest": p.inputDigest], category: category)
@@ -136,7 +137,7 @@ final class Notifier {
     /// A request ran out while Claude still asks in its terminal: said plainly, and without a sound (it was told once).
     private func stillWaits(_ id: String, store: MacStore) {
         guard let t = store.thread(id), t.status == .needsInput, store.state.pendingPermission(forThread: id) == nil else { return }
-        post(.needsInput, id: "input-\(id)", title: "\(t.title) needs your input", body: "Claude is waiting for an answer in its terminal.",
+        post(.needsInput, id: "input-\(id)", title: "\(t.title) needs your input", body: "\(t.agentName) is waiting for an answer in its terminal.",
              info: ["threadId": id], quiet: true)
     }
 
@@ -156,12 +157,12 @@ final class Notifier {
         guard finishes.updateValue(unread.at, forKey: t.id) != unread.at else { return }
         if unread.failed == true {
             // An API error or a usage limit ended the turn: not done.
-            post(.finished, id: "done-\(t.id)", title: "\(t.title) stopped", body: ChatError.notice(unread.text), info: ["threadId": t.id])
+            post(.finished, id: "done-\(t.id)", title: "\(t.title) stopped", body: ChatError.notice(unread.text, agent: t.agentName), info: ["threadId": t.id])
             return
         }
         let failed = unread.text == nil && (t.status == .failed || t.status == .exited)
         post(.finished, id: "done-\(t.id)", title: failed ? "\(t.title) stopped" : "\(t.title) is done",
-             body: failed ? "Claude ended with an error." : unread.text ?? "Claude finished its turn.", info: ["threadId": t.id])
+             body: failed ? "\(t.agentName) ended with an error." : unread.text ?? "\(t.agentName) finished its turn.", info: ["threadId": t.id])
     }
 
     private func statusChanged(_ id: String, from before: ThreadStatus?, to status: ThreadStatus, store: MacStore) {
@@ -172,10 +173,10 @@ final class Notifier {
             // A pending permission already notified with its own (actionable) notification.
             guard store.state.pendingPermission(forThread: id) == nil else { return }
             post(.needsInput, id: "input-\(id)", title: "\(t.title) needs your input",
-                 body: "Claude is waiting for an answer.", info: ["threadId": id])
+                 body: "\(t.agentName) is waiting for an answer.", info: ["threadId": id])
         } else if before == .working, status == .idle || status == .done, t.isUnmanaged || !tellsFinished(), !goesOn(t, store: store) {
             let done = store.state.activity(id).flatMap { $0.state == .done ? $0.text : nil }
-            post(.finished, id: "done-\(id)", title: "\(t.title) is done", body: done ?? "Claude finished its turn.",
+            post(.finished, id: "done-\(id)", title: "\(t.title) is done", body: done ?? "\(t.agentName) finished its turn.",
                  info: ["threadId": id])
         }
     }

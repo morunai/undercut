@@ -270,6 +270,7 @@ enum Automation {
         case "inbox": model.toggleInbox()
         case "usage": model.toggleUsage()
         case "landing": if parts.count > 1 { model.projectLanding = parts[1] }
+        case "choose-agent": if parts.count > 2 { model.chooseAgent(parts[2], projectId: parts[1]) }
         case "add-project": if parts.count > 1 { Task { await model.addProject(path: String(command.dropFirst("add-project:".count))) } }
         case "selection-hint": model.selectionHintVisible = true
         case "recheck": Task { await model.daemon.recheckPrerequisites() }

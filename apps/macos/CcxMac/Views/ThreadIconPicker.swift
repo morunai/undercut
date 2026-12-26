@@ -121,7 +121,7 @@ struct ThreadIconPicker: View {
     private func caption(_ thread: CcxThread, chosen: WorkKind?, shown: WorkKind?) -> String {
         if let shown { return shown.label }
         guard let chosen, let icon = thread.icon else { return "Follows the title" }
-        return icon.setBy == .user ? chosen.label : "\(chosen.label), picked by Claude"
+        return icon.setBy == .user ? chosen.label : "\(chosen.label), picked by \(thread.agentName)"
     }
 
     private func pick(_ kind: WorkKind?) {

@@ -143,13 +143,14 @@ private struct DetailBody: View {
             }
             .animation(.snappy(duration: 0.22), value: model.visiblePeek)
         } else {
+            let agent = CodingAgent.name(model.newThreadAgent(model.currentProjectId))
             EmptyState(symbol: "terminal", title: "Nothing open",
                        text: "Pick a thread in the sidebar, or start something new.") {
                 HStack(spacing: 8) {
                     Button("New Terminal") { model.newThread(.terminal) }.buttonStyle(PrimaryButtonStyle())
-                    Button("New Claude Thread") { model.newThread(.claude) }.buttonStyle(SecondaryButtonStyle())
+                    Button("New \(agent) Thread") { model.newThread(.claude) }.buttonStyle(SecondaryButtonStyle())
                 }
-                Text("⌘T terminal · ⌘N Claude · ⌘K search").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                Text("⌘T terminal · ⌘N \(agent) · ⌘K search").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
                     .padding(.top, 4)
             }
         }

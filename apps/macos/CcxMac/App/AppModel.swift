@@ -206,6 +206,7 @@ final class AppModel {
         expandedWorktrees = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedWorktrees", remote)) ?? [])
         foldedLanes = Set(defaults.stringArray(forKey: Self.stateKey("ccx.foldedLanes", remote)) ?? [])
         foldedAgents = Set(defaults.stringArray(forKey: Self.stateKey("ccx.foldedAgents", remote)) ?? [])
+        newThreadAgents = defaults.dictionary(forKey: Self.stateKey("ccx.newThreadAgents", remote)) as? [String: String] ?? [:]
         chatDrafts = ChatDrafts(defaults: defaults, key: Self.stateKey("ccx.chatDrafts", remote), isRemote: remote != nil)
         let manager = self.daemon
         store.supportsHomeTerminals = { manager.supports("terminals.home") }
@@ -346,6 +347,7 @@ final class AppModel {
     @ObservationIgnored private var wakes: (any NSObjectProtocol)?
     @ObservationIgnored private var latencyTask: Task<Void, Never>?
     @ObservationIgnored private var keyObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var activeObserver: (any NSObjectProtocol)?
 
     /// Another Mac's window closed: disconnect (its threads keep running there).
     func stop() {
@@ -353,6 +355,7 @@ final class AppModel {
         latencyTask?.cancel()
         store.stop()
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
         stopWaitingForInput()
         // Else the notification center keeps the block, and with it this window's whole store.
         if let wakes { NSWorkspace.shared.notificationCenter.removeObserver(wakes) }
@@ -423,6 +426,14 @@ final class AppModel {
         }
         keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) {
             [weak self] _ in MainActor.assumeIsolated { self?.readShown() }
+        }
+        // Back from a terminal where Codex was installed, updated or signed in.
+        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) {
+            [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.daemon.supports("agents.codex"), self.store.state.current.availableAgents.contains(where: { !$0.ready }) else { return }
+                Task { await self.store.refreshAgents() }
+            }
         }
         store.onEvent = { [weak self] event, before in self?.handle(event, statusBefore: before) }
         store.onLoad = { [weak self] before in
@@ -883,6 +894,33 @@ final class AppModel {
 
     // MARK: Shell vs Claude (Q6)
 
+    /// The thread's agent can do this (`AgentInfo.features`).
+    func supports(_ feature: AgentFeature, _ thread: CcxThread) -> Bool {
+        store.state.availableAgents.supports(feature, agent: thread.agent)
+    }
+
+    // MARK: Agents
+
+    /// The agents besides Claude a new thread can have; none with a daemon that cannot start them. One that is not ready is
+    /// shown with its reason.
+    var otherAgents: [AgentInfo] { daemon.supports("agents.codex") ? store.state.availableAgents.others : [] }
+
+    /// Which agent new threads of a project start with: the last one chosen there, while it is ready.
+    func newThreadAgent(_ projectId: String?) -> String {
+        guard let projectId, let id = newThreadAgents[projectId], otherAgents.contains(where: { $0.id == id && $0.ready }) else {
+            return CodingAgent.claude
+        }
+        return id
+    }
+
+    func chooseAgent(_ agent: String, projectId: String) {
+        newThreadAgents[projectId] = agent == CodingAgent.claude ? nil : agent
+    }
+
+    private var newThreadAgents: [String: String] = [:] {
+        didSet { defaults.set(newThreadAgents, forKey: Self.stateKey("ccx.newThreadAgents", remote)) }
+    }
+
     /// Exit banners closed with Not Now: thread → that exit's `lastExit.at` (a later exit shows again).
     private var dismissedExits: [String: Int] = [:]
 
@@ -913,7 +951,7 @@ final class AppModel {
                     session.sendText(Self.clearLine + command + "\r")
                 }
             } else {
-                if await store.resume(threadId, doing: sessionId == nil ? "Couldn't start Claude" : "Couldn't resume the conversation") {
+                if await store.resume(threadId, doing: sessionId == nil ? "Couldn't start \(t.agentName)" : "Couldn't resume the conversation") {
                     terminals.existing(.thread(threadId))?.reconnectIfNeeded()
                 }
                 open(.thread(threadId))
@@ -948,7 +986,7 @@ final class AppModel {
     /// Resume / retry in a claude thread: reopen, then re-attach the view that stayed on the exit screen.
     func reopenClaude(_ threadId: String) {
         Task {
-            if await store.resume(threadId, doing: "Couldn't start Claude") {
+            if await store.resume(threadId, doing: "Couldn't start \(store.thread(threadId)?.agentName ?? "Claude")") {
                 terminals.existing(.thread(threadId))?.reconnectIfNeeded()
             }
         }
@@ -1067,11 +1105,14 @@ final class AppModel {
         Task { if let t = await store.newHomeTerminal() { open(.thread(t.id)) } }
     }
 
-    func newThread(_ kind: NewThreadChoice, projectId: String? = nil, groupId: String? = nil) {
+    /// `agent`: who works in it, remembered for the project; nil: the one chosen there last.
+    func newThread(_ kind: NewThreadChoice, projectId: String? = nil, groupId: String? = nil, agent: String? = nil) {
         guard let pid = projectId ?? currentProjectId else {
             if kind == .terminal, daemon.supports("terminals.home") { newHomeTerminal() } else { addProject() }
             return
         }
+        if let agent { chooseAgent(agent, projectId: pid) }
+        let agent = kind == .terminal ? CodingAgent.claude : newThreadAgent(pid)
         if kind == .worktree, store.project(pid)?.isWorkspace == true {
             store.info(store.project(pid)?.isPlainFolder == true
                 ? "Worktrees need git. After git init, add this folder again."
@@ -1084,7 +1125,7 @@ final class AppModel {
             return
         }
         Task {
-            if let t = await store.newThread(projectId: pid, kind: kind, groupId: groupId) {
+            if let t = await store.newThread(projectId: pid, kind: kind, groupId: groupId, agent: agent == CodingAgent.claude ? nil : agent) {
                 if let groupId, t.groupID != groupId { await store.moveThread(t.id, toGroup: groupId) }
                 open(.thread(t.id))
             }
@@ -1163,7 +1204,7 @@ final class AppModel {
         open(.thread(threadId))
         // It may have ended since the click: then its thread is what opens.
         guard let thread = store.thread(threadId), let agent = store.state.agent(agentId, forThread: threadId) else { return }
-        guard !showsChat(thread), daemon.supports("thread.viewAgent") else { return showChat(thread, agent: agent) }
+        guard !showsChat(thread), daemon.supports("thread.viewAgent"), supports(.viewAgent, thread) else { return showChat(thread, agent: agent) }
         terminalAgentIds[threadId] = agentId
         Task {
             do { try await api.viewAgent(threadId: threadId, agentId: agentId) } catch {
@@ -1206,9 +1247,11 @@ final class AppModel {
 
     /// Claude or a shell in a worktree no thread works in; the new thread then owns the row (the folder stays ccx's
     /// only if ccx made it).
-    func openInWorktree(_ path: String, projectId: String, kind: NewThreadChoice) {
+    func openInWorktree(_ path: String, projectId: String, kind: NewThreadChoice, agent: String? = nil) {
+        if let agent { chooseAgent(agent, projectId: projectId) }
+        let agent = kind == .terminal ? CodingAgent.claude : newThreadAgent(projectId)
         Task {
-            if let t = await store.newThread(projectId: projectId, kind: kind, inWorktree: path) { open(.thread(t.id)) }
+            if let t = await store.newThread(projectId: projectId, kind: kind, inWorktree: path, agent: agent == CodingAgent.claude ? nil : agent) { open(.thread(t.id)) }
         }
     }
 

@@ -434,9 +434,9 @@ final class MacStore {
         (worktrees[projectId] ?? []).filter { $0.threadIDS.isEmpty }
     }
 
-    func newThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async -> CcxThread? {
+    func newThread(projectId: String, kind: NewThreadChoice, inWorktree path: String, agent: String? = nil) async -> CcxThread? {
         do {
-            let t = try await api.createThread(projectId: projectId, kind: kind, inWorktree: path)
+            let t = try await api.createThread(projectId: projectId, kind: kind, inWorktree: path, agent: agent)
             apply(.threadUpserted(t))
             return t
         } catch {
@@ -868,10 +868,10 @@ final class MacStore {
         }
     }
 
-    func newThread(projectId: String, kind: NewThreadChoice, title: String? = nil, groupId: String? = nil) async -> CcxThread? {
+    func newThread(projectId: String, kind: NewThreadChoice, title: String? = nil, groupId: String? = nil, agent: String? = nil) async -> CcxThread? {
         do {
             // No title: the daemon names it ("Terminal", the foreground job, the first prompt) until the user renames it.
-            let t = try await api.createThread(projectId: projectId, kind: kind, title: title, groupId: groupId)
+            let t = try await api.createThread(projectId: projectId, kind: kind, title: title, groupId: groupId, agent: agent)
             apply(.threadUpserted(t))
             return t
         } catch let DaemonClientError.http(400, _, message?) where kind == .terminal && message.contains("kind") {
@@ -1075,6 +1075,12 @@ final class MacStore {
     @discardableResult
     func resume(_ id: String, doing what: String = "Couldn't resume the thread") async -> Bool {
         await run(what) { try await api.openThread(id: id) }
+    }
+
+    /// The agents again, now: one may have been installed or signed in since. An older daemon has no such list.
+    func refreshAgents() async {
+        guard !state.current.availableAgents.isEmpty, let agents = try? await api.listAgents(), agents != state.current.availableAgents else { return }
+        state.set(availableAgents: agents)
     }
 
     @discardableResult

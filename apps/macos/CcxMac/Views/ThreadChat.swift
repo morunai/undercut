@@ -13,17 +13,7 @@ struct ThreadChat: View {
         let agent = model.chatAgent(for: thread)
         VStack(spacing: 0) {
             if let agent {
-                HStack(spacing: 10) {
-                    Button { model.showChat(thread) } label: {
-                        Label("Back to Main", systemImage: "chevron.left")
-                    }
-                    .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
-                    Divider().frame(height: 14)
-                    Text("Agent: \(agent.label)").fontWeight(.medium).lineLimit(1).help(agent.label)
-                    Spacer(minLength: 0)
-                }
-                .font(.system(size: 12 * k)).padding(.horizontal, 14).frame(minHeight: 34)
-                .background(Chrome.tabHover)
+                bar(back: "Back to Main", title: "Agent: \(agent.label)", scale: k)
             }
             if let key = TranscriptKey(thread: thread, agent: agent) {
                 ChatMessages(key: key).id(key)
@@ -35,7 +25,7 @@ struct ThreadChat: View {
             VStack(spacing: 0) {
                 ThreadBanners(thread: thread)
                 if thread.waitsInTerminal(hasPermission: store.state.pendingPermission(forThread: thread.id) != nil) {
-                    Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot, title: "Claude is waiting for you") {
+                    Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot, title: "\(thread.agentName) is waiting for you") {
                         Button("Show Terminal") { model.showTerminal(thread.id) }.buttonStyle(SecondaryButtonStyle())
                     }
                     .padding(.horizontal, 10).padding(.top, 8)
@@ -53,6 +43,20 @@ struct ThreadChat: View {
         .clipShape(.rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
         .padding(.horizontal, 6).padding(.top, 2).padding(.bottom, 6)
+    }
+
+    /// Over a chat that is only to read: the way back, and what it is.
+    private func bar(back: String, title: String, scale k: CGFloat) -> some View {
+        HStack(spacing: 10) {
+            Button { model.showChat(thread) } label: { Label(back, systemImage: "chevron.left") }
+                .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink).fixedSize()
+                .accessibilityIdentifier("chat.back")
+            Divider().frame(height: 14)
+            Text(title).fontWeight(.medium).lineLimit(1).help(title)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12 * k)).padding(.horizontal, 14).frame(minHeight: 34)
+        .background(Chrome.tabHover)
     }
 }
 
@@ -540,7 +544,7 @@ private struct ChatQueue: View {
                         Button("Send now") { draft.stop(in: model) }
                             .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
                             .disabled(draft.stopping)
-                            .help("Stop what Claude is doing, so it reads this now")
+                            .help("Stop what \(model.store.thread(draft.threadId)?.agentName ?? CodingAgent.name(nil)) is doing, so it reads this now")
                             .accessibilityIdentifier("chat.sendNow")
                     }
                 }

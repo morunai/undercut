@@ -9,7 +9,8 @@ struct ModelPill: View {
     @State private var hover = false
 
     var body: some View {
-        if let line = model.store.state.statusline(threadId), let name = line.model {
+        if let line = model.store.state.statusline(threadId), let name = line.model,
+           model.store.thread(threadId).map({ model.supports(.model, $0) }) ?? true {
             Button { isOpen.toggle() } label: {
                 HStack(spacing: 5) {
                     Text(ModelChoice.short(name)).foregroundStyle(Chrome.textSecondary)
@@ -54,7 +55,10 @@ private struct ModelPanel: View {
             guard choice == nil else { return }
             let old = model.remote.map { "Update \(Brand.name) on \($0.name) to choose the model from here." }
                 ?? "Restart \(Brand.name)'s service in Settings to choose the model from here."
-            let choice = ModelChoice(list: { [api = model.api] in try await api.listModels() },
+            let choice = ModelChoice(list: { [api = model.api, store = model.store] in
+                                         // Another agent's are its own; Claude's are the same for every thread.
+                                         try await api.listModels(threadId: store.thread(threadId)?.otherAgent == nil ? nil : threadId)
+                                     },
                                      set: { [api = model.api] in try await api.setModel(threadId: threadId, $0.request(confirmed: $1)) },
                                      current: { [store = model.store] in store.state.statusline(threadId) }, tooOld: old)
             self.choice = choice
