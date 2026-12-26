@@ -44,7 +44,7 @@ struct UsagePanel: View {
         TimelineView(.aligned(every: 30)) { _ in
             let now = Date.now
             let limits = model.store.state.accountLimits(now: now)
-            UsageLimitsView(fiveHour: limits.fiveHour, sevenDay: limits.sevenDay, now: now)
+            UsageLimitsView(fiveHour: limits.fiveHour, sevenDay: limits.sevenDay, others: model.store.state.agentLimits(now: now), now: now)
         }
     }
 }
@@ -52,12 +52,15 @@ struct UsagePanel: View {
 struct UsageLimitsView: View {
     var fiveHour: LimitWindow?
     var sevenDay: LimitWindow?
+    /// Accounts of other agents, each in a block of its own.
+    var others: [AgentLimits] = []
     var now: Date
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Usage").font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
                 .accessibilityAddTraits(.isHeader)
+            if !others.isEmpty { heading(CodingAgent.claude) }
             if fiveHour == nil, sevenDay == nil {
                 Text("No limits reported yet. Claude reports them with its next reply, for sessions signed in with a Claude plan.")
                     .font(.system(size: 12)).foregroundStyle(Chrome.textSecondary)
@@ -65,17 +68,37 @@ struct UsageLimitsView: View {
             } else {
                 UsageLimitRow(name: "5-hour limit", window: fiveHour, length: UsagePace.fiveHours, now: now)
                 UsageLimitRow(name: "Weekly limit", window: sevenDay, length: UsagePace.sevenDays, now: now)
-                // The older of the two: neither figure is newer than this line says.
-                if let oldest = [fiveHour, sevenDay].compactMap({ $0 }).min(by: { $0.updatedAt < $1.updatedAt }) {
-                    let stale = UsagePace.isStale(oldest, now: now)
-                    Text(UsagePace.age(oldest, now: now) + (stale ? ". Claude reports usage with each reply." : ""))
-                        .font(.system(size: 11)).foregroundStyle(stale ? Color.ccxMeterWarn : Chrome.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                age([fiveHour, sevenDay].compactMap { $0 }, agent: CodingAgent.name(nil))
+            }
+            ForEach(others) { other in
+                Divider()
+                heading(other.agent)
+                ForEach(other.windows) { UsageLimitRow(name: $0.name, window: $0.limit, length: $0.length, now: now) }
+                age(other.windows.map(\.limit), agent: CodingAgent.name(other.agent))
             }
         }
         .padding(16)
         .frame(width: 320, alignment: .leading)
+    }
+
+    private func heading(_ agent: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: CodingAgent.symbol(agent)).font(.system(size: agent == CodingAgent.claude ? 11 : 9, weight: .semibold)).frame(width: 14)
+            Text(CodingAgent.name(agent)).font(.system(size: 12, weight: .semibold))
+        }
+        .foregroundStyle(Chrome.textSecondary)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// The oldest of them: no figure is newer than this line says.
+    @ViewBuilder private func age(_ windows: [LimitWindow], agent: String) -> some View {
+        if let oldest = windows.min(by: { $0.updatedAt < $1.updatedAt }) {
+            let stale = UsagePace.isStale(oldest, now: now)
+            Text(UsagePace.age(oldest, now: now) + (stale ? ". \(agent) reports usage with each reply." : ""))
+                .font(.system(size: 11)).foregroundStyle(stale ? Color.ccxMeterWarn : Chrome.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
