@@ -137,6 +137,8 @@ struct ChatTranscriptView: View {
             .animation(.snappy(duration: 0.2), value: atBottom)
         }
         .environment(\.mediaThread, (threadId: threadId, agentId: agentId))
+        // Without rows it is as narrow as nothing, and so would be what lies over it.
+        .frame(maxWidth: .infinity)
         .overlay {
             if pendingAgent {
                 ContentUnavailableView {
