@@ -163,6 +163,7 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
   test.concurrent("[chat] commands, a failed one, a patch, a tool of ccx, a plan", async () => {
     const t = await on.open();
     await t.turn('run echo it\\\'s "fine"; exit 3');
+    expect((await t.now()).title).toStartWith("run echo");
     await t.turn("patch");
     await t.turn('tool mcp__ccx/set_status_note {"note":"halfway"}');
     await t.turn("pp");
@@ -178,7 +179,7 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
     // Another agent reads it as any other thread.
     const reader = await on.open();
     await reader.turn(`tool mcp__ccx/read_threads {"threads":["${t.id}"]}`);
-    expect(outline(await reader.chat())[2]).toContain("exit 3");
+    expect(outline(await reader.chat())[2]).toContain("# Test plan");
   });
 
   test.concurrent("[chat] a reply shows while it is written, and is the same message when it is done", async () => {
@@ -287,6 +288,13 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
     await t.is("exited");
     expect(await t.send("good morning")).toMatchObject({ delivery: "launched" });
     await on.read("good morning");
+    await until(
+      async () =>
+        outline(await t.chat())
+          .at(-1)
+          ?.includes("good morning"),
+      "its answer in the chat",
+    );
     await t.is("idle");
     expect(outline(await t.chat()).filter((l) => l.startsWith(">"))).toEqual(["> right away", "> good morning"]);
     const copy = join(on.env.CCX_HOME, "codex/history", (await t.now()).activeSessionId as string);
@@ -331,6 +339,40 @@ describe.skipIf(!codex)("a Codex that was not followed all the time", () => {
     }
   });
 
+  test("asked while the daemon is away, and a server that dies: the thread says so, and opens again", async () => {
+    const on = await startRealCodex(codex, "codex-lost");
+    try {
+      const t = await on.open();
+      await t.turn("one");
+      await t.send("esc echo away");
+      await t.is("needs_input");
+      await on.stopDaemon();
+      await on.start();
+      await until(async () => (await t.now()).pendingInput?.text === "Bash: echo away", "what is asked", 5000);
+      expect((await t.now()).status).toBe("needs_input");
+      t.type("y");
+      await t.is("idle");
+
+      await t.send("slow 9 cut");
+      await t.is("working");
+      await until(async () => outline(await t.chat()).at(-1) === "> slow 9 cut", "the prompt in the chat");
+      process.kill(on.serverPid(t.id) as number, "SIGKILL");
+      await t.is("needs_input", 8000);
+      expect((await t.now()).pendingInput?.text).toContain("open the thread again");
+      t.key("C-c");
+      await Bun.sleep(300);
+      t.key("C-c");
+      await t.is("exited");
+      expect((await t.now()).pendingInput).toBeUndefined();
+      await on.api("POST", `/v1/threads/${t.id}/open`);
+      await t.turn("two");
+      const said = outline(await t.chat()).filter((l) => l.startsWith(">"));
+      expect(said).toEqual(["> one", "> esc echo away", "> slow 9 cut", expect.any(String), "> two"]);
+    } finally {
+      await on.close();
+    }
+  });
+
   test("bug 26: a question before anything else: the thread waits for the user, then its prompt runs", async () => {
     const on = await startRealCodex(codex, "codex-asks", { trusted: false });
     try {
@@ -342,7 +384,7 @@ describe.skipIf(!codex)("a Codex that was not followed all the time", () => {
       expect(refused.httpStatus).toBe(409);
       expect(refused.error?.message).toContain("waiting for an answer");
       t.key("Enter");
-      await on.read("after the question");
+      await until(async () => (await t.chat()).length === 2, "the prompt and its answer in the chat");
       await t.is("idle");
       expect((await t.now()).pendingInput).toBeUndefined();
       expect(outline(await t.chat())[0]).toBe("> after the question");
