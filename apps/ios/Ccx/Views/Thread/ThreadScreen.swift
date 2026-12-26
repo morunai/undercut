@@ -29,6 +29,7 @@ struct ThreadScreen: View {
     @State private var auxTerminal: AuxTerminal?
     @State private var openingTerminal = false
     @State private var forking = false
+    @State private var handingOver: HandoffTarget?
 
     var body: some View {
         Group {
@@ -58,7 +59,12 @@ struct ThreadScreen: View {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             sheet = opened
         })
+        .environment(\.openHandoff, { target in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            handingOver = target
+        })
         .sheet(item: $sheet) { ChatSheetHost(root: $0) }
+        .sheet(item: $handingOver) { HandoffSheet(target: $0) }
         .manageActions(renaming: $renaming, deleting: $deleting) { _ in
             if router.path.last == .thread(threadId) { router.path.removeLast() }
         }
@@ -67,14 +73,24 @@ struct ThreadScreen: View {
         // Opened from a notification while something lies over it: show what it is about.
         .onChange(of: router.arrivals) {
             (sheet, laneTerminal, renaming, deleting) = (nil, nil, nil, nil)
-            (showTerminals, auxTerminal) = (false, nil)
+            (showTerminals, auxTerminal, handingOver) = (false, nil, nil)
             if let t = store.state.thread(threadId), t.status == .needsInput { tab = .chat }
+            takeHandoff()
         }
+    }
+
+    /// "Continue in Codex…" was tapped in a notification.
+    private func takeHandoff() {
+        guard let agent = router.pendingHandoff else { return }
+        router.pendingHandoff = nil
+        handingOver = HandoffTarget(threadId: threadId, to: agent)
     }
 
     private func content(_ thread: CcxThread) -> some View {
         let _ = applyDefaultTab(thread)
-        let statusline = store.state.statusline(thread.id)
+        let statusline = store.statusline(thread.id)
+        let hasLimits = thread.otherAgent.map { agent in store.state.agentLimits(now: .now).contains { $0.agent == agent } }
+            ?? (store.state.accountLimits(now: .now) != (nil, nil))
         let agents = store.stripAgents(threadId: thread.id)
         return Group {
             switch tab {
@@ -100,7 +116,7 @@ struct ThreadScreen: View {
                     Menu { titleMenu(thread) } label: {
                         HStack(spacing: CCXSpace.s6) {
                             if store.isWorking(thread.id), !store.isOffline {
-                                ClaudeSpark(size: 15, relativeTo: .headline).frame(width: 18).transition(.opacity)
+                                WorkingMark(agent: thread.otherAgent, size: 15, relativeTo: .headline).frame(width: 18).transition(.opacity)
                             } else {
                                 ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 13, box: 18, color: .ccxTextSecondary)
                             }
@@ -122,8 +138,20 @@ struct ThreadScreen: View {
                     .accessibilityValue(thread.status.rawValue)
                     .accessibilityIdentifier("thread.title")
                     let branch = ownBranch(thread), pullRequests = store.state.pullRequests(thread.id)
-                    if branch != nil || !pullRequests.isEmpty {
+                    if branch != nil || !pullRequests.isEmpty || thread.otherAgent != nil {
                         HStack(spacing: CCXSpace.s6) {
+                            if let agent = thread.otherAgent {
+                                HStack(spacing: 3) {
+                                    AgentMark(agent: agent)
+                                    Text(CodingAgent.name(agent))
+                                }
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Color.ccxTextSecondary)
+                                .fixedSize()
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("Runs \(CodingAgent.name(agent))")
+                                .accessibilityIdentifier("thread.agent")
+                            }
                             // The worktree's branch, live (Claude may rename it): only for threads with a folder of their own.
                             if let branch {
                                 HStack(spacing: 3) {
@@ -168,7 +196,7 @@ struct ThreadScreen: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if statusline?.contextTokens != nil || statusline?.contextPct != nil || store.state.accountLimits(now: .now) != (nil, nil) {
+                    if statusline?.contextTokens != nil || statusline?.contextPct != nil || hasLimits {
                         Button("Usage", systemImage: "gauge.with.dots.needle.33percent") { sheet = .usage(threadId: thread.id) }
                             .accessibilityIdentifier("thread.usage")
                     }
@@ -192,7 +220,8 @@ struct ThreadScreen: View {
                             }
                         }
                     }
-                    if thread.canFork == true {
+                    HandoffMenuItems(thread: thread) { handingOver = $0 }
+                    if thread.canFork == true, store.supports(.fork, thread) {
                         // Hidden until there is a conversation to fork (QA Q6).
                         Button("Fork Conversation", systemImage: "arrow.turn.down.right") {
                             forking = true
@@ -242,7 +271,7 @@ struct ThreadScreen: View {
     /// Claude's own terminal first, then the shells beside it with what they do, and a new one.
     @ViewBuilder private func terminalMenu(_ thread: CcxThread) -> some View {
         Button { withAnimation(.snappy) { tab = .terminal } } label: {
-            Label(thread.kind == .terminal ? "Terminal" : "Claude's Terminal", systemImage: "apple.terminal")
+            Label(thread.kind == .terminal ? "Terminal" : "\(thread.agentName)'s Terminal", systemImage: "apple.terminal")
             if let folder = thread.workingDirectory { Text(Format.shortPath(folder)) }
         }
         .accessibilityIdentifier("thread.toggleTerminal")
@@ -313,6 +342,7 @@ struct ThreadScreen: View {
     }
 
     private func consumeDeepLink() {
+        takeHandoff()
         if router.pendingSheet == "terminals" {
             router.pendingSheet = nil
             showTerminals = true

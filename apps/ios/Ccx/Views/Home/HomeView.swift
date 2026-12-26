@@ -18,6 +18,7 @@ struct HomeView: View {
     @State private var openLane: Lane?
     @State private var showsUsage = false
     @State private var addsProject = false
+    @State private var handingOver: HandoffTarget?
     @State private var filter: ThreadFilter = .all
     @State private var query = ""
 
@@ -78,7 +79,7 @@ struct HomeView: View {
             .onChange(of: router.arrivals) {
                 (renaming, deleting, creating, nesting) = (nil, nil, nil, nil)
                 (changingIcon, regrouping, newGroupIn, deletingGroup, openLane) = (nil, nil, nil, nil, nil)
-                showsUsage = false
+                (showsUsage, handingOver) = (false, nil)
             }
             .onAppear {
                 if let f = router.pendingFilter {
@@ -256,6 +257,7 @@ struct HomeView: View {
                         Task { await store.moveThread(thread.id, under: nil) }
                     }
                 }
+                HandoffMenuItems(thread: thread) { handingOver = $0 }
                 Button("Nest Under…", systemImage: "arrow.turn.down.right") { nesting = thread }
                 Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .thread(id: thread.id, title: thread.title) }.tint(.red)
             }
@@ -330,7 +332,7 @@ struct HomeView: View {
 
     private var sheets: HomeSheets {
         HomeSheets(renaming: $renaming, deleting: $deleting, creating: $creating, nesting: $nesting, changingIcon: $changingIcon,
-                   regrouping: $regrouping, newGroupIn: $newGroupIn, deletingGroup: $deletingGroup, openLane: $openLane, showsUsage: $showsUsage, addsProject: $addsProject)
+                   regrouping: $regrouping, newGroupIn: $newGroupIn, deletingGroup: $deletingGroup, openLane: $openLane, showsUsage: $showsUsage, addsProject: $addsProject, handingOver: $handingOver)
     }
 }
 
@@ -349,6 +351,7 @@ private struct HomeSheets: ViewModifier {
     @Binding var openLane: Lane?
     @Binding var showsUsage: Bool
     @Binding var addsProject: Bool
+    @Binding var handingOver: HandoffTarget?
 
     func body(content: Content) -> some View {
         content
@@ -365,6 +368,11 @@ private struct HomeSheets: ViewModifier {
                 }
             }
             .sheet(item: $newGroupIn) { NewGroupSheet(projectId: $0.id) }
+            .sheet(item: $handingOver) { target in
+                HandoffSheet(target: target) {
+                    if let thread = store.state.thread(target.threadId) { router.openThread(thread.id, projectId: thread.projectID) }
+                }
+            }
             .sheet(isPresented: $showsUsage) { AccountUsageSheet() }
             .sheet(isPresented: $addsProject) {
                 AddProjectSheet { project in

@@ -10,6 +10,8 @@ struct ChatTranscriptView: View {
     @Environment(\.openChatSheet) private var openSheet
     let threadId: String
     let agentId: String?
+    /// An earlier session of the thread, to read.
+    var sessionId: String?
     /// A subagent row exists but its transcript does not yet (patterns §8 "pending").
     var pendingAgent = false
     /// Counts the prompts sent from here: each one brings the end, with the user's message, into view.
@@ -29,9 +31,12 @@ struct ChatTranscriptView: View {
     /// The last row when the reader left the end.
     @State private var lastSeen: String?
 
+    private var key: TranscriptKey { TranscriptKey(threadId: threadId, agentId: agentId, sessionId: sessionId) }
+
     var body: some View {
-        let feed = store.feed(threadId: threadId, agentId: agentId)
-        let working = agentId != nil || running.isOpen(store.isTurnOpen(threadId), atEnd: atBottom)
+        let key = key
+        let feed = store.feed(key)
+        let working = agentId != nil || (key.isMain && running.isOpen(store.isTurnOpen(threadId), atEnd: atBottom))
         let rows = TurnFold.rows(feed.rows, working: working, open: folds.ids)
         ScrollViewReader { proxy in
             ScrollView {
@@ -46,21 +51,21 @@ struct ChatTranscriptView: View {
                             .onReach(window) { addEarlier(above: shown.first?.id, proxy) }
                     } else if feed.hasOlder {
                         // Everything held is shown: fetch the page before it from the daemon.
-                        EarlierMessages(feed: feed, threadId: threadId, agentId: agentId, isAtEnd: { follower.follows }) { wasAtEnd in
+                        EarlierMessages(feed: feed, key: key, isAtEnd: { follower.follows }) { wasAtEnd in
                             addEarlier(above: shown.first?.id, proxy)
                             if wasAtEnd, !router.chatStartsAtTop { goToEnd(animated: false) }
                         }
                     }
                     let lastId = rows.last?.id
                     let tight = ChatItem.tightRows(shown)
-                    let key = TranscriptKey(threadId: threadId, agentId: agentId)
+                    let limit = key.isMain && !working ? rows.last { $0.role != .other }.flatMap { $0.role == .error ? $0.id : nil } : nil
                     let unfinished = ChatItem.unfinished(rows, turnOpen: store.isTurnOpen(key))
                     ForEach(shown) { row in
-                        ChatRow(row: row, key: key, isLast: row.id == lastId, isRunning: unfinished.contains(row.id), folds: folds)
+                        ChatRow(row: row, key: key, isLast: row.id == lastId, isRunning: unfinished.contains(row.id), isLastWord: row.id == limit, folds: folds)
                             // Activity lines in a run read as one block, not as paragraphs.
                             .padding(.top, tight.contains(row.id) ? ChatStyle.activitySpacing - ChatStyle.rowSpacing : 0)
                     }
-                    if agentId == nil {
+                    if key.isMain {
                         LiveReplyRow(feed: feed)
                         TranscriptTail(threadId: threadId)
                         QueuedPrompts(feed: feed, threadId: threadId)
@@ -126,7 +131,7 @@ struct ChatTranscriptView: View {
             }
             .overlay(alignment: .bottom) {
                 if !atBottom && !feed.rows.isEmpty {
-                    JumpButton(threadId: agentId == nil ? threadId : nil, hasNew: feed.rows.last?.id != lastSeen,
+                    JumpButton(threadId: key.isMain ? threadId : nil, hasNew: feed.rows.last?.id != lastSeen,
                                queued: feed.queued.count) {
                         goToEnd(animated: true)
                     }
@@ -136,7 +141,7 @@ struct ChatTranscriptView: View {
             }
             .animation(.snappy(duration: 0.2), value: atBottom)
         }
-        .environment(\.mediaThread, (threadId: threadId, agentId: agentId))
+        .environment(\.mediaThread, key)
         // Without rows it is as narrow as nothing, and so would be what lies over it.
         .frame(maxWidth: .infinity)
         .overlay {
@@ -148,6 +153,11 @@ struct ChatTranscriptView: View {
                 }
             } else if feed.rows.isEmpty, feed.load != .loaded {
                 if feed.load == .loading { SlowProgress() } else { loadFailed }
+            } else if feed.rows.isEmpty, feed.outgoing.isEmpty, key.isMain, let thread = store.state.thread(threadId),
+                      let handoff = thread.handoff, handoff.to == thread.agentId {
+                HandedOver(thread: thread, handoff: handoff)
+            } else if feed.rows.isEmpty, feed.outgoing.isEmpty, sessionId != nil {
+                ContentUnavailableView("No messages", systemImage: "text.bubble")
             } else if feed.rows.isEmpty, feed.outgoing.isEmpty, store.hasLoaded {
                 let program = agentId == nil ? store.state.thread(threadId).flatMap(ShellState.program) : nil
                 let ended = agentId == nil && [.exited, .failed].contains(store.state.thread(threadId)?.status)
@@ -161,11 +171,11 @@ struct ChatTranscriptView: View {
         }
         // Reload after every reconnect: transcript events may have been missed while offline.
         .opensLinks(threadId: threadId)
-        .task(id: TranscriptLoad(key: TranscriptKey(threadId: threadId, agentId: agentId), epoch: store.connectionEpoch)) {
+        .task(id: TranscriptLoad(key: key, epoch: store.connectionEpoch)) {
             guard !pendingAgent else { return }
-            await store.loadTranscript(threadId: threadId, agentId: agentId)
+            await store.loadTranscript(key)
         }
-        .showsTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
+        .showsTranscript(key)
     }
 
     /// The last `count` rows counted as if every turn were folded, with the open ones unfolded: opening a turn's work does
@@ -210,7 +220,7 @@ struct ChatTranscriptView: View {
         ContentUnavailableView {
             Label("Couldn't load the messages", systemImage: "wifi.exclamationmark")
         } actions: {
-            Button("Try Again") { Task { await store.loadTranscript(threadId: threadId, agentId: agentId) } }
+            Button("Try Again") { Task { await store.loadTranscript(key) } }
                 .buttonStyle(.glass)
                 .accessibilityIdentifier("chat.retry")
         }
@@ -218,7 +228,7 @@ struct ChatTranscriptView: View {
 
     /// `-ccxSheet tool|steps|agent|background|usage` (screenshots, UI tests).
     private func openDeepLinkedSheet(_ feed: TranscriptFeed) {
-        guard agentId == nil, let which = router.pendingSheet else { return }
+        guard key.isMain, let which = router.pendingSheet else { return }
         router.pendingSheet = nil
         let key = TranscriptKey(threadId: threadId, agentId: nil)
         // "tool", "tool2" (the second one), "steps", "agent", "background".
@@ -358,8 +368,7 @@ private struct SlowProgress: View {
 private struct EarlierMessages: View {
     @Environment(AppStore.self) private var store
     let feed: TranscriptFeed
-    let threadId: String
-    let agentId: String?
+    let key: TranscriptKey
     let isAtEnd: () -> Bool
     /// With what `isAtEnd` said before.
     let loaded: (Bool) -> Void
@@ -383,7 +392,7 @@ private struct EarlierMessages: View {
                     .accessibilityIdentifier("chat.loadingOlder")
                     .onReach(page) {
                         let wasAtEnd = isAtEnd()
-                        await store.loadOlder(threadId: threadId, agentId: agentId)
+                        await store.loadOlder(key)
                         if feed.olderCursor != page.cursor { loaded(wasAtEnd) } else if !Task.isCancelled { failed = true }
                     }
             }
@@ -431,7 +440,7 @@ private struct JumpButton: View {
         } label: {
             HStack(spacing: CCXSpace.s8) {
                 if works, let threadId {
-                    WorkingLine(startedAt: store.turnStarted(threadId), font: ChatStyle.meta.weight(.medium))
+                    WorkingLine(startedAt: store.turnStarted(threadId), agent: store.state.thread(threadId)?.otherAgent, font: ChatStyle.meta.weight(.medium))
                     if queued > 0 {
                         Text("\(queued) queued").font(ChatStyle.meta).foregroundStyle(ChatStyle.muted).lineLimit(1)
                     }
@@ -453,7 +462,7 @@ private struct JumpButton: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("Scroll to bottom")
-        .accessibilityValue(works ? "Claude is working" + (queued > 0 ? ", \(queued) queued" : "") : hasNew ? "New messages" : "")
+        .accessibilityValue(works ? "\(threadId.flatMap(store.state.thread)?.agentName ?? CodingAgent.name(nil)) is working" + (queued > 0 ? ", \(queued) queued" : "") : hasNew ? "New messages" : "")
         .accessibilityIdentifier("chat.scrollToBottom")
     }
 }
@@ -468,10 +477,14 @@ private struct ChatRow: View {
     var isLast = false
     /// Its last call has no result yet and can still get one.
     var isRunning = false
+    /// The conversation ended with it.
+    var isLastWord = false
     let folds: OpenFolds
 
     var body: some View {
         switch row.item {
+        case .user(let m) where m.handoff != nil:
+            if let handoff = m.handoff { HandoffRow(key: key, message: m, handoff: handoff) }
         case .user(let m): UserBubble(message: m, folds: folds)
         case .assistant(let m): AssistantText(message: m)
         case .thinking(let m): ActivityLine(title: ChatItem.thoughtTitle([row.item]) ?? "Thought", symbol: "lightbulb", running: false,
@@ -493,12 +506,12 @@ private struct ChatRow: View {
         case .sentFiles(let m): SentFilesView(use: m)
         case .plan(let use, let result): PlanCard(plan: ChatPlan(use: use, result: result), id: row.id, folds: folds)
         case .error(let m):
-            if let error = m.chatError { ChatErrorCard(error: error, threadId: key.threadId) }
+            if let error = m.chatError { ChatErrorCard(error: error, session: m.sessionID, key: key, isLastWord: isLastWord) }
         case .fold(let fold): FoldRow(fold: fold) { withAnimation(.snappy) { folds.toggle(fold) } }
         case .timestamp(_, let date): TimestampRow(date: date)
         case .turnActions(_, let text, let date):
             // The turn still running has no actions yet.
-            if !(isLast && key.agentId == nil && store.state.thread(key.threadId)?.status == .working) {
+            if !(isLast && key.isMain && store.state.thread(key.threadId)?.status == .working) {
                 TurnActions(text: text, date: date)
             }
         case .note(let m):
@@ -805,18 +818,35 @@ private struct SentFileChips: View {
 }
 
 private struct ChatErrorCard: View {
+    @Environment(AppStore.self) private var store
     @Environment(\.openChatSheet) private var open
+    @Environment(\.openHandoff) private var openHandoff
     let error: ChatError
-    let threadId: String
+    let session: String
+    let key: TranscriptKey
+    let isLastWord: Bool
+    private var threadId: String { key.threadId }
 
     var body: some View {
+        let thread = store.state.thread(threadId)
+        // An earlier conversation can be another agent's.
+        let agent = store.state.session(session).map { CodingAgent.name($0.agent) } ?? thread?.agentName ?? CodingAgent.name(nil)
+        // Out of usage, and nothing said since: another agent can go on.
+        let others = error.isUsageLimit && isLastWord ? thread.map(store.handoffTargets)?.filter(\.ready) ?? [] : []
         let tint = error.isUsageLimit ? CCXStatus.needsInput.fg : CCXStatus.failed.fg
         VStack(alignment: .leading, spacing: CCXSpace.s4) {
-            Label(error.title, systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
+            Label(error.title(agent: agent), systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
             SelfClamped(height: 132, isLong: error.text.count > 600) {
                 Text(error.text).foregroundStyle(Color.ccxTextSecondary).frame(maxWidth: .infinity, alignment: .leading)
             }
-            if error.isUsageLimit {
+            if !others.isEmpty {
+                // Beside each other where they fit whole.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: CCXSpace.s8) { goOn(others) }
+                    VStack(alignment: .leading, spacing: CCXSpace.s8) { goOn(others) }
+                }
+                .padding(.top, CCXSpace.s8)
+            } else if error.isUsageLimit, key.sessionId == nil {
                 Button("Show Usage") { open(.usage(threadId: threadId)) }
                     .buttonStyle(.bordered)
                     .tint(Color.ccxTextPrimary)
@@ -833,6 +863,18 @@ private struct ChatErrorCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.error")
+    }
+
+    @ViewBuilder private func goOn(_ others: [AgentInfo]) -> some View {
+        ForEach(others, id: \.id) { agent in
+            Button("Continue in \(agent.name)…") { openHandoff(HandoffTarget(threadId: threadId, to: agent.id)) }
+                .buttonStyle(.primaryAction)
+                .disabled(store.isOffline)
+                .accessibilityIdentifier("chat.handoff.\(agent.id)")
+        }
+        Button("Show Usage") { open(.usage(threadId: threadId)) }
+            .buttonStyle(.quietAction)
+            .accessibilityIdentifier("chat.usage")
     }
 }
 
@@ -990,6 +1032,103 @@ private struct BoundaryDivider: View {
     }
 }
 
+// MARK: - Handoff
+
+extension EnvironmentValues {
+    /// Opens the sheet that asks about giving a thread to another agent.
+    @Entry var openHandoff: (HandoffTarget) -> Void = { _ in }
+}
+
+/// "Show earlier conversation with Claude": opens the session before a handoff in a sheet.
+private struct EarlierLink: View {
+    @Environment(\.openChatSheet) private var open
+    let threadId: String
+    let session: String
+    let agent: String
+
+    var body: some View {
+        Button("Show earlier conversation with \(agent)") { open(.earlier(threadId: threadId, sessionId: session, agent: agent)) }
+            .buttonStyle(.plain)
+            .font(ChatStyle.meta.weight(.medium))
+            .foregroundStyle(Color.ccxTextLink)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, minHeight: Metrics.minTap)
+            .contentShape(.rect)
+            .accessibilityIdentifier("chat.earlier")
+    }
+}
+
+/// "Claude → Codex": another agent took over here. Below the line what it was given, a tap away.
+private struct HandoffRow: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.openChatSheet) private var open
+    let key: TranscriptKey
+    let message: TranscriptMessage
+    let handoff: ChatHandoff
+
+    var body: some View {
+        let session = store.state.session(message.sessionID), thread = store.state.thread(key.threadId)
+        let to = CodingAgent.name(session == nil ? thread?.agent : session?.agent)
+        // The daemon names the session before it; a new session may not have arrived yet.
+        let before = session?.handoffFrom ?? (thread?.handoff?.to == thread?.agentId ? thread?.handoff?.sessionID : nil)
+        VStack(spacing: CCXSpace.s12) {
+            if let before, before != message.sessionID { EarlierLink(threadId: key.threadId, session: before, agent: handoff.from) }
+            HStack(spacing: CCXSpace.s10) {
+                Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
+                HStack(spacing: CCXSpace.s6) {
+                    Text(handoff.from)
+                    Image(systemName: "arrow.right").imageScale(.small).foregroundStyle(ChatStyle.muted)
+                    Text(to)
+                }
+                .font(ChatStyle.meta.weight(.medium))
+                .foregroundStyle(Color.ccxTextSecondary)
+                .layoutPriority(1)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(handoff.from) handed over to \(to)")
+                .accessibilityIdentifier("chat.handoff")
+                Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
+            }
+            Button { open(.handoff(key, uuid: message.uuid, to: to)) } label: {
+                HStack(spacing: CCXSpace.s10) {
+                    Image(systemName: "doc.text").foregroundStyle(ChatStyle.muted)
+                    Text("What \(to) was given").foregroundStyle(Color.ccxTextSecondary).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(ChatStyle.muted)
+                }
+                .font(ChatStyle.activity)
+                .padding(.horizontal, CCXSpace.s16)
+                .padding(.vertical, CCXSpace.s8)
+                .frame(minHeight: Metrics.minTap)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .well()
+            .accessibilityIdentifier("chat.handoffText")
+        }
+    }
+}
+
+/// The agent that took over has said nothing yet; what came before is one tap away.
+private struct HandedOver: View {
+    let thread: CcxThread
+    let handoff: ThreadHandoff
+
+    var body: some View {
+        VStack(spacing: CCXSpace.s8) {
+            HStack(spacing: CCXSpace.s8) {
+                if thread.isHandingOver { ProgressView().controlSize(.small) }
+                Text(thread.isHandingOver ? "Handing over to \(thread.agentName)…" : "No messages yet.")
+                    .font(ChatStyle.activity)
+                    .foregroundStyle(Color.ccxTextSecondary)
+            }
+            EarlierLink(threadId: thread.id, session: handoff.sessionID, agent: CodingAgent.name(handoff.from))
+        }
+        .padding(ChatStyle.margin)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.handedOver")
+    }
+}
+
 // MARK: - Tail: working indicator + background tasks
 
 /// The end of the main transcript: "✻ Working for 3m 22s" and "1 task running ›". What a turn took is on its fold.
@@ -1014,7 +1153,7 @@ private struct TranscriptTail: View {
                     .foregroundStyle(ChatStyle.muted)
                     .accessibilityIdentifier("chat.wasWorking")
             } else if working {
-                WorkingLine(startedAt: store.turnStarted(threadId), stopping: stopping)
+                WorkingLine(startedAt: store.turnStarted(threadId), agent: store.state.thread(threadId)?.otherAgent, stopping: stopping)
             }
             if running > 0 {
                 ActivityLine(title: running == 1 ? "1 task running" : "\(running) tasks running", symbol: "square.stack.3d.up", running: false,
@@ -1039,6 +1178,7 @@ private struct TranscriptTail: View {
 extension AppStore {
     /// Whether the last turn of a transcript goes on. A subagent works as long as it lives.
     func isTurnOpen(_ key: TranscriptKey) -> Bool {
+        guard key.sessionId == nil else { return false }
         guard let agentId = key.agentId else { return isTurnOpen(key.threadId) }
         let runs = state.agents(forThread: key.threadId).filter { $0.agentID == agentId }
         return runs.isEmpty ? isTurnOpen(key.threadId) : runs.contains(where: \.isLive)
@@ -1054,12 +1194,14 @@ extension AppStore {
 /// "✻ Working for 3m 22s", the glyph turning like the TUI's.
 struct WorkingLine: View {
     let startedAt: Date?
+    /// `CcxThread.otherAgent`.
+    var agent: String?
     var stopping = false
     var font = ChatStyle.activity
 
     var body: some View {
         HStack(spacing: CCXSpace.s8) {
-            ClaudeSpark(size: 16, relativeTo: .subheadline).frame(width: ChatStyle.activityIcon)
+            WorkingMark(agent: agent, size: 16, relativeTo: .subheadline).frame(width: ChatStyle.activityIcon)
             TimelineView(.aligned(every: 1)) { ctx in
                 Text(text(now: ctx.date)).font(font).monospacedDigit().foregroundStyle(ChatStyle.muted).lineLimit(1)
             }

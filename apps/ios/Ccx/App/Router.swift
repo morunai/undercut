@@ -28,6 +28,8 @@ final class Router {
     @ObservationIgnored var tabs: [String: ThreadTab] = [:]
     /// `-ccxSheet`: open a chat sheet once the transcript is loaded.
     var pendingSheet: String?
+    /// The agent the thread just opened is to be given to: its sheet comes up.
+    var pendingHandoff: String?
     let chatStartsAtTop: Bool
     /// `-ccxFilter`: the home list's first triage filter.
     var pendingFilter: ThreadFilter?
@@ -74,9 +76,10 @@ final class Router {
 
     /// From a notification, a fork, the recovery banner. A list narrowed to another project shows all again, so the thread
     /// is on it after going back.
-    func openThread(_ threadId: String, projectId: String) {
+    func openThread(_ threadId: String, projectId: String, handoffTo agent: String? = nil) {
         if let picked = self.projectId, picked != projectId { pick(project: nil) }
         path = [.thread(threadId)]
+        pendingHandoff = agent
         arrivals += 1
     }
 }

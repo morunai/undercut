@@ -32,6 +32,7 @@
 		2D56830DA85CD9EAA411522E /* StatusIndicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D780E8768BE2C2296B88BDE1 /* StatusIndicator.swift */; };
 		2F8E10B053D74A9079E708C4 /* Router.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE108C5AB24492A8B4E91F65 /* Router.swift */; };
 		300D03C16349E74346508902 /* AroundTheChatUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A389AD0C5260D7A78B7638B /* AroundTheChatUITests.swift */; };
+		317FFD6920FCD5C2DF11085C /* HandoffSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3853285C9B81142E24926FBC /* HandoffSheet.swift */; };
 		32085BEE04CF79F66F151A80 /* ChatSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2686482FE3DC035BF4B4B299 /* ChatSheets.swift */; };
 		32145A3B73C69DBA3125E350 /* ShellQuote.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC34FA135120078E394991E /* ShellQuote.swift */; };
 		3291572D9EC2E183EF5FEBE5 /* HitchMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFDDC1AD062C1732B086A995 /* HitchMonitor.swift */; };
@@ -207,6 +208,7 @@
 		356767C0C7E2F1583FFA3B35 /* ThreadRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadRow.swift; sourceTree = "<group>"; };
 		373BC406A9DAA8B62F2B7B15 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
 		378B08A59B04591C14B0650F /* RecoveryBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveryBanner.swift; sourceTree = "<group>"; };
+		3853285C9B81142E24926FBC /* HandoffSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffSheet.swift; sourceTree = "<group>"; };
 		3999FCC973DE565858E25717 /* ThreadIconSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadIconSheet.swift; sourceTree = "<group>"; };
 		3BA3C7DBF818D462B5657F81 /* HomeFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeFeed.swift; sourceTree = "<group>"; };
 		410A47C757AB2D29DDBC3F5E /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pairing.swift; sourceTree = "<group>"; };
@@ -511,6 +513,7 @@
 				6C9AEFA178325B2AEE9D558F /* ChatTranscriptView.swift */,
 				821F4871A6C5C6A20E274A44 /* ComposerArea.swift */,
 				C96FDB84AF73D9B1BE31F6FE /* DiffView.swift */,
+				3853285C9B81142E24926FBC /* HandoffSheet.swift */,
 				EDF61FA6BF467D23B9D31D96 /* LaneTerminalScreen.swift */,
 				FB194962C8BB2C3E645A3877 /* MarkdownBlocks.swift */,
 				15F6031B93B497E5678BB294 /* MarkdownText.swift */,
@@ -798,6 +801,7 @@
 				510AA44DA91BC84E5E480D74 /* GroupPalette.swift in Sources */,
 				4C744E4C9BA3F1B6F4323F17 /* GroupViews.swift in Sources */,
 				E7A6BD340E13EE606E8E92F9 /* HandoffDraft.swift in Sources */,
+				317FFD6920FCD5C2DF11085C /* HandoffSheet.swift in Sources */,
 				3291572D9EC2E183EF5FEBE5 /* HitchMonitor.swift in Sources */,
 				87173344DA55C8A5C8A49F96 /* HomeFeed.swift in Sources */,
 				C90C94EFA4E7F0648663E72D /* HomeView.swift in Sources */,

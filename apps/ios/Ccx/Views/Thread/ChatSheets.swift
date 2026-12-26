@@ -14,6 +14,10 @@ enum ChatSheet: Hashable, Identifiable {
     case thinking(TranscriptKey, uuid: String)
     /// What Claude Code kept of the conversation when it compacted it.
     case summary(TranscriptKey, uuid: String)
+    /// The text another agent was given to go on with the work.
+    case handoff(TranscriptKey, uuid: String, to: String)
+    /// The conversation before a handoff, to read.
+    case earlier(threadId: String, sessionId: String, agent: String)
     case background(threadId: String)
     /// Context window and plan limits ("Usage"), from the statuslines.
     case usage(threadId: String)
@@ -22,8 +26,8 @@ enum ChatSheet: Hashable, Identifiable {
 
     var threadId: String {
         switch self {
-        case .tool(let key, _), .steps(let key, _), .thinking(let key, _), .summary(let key, _): key.threadId
-        case .agent(let id, _), .background(let id), .usage(let id): id
+        case .tool(let key, _), .steps(let key, _), .thinking(let key, _), .summary(let key, _), .handoff(let key, _, _): key.threadId
+        case .earlier(let id, _, _), .agent(let id, _), .background(let id), .usage(let id): id
         }
     }
 
@@ -57,7 +61,9 @@ struct ChatSheetHost: View {
     init(root: ChatSheet) {
         self.root = root
         // Every sheet opens at half height (short lists leave no empty screen); drag up for more.
-        _detent = State(initialValue: .medium)
+        // A whole conversation is read, not looked up.
+        let isConversation = if case .earlier = root { true } else { false }
+        _detent = State(initialValue: isConversation ? .large : .medium)
     }
 
     var body: some View {
@@ -92,6 +98,16 @@ private struct ChatSheetPage: View {
             case .agent(let threadId, let toolUseId): AgentPage(threadId: threadId, toolUseId: toolUseId)
             case .thinking(let key, let uuid): MessagePage(title: "Thinking", key: key, uuid: uuid) { $0.text }
             case .summary(let key, let uuid): MessagePage(title: "Summary", key: key, uuid: uuid) { $0.summary }
+            case .handoff(let key, let uuid, let to): HandoffTextPage(key: key, uuid: uuid, to: to)
+            case .earlier(let threadId, let sessionId, let agent):
+                ChatTranscriptView(threadId: threadId, agentId: nil, sessionId: sessionId)
+                    // As in the chat it was, not raised like the rest of a sheet: a message bubble is lost there.
+                    .environment(\.wellFill, .ccxChatWell)
+                    .background(Color.ccxSurfaceBase)
+                    .toolbarBackground(Color.ccxSurfaceBase, for: .navigationBar)
+                    .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+                    .navigationTitle("Earlier Conversation with \(agent)")
+                    .accessibilityIdentifier("sheet.earlier")
             case .background(let threadId): BackgroundTasksPage(threadId: threadId)
             case .usage(let threadId): UsagePage(threadId: threadId)
             }
@@ -152,7 +168,7 @@ private struct ToolDetailPage: View {
     let useId: String
 
     var body: some View {
-        let feed = store.feed(threadId: key.threadId, agentId: key.agentId)
+        let feed = store.feed(key)
         let call = feed.toolCall(useId: useId)
         ScrollView {
             if let call {
@@ -355,7 +371,7 @@ private struct StepsPage: View {
     let groupId: String?
 
     var body: some View {
-        let feed = store.feed(threadId: key.threadId, agentId: key.agentId)
+        let feed = store.feed(key)
         let items: [ChatItem] = groupId.flatMap { feed.group($0) }
             ?? feed.toolCalls.map { ChatItem.tool(use: $0.use, result: $0.result) }
         let steps = items.filter {
@@ -388,7 +404,7 @@ private struct StepsPage: View {
         }
         .navigationTitle(steps.isEmpty ? "Steps" : ChatItem.activitySummary(items))
         .task(id: TranscriptLoad(key: key, epoch: store.connectionEpoch)) {
-            await store.loadTranscript(threadId: key.threadId, agentId: key.agentId)
+            await store.loadTranscript(key)
         }
         .showsTranscript(key)
         .accessibilityIdentifier("sheet.steps")
@@ -421,7 +437,7 @@ private struct LoadEarlierSteps: View {
         Button {
             loading = true
             Task {
-                await store.loadOlder(threadId: key.threadId, agentId: key.agentId)
+                await store.loadOlder(key)
                 loading = false
             }
         } label: {
@@ -530,7 +546,7 @@ private struct MessagePage: View {
     let part: (TranscriptMessage) -> String?
 
     var body: some View {
-        let message = store.feed(threadId: key.threadId, agentId: key.agentId).message(uuid)
+        let message = store.feed(key).message(uuid)
         let text = message.flatMap(part) ?? ""
         ScrollView {
             VStack(alignment: .leading, spacing: CCXSpace.s8) {
@@ -543,6 +559,29 @@ private struct MessagePage: View {
         }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { CopyButton(text: text) } }
         .navigationTitle(title)
+    }
+}
+
+private struct HandoffTextPage: View {
+    @Environment(AppStore.self) private var store
+    let key: TranscriptKey
+    let uuid: String
+    let to: String
+
+    var body: some View {
+        let message = store.feed(key).message(uuid)
+        let text = message?.handoff?.text ?? ""
+        ScrollView {
+            VStack(alignment: .leading, spacing: CCXSpace.s8) {
+                PlainLongText(text: text)
+                if message?.truncated == true { ShownInPart() }
+            }
+            .padding(.horizontal, CCXSpace.s20)
+            .padding(.vertical, CCXSpace.s8)
+        }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { CopyButton(text: text) } }
+        .navigationTitle("What \(to) Was Given")
+        .accessibilityIdentifier("sheet.handoff")
     }
 }
 
@@ -852,32 +891,37 @@ private struct UsagePage: View {
     let threadId: String
 
     var body: some View {
-        let line = store.state.statusline(threadId)
+        let line = store.statusline(threadId)
+        let thread = store.state.thread(threadId)
         TimelineView(.aligned(every: 30)) { ctx in
             let now = ctx.date
             let lines = store.state.statuslines.values
-            let five = AccountLimits.fiveHour(lines, now: now)
-            let seven = AccountLimits.sevenDay(lines, now: now)
+            // Another agent has an account of its own: Claude's limits say nothing about it.
+            let other = thread?.otherAgent.map { agent in store.state.agentLimits(now: now).first { $0.agent == agent }?.windows ?? [] }
+            let five = other == nil ? AccountLimits.fiveHour(lines, now: now) : nil
+            let seven = other == nil ? AccountLimits.sevenDay(lines, now: now) : nil
+            let hasLimits = five != nil || seven != nil || other?.isEmpty == false
             ScrollView {
                 VStack(alignment: .leading, spacing: CCXSpace.s12) {
-                    if five != nil || seven != nil {
+                    if hasLimits {
                         label("Plan Limits")
+                        ForEach(other ?? []) { meter($0.name, $0.limit.shownPct, caption: reset($0.limit, now: now)) }
                         if let five { meter("Current session", five.shownPct, caption: reset(five, now: now)) }
                         if let seven { meter("Weekly", seven.shownPct, caption: reset(seven, now: now)) }
                     }
                     let hasContext = line.map { $0.contextPct != nil || $0.contextTokens != nil } ?? false
                     if let line, hasContext {
-                        label("This thread").padding(.top, five != nil || seven != nil ? CCXSpace.s12 : 0)
+                        label("This thread").padding(.top, hasLimits ? CCXSpace.s12 : 0)
                         meter("Context window", line.contextPct, caption: ContextWindow.caption(line))
                     }
-                    if five == nil && seven == nil && !hasContext {
-                        Text("Claude reports usage after its next reply.")
+                    if !hasLimits && !hasContext {
+                        Text("\(thread?.agentName ?? CodingAgent.name(nil)) reports usage after its next reply.")
                             .font(ChatStyle.body)
                             .foregroundStyle(ChatStyle.muted)
                             .frame(maxWidth: .infinity)
                             .padding(.top, CCXSpace.s24)
                     }
-                    footer(line, five: five, seven: seven, now: now)
+                    footer(line, limits: [five, seven] + (other ?? []).map(\.limit), now: now)
                 }
                 .padding(.horizontal, CCXSpace.s16)
                 .padding(.top, CCXSpace.s20)
@@ -934,8 +978,8 @@ private struct UsagePage: View {
     }
 
     @ViewBuilder
-    private func footer(_ line: Statusline?, five: LimitWindow?, seven: LimitWindow?, now: Date) -> some View {
-        let updated = [five?.updatedAt, seven?.updatedAt, line.map { Date(timeIntervalSince1970: Double($0.updatedAt) / 1000) }]
+    private func footer(_ line: Statusline?, limits: [LimitWindow?], now: Date) -> some View {
+        let updated = (limits.map { $0?.updatedAt } + [line.map { Date(timeIntervalSince1970: Double($0.updatedAt) / 1000) }])
             .compactMap { $0 }.max()
         let parts = [line?.model, line?.costUsd.map { "\(Format.usd($0)) this session" },
                      updated.map { "updated \(Format.ago($0, now: now))" }].compactMap { $0 }

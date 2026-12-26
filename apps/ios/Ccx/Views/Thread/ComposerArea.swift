@@ -21,7 +21,7 @@ struct ComposerArea: View {
         let next = selection == .main ? store.nextWaiting(after: thread.id) : nil
         GlassEffectContainer(spacing: CCXSpace.s12) {
             VStack(spacing: CCXSpace.s8) {
-                if thread.awaitingTrust == true {
+                if thread.awaitingTrust == true, store.supports(.trustButton, thread) {
                     TrustCard(thread: thread, showTerminal: showTerminal) { answer = $0 }
                         .transition(.blurReplace)
                 } else if let permission, !thread.isUnmanaged {
@@ -29,13 +29,17 @@ struct ComposerArea: View {
                         .id(permission.id)
                         .transition(.blurReplace)
                 } else if let question = thread.terminalQuestion(hasPermission: false) {
-                    TerminalQuestionCard(question: question, showTerminal: showTerminal)
+                    TerminalQuestionCard(question: question, agent: thread.agentName, showTerminal: showTerminal)
                         .transition(.blurReplace)
-                } else if let elsewhere = thread.openElsewhere, selection == .main {
+                } else if let elsewhere = thread.openElsewhere, selection == .main, store.supports(.takeover, thread) {
                     TakeoverCard(thread: thread, elsewhere: elsewhere)
                         .transition(.blurReplace)
                 } else if thread.isUnmanaged && selection == .main {
                     AdoptCard(thread: thread)
+                        .transition(.blurReplace)
+                } else if let handoff = store.failedHandoffToShow(thread), selection == .main {
+                    // It says why nothing runs, and what to do about it.
+                    HandoffFailedCard(thread: thread, handoff: handoff)
                         .transition(.blurReplace)
                 } else if let exit = ExitState.of(thread), selection == .main {
                     ExitCard(thread: thread, exit: exit, showTerminal: showTerminal)
@@ -95,7 +99,7 @@ enum SendBlock {
     static func reason(_ thread: CcxThread, offline: Bool, permission: Bool) -> String? {
         if offline { return "Offline. You can send this once your Mac is back." }
         if permission || thread.awaitingTrust == true { return "Answer the card above first." }
-        if thread.terminalQuestion(hasPermission: false) != nil { return "Claude is waiting for an answer in the terminal." }
+        if thread.terminalQuestion(hasPermission: false) != nil { return "\(thread.agentName) is waiting for an answer in the terminal." }
         return nil
     }
 }
@@ -164,7 +168,7 @@ private struct Composer: View {
         let readOnly = readOnlyReason != nil
         let hasChips = !draft.attachments.isEmpty || !draft.picking.isEmpty
         let working = store.isWorking(thread.id) && !readOnly && blocked == nil
-        let line = store.state.statusline(thread.id)
+        let line = store.statusline(thread.id)
         VStack(alignment: .leading, spacing: CCXSpace.s6) {
             if let problem = draft.problem ?? unsentFiles(draft) {
                 Label(problem, systemImage: "hand.raised")
@@ -188,7 +192,7 @@ private struct Composer: View {
                     AttachmentStrip(draft: draft)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-                TextField(readOnlyReason ?? (working ? "Queue another message" : "Message Claude"),
+                TextField(readOnlyReason ?? (working ? "Queue another message" : "Message \(thread.agentName)"),
                           text: Binding(get: { draft.text }, set: { draft.edit($0) }), axis: .vertical)
                     .lineLimit(1...6)
                     .font(ChatStyle.body)
@@ -202,7 +206,7 @@ private struct Composer: View {
                     .accessibilityIdentifier("composer.field")
                 HStack(spacing: 0) {
                     plusMenu
-                    if let line, !readOnly {
+                    if let line, !readOnly, store.supports(.model, thread) {
                         ModelPill(line: line) { choosesModel = true }
                             .disabled(store.isOffline)
                     }
@@ -347,7 +351,7 @@ private struct Composer: View {
                     .accessibilityIdentifier("composer.sendNow")
                     Button { send() } label: {
                         Label("Queue", systemImage: "clock")
-                        Text("Claude reads it next")
+                        Text("\(thread.agentName) reads it next")
                     }
                 } label: {
                     label
@@ -761,14 +765,70 @@ private struct ExitCard: View {
     }
 }
 
+/// A handoff that did not get through. The new agent has the thread but not the text, or the thread is back with the first one.
+struct HandoffFailedCard: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.openHandoff) private var openHandoff
+    let thread: CcxThread
+    let handoff: ThreadHandoff
+    @State private var asking = false
+
+    var body: some View {
+        let from = CodingAgent.name(handoff.from), taken = thread.agentId == handoff.to
+        SlotCard(status: .failed, symbol: "exclamationmark.triangle", title: "\(CodingAgent.name(handoff.to)) didn't take over") {
+            Text(handoff.error ?? "The conversation with \(from) is unchanged.")
+                .font(CCXFont.row)
+                .foregroundStyle(Color.ccxTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: CCXSpace.s8) { actions(taken, from: from) }
+                VStack(spacing: CCXSpace.s8) { actions(taken, from: from) }
+            }
+            .controlSize(.large)
+            .disabled(asking || store.isOffline)
+        }
+        .overlay(alignment: .topTrailing) {
+            CloseButton(identifier: "handoff.dismiss") { withAnimation(.smooth) { store.dismissHandoff(thread) } }.padding(CCXSpace.s12)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("handoff.failed")
+    }
+
+    @ViewBuilder private func actions(_ taken: Bool, from: String) -> some View {
+        if taken {
+            Button(action: retry) { Text("Try Again").frame(maxWidth: .infinity) }.buttonStyle(.quietAction)
+                .accessibilityIdentifier("handoff.retry")
+            Button { run { await store.undoHandoff(thread) } } label: { Text("Back to \(from)").frame(maxWidth: .infinity) }
+                .buttonStyle(.primaryAction)
+                .accessibilityIdentifier("handoff.undo")
+        } else {
+            Button(action: retry) { Text("Try Again").frame(maxWidth: .infinity) }.buttonStyle(.primaryAction)
+                .accessibilityIdentifier("handoff.retry")
+        }
+    }
+
+    private func retry() {
+        run { if await store.canRetryHandoff(thread) { openHandoff(HandoffTarget(threadId: thread.id, to: handoff.to)) } }
+    }
+
+    private func run(_ action: @escaping () async -> Void) {
+        asking = true
+        Task {
+            await action()
+            asking = false
+        }
+    }
+}
+
 /// Claude waits on a dialog no card can answer (Esc, an expired request; §12): what it asks, and the terminal.
 private struct TerminalQuestionCard: View {
     let question: PendingInput
+    let agent: String
     let showTerminal: () -> Void
 
     var body: some View {
         SlotCard(status: .needsInput, symbol: "apple.terminal", title: "Answer in the terminal") {
-            Text(question.sentence)
+            Text(question.sentence(agent: agent))
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
                 .fixedSize(horizontal: false, vertical: true)
