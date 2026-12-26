@@ -249,11 +249,13 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
 
   test.concurrent("[chat] a reply shows while it is written, and is the same message when it is done", async () => {
     const t = await on.open();
+    await t.turn("hello"); // as above
+    const before = t.live().length;
     await t.turn("slow 3 live");
     await until(() => t.heard().at(-1)?.kind === "assistant_text", "the reply");
     const done = t.heard().at(-1);
     if (done?.kind !== "assistant_text") throw new Error("no reply");
-    const parts = t.live();
+    const parts = t.live().slice(before);
     expect(parts.length).toBeGreaterThan(5);
     expect(new Set(parts.map((p) => p.messageId))).toEqual(new Set([done.messageId as string]));
     expect(parts.map((p) => p.text).join("")).toBe(done.text);

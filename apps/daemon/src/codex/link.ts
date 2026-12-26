@@ -1116,8 +1116,7 @@ export class CodexLink {
   /** Something only the terminal can answer. */
   private ask(text: string, toolName?: string): void {
     const { threadId, store, bus, clock } = this.deps;
-    const row = store.getThread(threadId);
-    if (!row || !this.deps.open()) return;
+    if (!this.deps.open() || !store.getThread(threadId)) return;
     this.asked = text;
     this.setStatus("needs_input", true);
     const pendingInput = { kind: "terminal" as const, text, since: clock.now(), ...(toolName ? { toolName } : {}) };

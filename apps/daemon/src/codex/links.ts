@@ -64,6 +64,8 @@ export class CodexLinks {
   private sweeping: Promise<void> | undefined;
   private lookAgain = false;
   private stopped = false;
+  /** Nothing is told any more: the store may be closed. */
+  private over = false;
   private watcher: FSWatcher | undefined;
   /** By thread, with the pid of the server it follows. */
   private readonly links = new Map<string, { pid: number; link: CodexLink }>();
@@ -113,6 +115,7 @@ export class CodexLinks {
     this.watcher?.close();
     await this.sweeping;
     await Promise.race([Promise.all([...this.links.values()].map(({ link }) => link.leave())), Bun.sleep(1000)]);
+    this.over = true;
     for (const { link } of this.links.values()) link.close();
     this.links.clear();
   }
@@ -260,7 +263,13 @@ export class CodexLinks {
   private async lost(threadId: string, socket: string): Promise<void> {
     const terminal = (await processes((all) => all)).find((p) => p.args.includes(`--remote unix://${socket}`));
     if (!terminal) return;
-    const server = { threadId, socket, since: 0, open: () => alive(terminal.pid), terminal: async () => false };
+    const server = {
+      threadId,
+      socket,
+      since: 0,
+      open: () => !this.over && alive(terminal.pid),
+      terminal: async () => false,
+    };
     this.deps.link?.(server)?.serverGone();
   }
 
@@ -274,7 +283,7 @@ export class CodexLinks {
       threadId,
       socket,
       since: statSync(`${socket}.pid`, { throwIfNoEntry: false })?.mtimeMs ?? Date.now(),
-      open: () => alive(pgid),
+      open: () => !this.over && alive(pgid),
       terminal: () => hasClient(pgid, socket),
       prompted: this.prompted.delete(threadId),
     });

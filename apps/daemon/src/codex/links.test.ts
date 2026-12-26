@@ -182,6 +182,21 @@ describe("the end of a Codex", () => {
     await links.sweep();
     expect(told).toHaveLength(1);
     expect(readdirSync(codexRunDir(ccxHome))).toEqual([]);
+    // The daemon ends before the link has told it: the store is closed by then.
+    let open: () => boolean = () => false;
+    const late = new CodexLinks({
+      ccxHome,
+      intervalMs: 0,
+      link: (s) => {
+        open = s.open;
+        return link(s);
+      },
+    });
+    writeFileSync(`${codexSocket(ccxHome, "thr_open")}.pid`, `${spawnSync("/usr/bin/true").pid}\n`);
+    await late.sweep();
+    expect(open()).toBe(true);
+    await late.stop();
+    expect(open()).toBe(false);
     process.kill(-(terminal.pid as number), "SIGKILL");
   });
 
