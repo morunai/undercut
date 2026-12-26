@@ -38,6 +38,28 @@ export const SESSION_MARKERS: readonly string[] = [
 ];
 
 /**
+ * The same of a running Codex: a daemon started from its shell would pass them on to every Codex thread. CODEX_HOME,
+ * the keys and what else the user sets for Codex stay. Only Codex launches unset them.
+ */
+export const CODEX_MARKERS: readonly string[] = [
+  "CODEX_THREAD_ID",
+  "CODEX_SESSION_ID",
+  "CODEX_TOOL_CALL_ID",
+  "CODEX_CI",
+  "CODEX_VERSION",
+  "CODEX_SANDBOX",
+  "CODEX_SANDBOX_NETWORK_DISABLED",
+  "CODEX_PERMISSION_PROFILE",
+  "CODEX_NETWORK_PROXY_ACTIVE",
+  "CODEX_EXEC_SERVER_URL",
+  "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+  "CODEX_MANAGED_PACKAGE_ROOT",
+  "CODEX_MANAGED_BY_NPM",
+  "CODEX_MANAGED_BY_BUN",
+  "CODEX_MANAGED_BY_PNPM",
+];
+
+/**
  * Colour env for claude inside tmux. Claude Code caps itself to 256 colours when it sees $TMUX, even with
  * COLORTERM=truecolor (its orange then renders salmon, greys shift); CLAUDE_CODE_TMUX_TRUECOLOR=1 lifts the cap.
  * Set in every launch command, every terminal-thread shell, and the ccx tmux server's global environment.
@@ -124,11 +146,17 @@ export function isScrubbedClaudeVar(name: string): boolean {
   return MARKER_SET.has(name) || name.startsWith("ORCA_");
 }
 
-/** Names that `env -u` removes in the launch command: always CLAUDECODE, plus any matching var in `source`. */
-export function scrubbedNames(source: Readonly<Record<string, string | undefined>> = process.env): string[] {
+/**
+ * Names that `env -u` removes in the launch command: always CLAUDECODE, plus any matching var in `source`, and those of
+ * `also` that it has.
+ */
+export function scrubbedNames(
+  source: Readonly<Record<string, string | undefined>> = process.env,
+  also: readonly string[] = [],
+): string[] {
   const names = new Set<string>(["CLAUDECODE"]);
   for (const name of Object.keys(source)) {
-    if (isScrubbedClaudeVar(name) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) names.add(name);
+    if ((isScrubbedClaudeVar(name) || also.includes(name)) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) names.add(name);
   }
   return [...names].sort();
 }

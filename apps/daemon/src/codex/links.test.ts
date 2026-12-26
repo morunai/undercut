@@ -1,0 +1,127 @@
+/** What is left of a Codex whose window is gone ends; nothing else does. Stand-in only, real processes. */
+import { afterAll, describe, expect, test } from "bun:test";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { fakeCodexBin, tempDir } from "../testing";
+import { waitUntil } from "../tmux/testkit";
+import { codexRunDir, codexSocket } from "./launch";
+import { CodexLinks } from "./links";
+
+const started: ChildProcess[] = [];
+afterAll(() => {
+  for (const p of started) p.kill("SIGKILL");
+});
+
+function setup() {
+  const ccxHome = tempDir("codex-links-");
+  mkdirSync(codexRunDir(ccxHome), { recursive: true });
+  return { ccxHome, links: new CodexLinks({ ccxHome, intervalMs: 0 }) };
+}
+
+const gone = (p: ChildProcess) => p.exitCode !== null || p.signalCode !== null;
+
+/**
+ * A server as a window's script starts it, in the group of the window's process, which `closeWindow` ends.
+ */
+async function server(
+  ccxHome: string,
+  id: string,
+  env: Record<string, string> = {},
+  listen = codexSocket(ccxHome, id),
+) {
+  const socket = codexSocket(ccxHome, id);
+  const script = `"$1" app-server --listen "unix://$2" </dev/null & echo $! > "$3.pid"; exec sleep 60`;
+  const window = spawn("/bin/sh", ["-c", script, "window", fakeCodexBin(), listen, socket], {
+    detached: true,
+    stdio: "ignore",
+    env: { ...process.env, ...env },
+  });
+  started.push(window);
+  await waitUntil(() => existsSync(listen));
+  const pid = Number(await Bun.file(`${socket}.pid`).text());
+  const alive = () => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const closeWindow = async () => {
+    window.kill("SIGKILL");
+    await waitUntil(() => gone(window));
+  };
+  return { socket, pid, alive, closeWindow, kill: () => alive() && process.kill(pid, "SIGKILL") };
+}
+
+describe("the end of a Codex", () => {
+  test("deleted: gone within three seconds, also one that ignores being told; no file is left", async () => {
+    const { ccxHome, links } = setup();
+    const kinds: Record<string, string>[] = [{}, { FAKE_CODEX_BUSY: "1" }, { FAKE_CODEX_STUBBORN: "1" }];
+    for (const env of kinds) {
+      const s = await server(ccxHome, "thr_a", env);
+      await s.closeWindow();
+      const from = Date.now();
+      await links.end("thr_a");
+      expect(s.alive()).toBe(false);
+      expect(Date.now() - from).toBeLessThan(3000);
+      expect(readdirSync(codexRunDir(ccxHome))).toEqual([]);
+    }
+  });
+
+  test("the command it was running goes with it", async () => {
+    const { ccxHome, links } = setup();
+    const command = `sleep 5${process.pid}.5`;
+    const running = () => spawnSync("pgrep", ["-fx", command], { encoding: "utf8" }).stdout.trim() !== "";
+    const s = await server(ccxHome, "thr_run", { FAKE_CODEX_BUSY: "1", FAKE_CODEX_COMMAND: command });
+    await waitUntil(running);
+    await s.closeWindow();
+    await links.sweep();
+    expect(s.alive()).toBe(false);
+    expect(running()).toBe(false);
+  });
+
+  test("bug 8: a window that closed without the daemon: the next look ends its server, not one with a window", async () => {
+    const { ccxHome, links } = setup();
+    const left = await server(ccxHome, "thr_left", { FAKE_CODEX_BUSY: "1" });
+    const open = await server(ccxHome, "thr_open");
+    await links.sweep();
+    expect([left.alive(), open.alive()]).toEqual([true, true]);
+    await left.closeWindow();
+    await links.sweep();
+    expect([left.alive(), open.alive()]).toEqual([false, true]);
+    expect(existsSync(`${left.socket}.pid`)).toBe(false);
+    expect(existsSync(`${open.socket}.pid`)).toBe(true);
+    open.kill();
+  });
+
+  test("bug 9: the pid belongs to another Codex by now: never signalled, by a look or a delete", async () => {
+    const { ccxHome, links } = setup();
+    // The user's own: the same program and command, on a socket that is not this thread's.
+    const other = await server(
+      ccxHome,
+      "thr_b",
+      {},
+      codexSocket(tempDir("own-codex-"), "own").replace("/codex/run", ""),
+    );
+    await other.closeWindow();
+    await links.sweep();
+    expect(other.alive()).toBe(true);
+    expect(existsSync(`${other.socket}.pid`)).toBe(false);
+    writeFileSync(`${other.socket}.pid`, `${other.pid}\n`);
+    await links.end("thr_b");
+    expect(other.alive()).toBe(true);
+    other.kill();
+  });
+
+  test("nothing there, or nonsense: no error", async () => {
+    const links = new CodexLinks({ ccxHome: tempDir("codex-none-") });
+    await links.sweep();
+    await links.end("thr_none");
+    const { ccxHome, links: more } = setup();
+    writeFileSync(`${codexSocket(ccxHome, "thr_c")}.pid`, "-1\n");
+    await more.sweep();
+    await more.end("thr_c");
+    expect(readdirSync(codexRunDir(ccxHome))).toEqual([]);
+  });
+});

@@ -70,4 +70,5 @@ export const DAEMON_CAPABILITIES = [
   "settings.claude",
   "terminals.home",
   "thread.viewAgent",
+  "agents.codex",
 ] as const;

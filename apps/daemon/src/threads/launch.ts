@@ -10,13 +10,14 @@
  * `--dangerously-skip-permissions` only when the user turned it on for this Mac (threads/claude-settings.ts).
  */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ClaudeLaunchSettings, LAUNCH_HOOKS_ENV, type Thread } from "@ccx/protocol";
+import { type CodexMcpServer, codexLaunch } from "../codex/launch";
 import { CcxError } from "../errors";
 import type { EventBus, LaunchMode, LaunchSpec, Store } from "../interfaces";
 import { singleLine } from "../text";
-import { scrubbedNames, TRUECOLOR_ENV } from "../tmux/env";
+import { CODEX_MARKERS, scrubbedNames, TRUECOLOR_ENV } from "../tmux/env";
 import { promptText, sanitizePaste } from "../tmux/text";
 import type { TerminalPaths } from "./terminal";
 
@@ -25,6 +26,8 @@ export { TRUECOLOR_ENV } from "../tmux/env";
 export interface LaunchContext {
   /** Config.claudeBin (CCX_CLAUDE_BIN). */
   claudeBin: string;
+  /** Config.codexBin (CCX_CODEX_BIN), for threads of Codex. Default `codex`. */
+  codexBin?: string;
   /** Config.daemonUrl, exported as CCX_DAEMON_URL for hooks and the MCP server. */
   daemonUrl: string;
   /** Config.home, exported as CCX_HOME so hooks can read the token file. */
@@ -157,10 +160,16 @@ export function launchArgs(
  * D27 wrapper: `env -u <scrubbed>… CCX_THREAD_ID=… CCX_DAEMON_URL=… CCX_HOME=… <claude argv>`. The adapter
  * execs it, so the pane process is `env`, then claude itself (same pid).
  */
-export function wrapLaunchCommand(ctx: LaunchContext, env: Record<string, string>, claudeArgv: string[]): string[] {
+export function wrapLaunchCommand(
+  ctx: LaunchContext,
+  env: Record<string, string>,
+  claudeArgv: string[],
+  /** Names to unset beside Claude Code's markers. */
+  also: readonly string[] = [],
+): string[] {
   // env(1) would read a first word containing "=" as one more assignment.
   if (claudeArgv[0]?.includes("=")) throw new CcxError("bad_request", "claude binary path must not contain '='");
-  const unset = scrubbedNames(ctx.scrubEnv ?? process.env).flatMap((name) => ["-u", name]);
+  const unset = scrubbedNames(ctx.scrubEnv ?? process.env, also).flatMap((name) => ["-u", name]);
   const assign = Object.entries(env).map(([k, v]) => `${k}=${v}`);
   return [ctx.envBin ?? "/usr/bin/env", ...unset, ...assign, ...claudeArgv];
 }
@@ -196,11 +205,12 @@ export function threadCwd(thread: Pick<Thread, "id" | "cwd" | "worktreePath">): 
  */
 export function buildLaunch(
   ctx: LaunchContext,
-  thread: Pick<Thread, "id" | "cwd" | "worktreePath">,
+  thread: Pick<Thread, "id" | "cwd" | "worktreePath" | "agent">,
   mode: LaunchMode,
   prompt?: string,
   opts: LaunchOptions = {},
 ): LaunchSpec {
+  if (thread.agent === "codex") return buildCodexLaunch(ctx, thread, mode, prompt, opts);
   const cwd = threadCwd(thread);
   const env = launchEnv(ctx, thread.id);
   const skipPermissions = ctx.permissions?.skipPermissions === true;
@@ -215,13 +225,58 @@ export function buildLaunch(
       long = text;
     },
   });
-  const cmd = wrapLaunchCommand(ctx, env, claude);
-  if (long === undefined) return { cwd, env, cmd };
+  return withPrompt(ctx, thread.id, { cwd, env, cmd: wrapLaunchCommand(ctx, env, claude) }, long);
+}
+
+/** The launch with `long` as its last argument, read from a file when the window starts. */
+function withPrompt(ctx: LaunchContext, threadId: string, spec: LaunchSpec, long: string | undefined): LaunchSpec {
+  if (long === undefined) return spec;
   const dir = join(ctx.home, "prompts");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const promptFile = join(dir, `${thread.id}-${randomUUID()}`);
+  const promptFile = join(dir, `${threadId}-${randomUUID()}`);
   writeFileSync(promptFile, long, { mode: 0o600, flag: "wx" });
-  return { cwd, env, cmd: ["/bin/sh", "-c", READ_PROMPT, "ccx-prompt", promptFile, ...cmd], promptFile };
+  return { ...spec, cmd: ["/bin/sh", "-c", READ_PROMPT, "ccx-prompt", promptFile, ...spec.cmd], promptFile };
+}
+
+/** A thread of Codex (codex/launch.ts). Nothing the user allows Claude to do without asking applies to it. */
+function buildCodexLaunch(
+  ctx: LaunchContext,
+  thread: Pick<Thread, "id" | "cwd" | "worktreePath">,
+  mode: LaunchMode,
+  rawPrompt: string | undefined,
+  opts: LaunchOptions,
+): LaunchSpec {
+  const cwd = threadCwd(thread);
+  const env = launchEnv({ ...ctx, settingsPath: undefined }, thread.id);
+  const mcp = codexMcpServer(ctx.mcpConfig);
+  const { argv, prompt } = codexLaunch({
+    codexBin: ctx.codexBin ?? "codex",
+    ccxHome: ctx.home,
+    threadId: thread.id,
+    cwd,
+    mode,
+    ...(rawPrompt !== undefined ? { prompt: rawPrompt } : {}),
+    asCommand: opts.asCommand === true,
+    ...(mcp ? { mcp } : {}),
+    mcpEnv: { CCX_THREAD_ID: thread.id, CCX_DAEMON_URL: ctx.daemonUrl, CCX_HOME: ctx.home },
+  });
+  const bytes = Buffer.byteLength(prompt ?? "");
+  if (bytes > MAX_FILE_PROMPT_BYTES) {
+    throw new CcxError("bad_request", `initial prompt exceeds ${MAX_FILE_PROMPT_BYTES} bytes`);
+  }
+  const long = bytes > MAX_LAUNCH_PROMPT_BYTES ? prompt : undefined;
+  if (prompt !== undefined && long === undefined) argv.push(prompt);
+  return withPrompt(ctx, thread.id, { cwd, env, cmd: wrapLaunchCommand(ctx, env, argv, CODEX_MARKERS) }, long);
+}
+
+/** The ccx MCP server as `--mcp-config` names it to Claude Code; undefined when that file is not there. */
+function codexMcpServer(mcpConfig: string | undefined): CodexMcpServer | undefined {
+  if (!mcpConfig) return undefined;
+  try {
+    return JSON.parse(readFileSync(mcpConfig, "utf8")).mcpServers.ccx as CodexMcpServer;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A launch that did not happen leaves no prompt file behind. */

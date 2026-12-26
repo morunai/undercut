@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type {
   AdoptCheckResponse,
+  AgentInfo,
   CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -91,7 +92,7 @@ import type {
   WorktreeManager,
 } from "../interfaces";
 import type { AuditLog } from "../permissions/audit";
-import { HOME_PROJECT_ID } from "../store/rows";
+import { DEFAULT_AGENT, HOME_PROJECT_ID } from "../store/rows";
 import type { ThreadQueries } from "../store/sqlite";
 import { singleLine } from "../text";
 import { isThreadWindow } from "../tmux/adapter";
@@ -186,6 +187,8 @@ export interface ThreadServiceDeps {
   laneScan?: () => Promise<void>;
   /** The agents a thread can run (agents-info.ts). Absent → snapshots carry no `availableAgents`, only Claude starts. */
   agents?: AvailableAgents;
+  /** What Codex threads leave behind when their window is closed (codex/links.ts). */
+  codex?: { end(threadId: string): Promise<void> };
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
   /** Pull requests by thread (PullRequestTracker.list) for snapshots. */
@@ -503,6 +506,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     spawnedBy: string | undefined,
   ): Promise<CreateThreadResponse> {
     if (req.home && req.kind !== "terminal") throw new CcxError("bad_request", "home is for terminals");
+    const agent = await this.checkAgent(req);
     if (req.kind === "terminal" && req.prompt !== undefined) {
       throw new CcxError("bad_request", "terminal threads take no prompt (type `claude` in the terminal)");
     }
@@ -512,8 +516,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const id = this.deps.ids.newId("thread");
     const named = this.initialTitle(project.id, req.kind === "terminal", req.title, req.prompt);
     const title = named.title;
-    if (project.kind === "workspace") return this.createWorkspaceThread(project, id, named, req, spawnedBy);
-    if (req.worktreePath !== undefined) return this.createInWorktree(project, id, named, req, spawnedBy);
+    if (project.kind === "workspace") return this.createWorkspaceThread(project, id, named, req, spawnedBy, agent);
+    if (req.worktreePath !== undefined) return this.createInWorktree(project, id, named, req, spawnedBy, agent);
     // Default: run in the project folder like a new terminal tab (user decision 2026-12-13); worktree is opt-in.
     const useWorktree =
       req.worktree ?? (req.branch !== undefined || req.baseRef !== undefined || req.useExistingBranch === true);
@@ -554,6 +558,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       pinned: false,
       ...(spawnedBy !== undefined ? { spawnedBy } : {}),
       ...(req.groupId !== undefined ? { groupId: req.groupId } : {}),
+      ...agent,
       createdAt: now,
       updatedAt: now,
     };
@@ -567,6 +572,21 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       origin ? { ownedBranchOrigin: origin } : {},
     );
     return { project, thread: created };
+  }
+
+  /** CreateThreadRequest.agent as the thread keeps it (absent: Claude). Before anything is made: it can start now. */
+  private async checkAgent(req: CreateThreadRequest): Promise<Pick<Thread, "agent">> {
+    const id = req.agent;
+    if (id === undefined || id === DEFAULT_AGENT) return {};
+    if (req.kind === "terminal")
+      throw new CcxError("bad_request", "a terminal starts no agent (type its command there)");
+    const find = (agents: AgentInfo[] | undefined) => agents?.find((a) => a.id === id);
+    let agent = find(this.deps.agents?.current());
+    if (!agent) throw new CcxError("bad_request", `unknown agent "${id}"`);
+    // Maybe it was installed or signed in to since the last look.
+    if (!agent.ready) agent = find(await this.deps.agents?.refresh()) ?? agent;
+    if (!agent.ready) throw new CcxError("conflict", agent.reason ?? `${agent.name} cannot start now.`);
+    return { agent: id };
   }
 
   /**
@@ -624,6 +644,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     named: { title: string; titleSource: TitleSource },
     req: CreateThreadRequest,
     spawnedBy: string | undefined,
+    agent: Pick<Thread, "agent">,
   ): Promise<CreateThreadResponse> {
     if (
       req.worktree === true ||
@@ -662,6 +683,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       pinned: false,
       ...(spawnedBy !== undefined ? { spawnedBy } : {}),
       ...(req.groupId !== undefined ? { groupId: req.groupId } : {}),
+      ...agent,
       createdAt: now,
       updatedAt: now,
     };
@@ -679,6 +701,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     named: { title: string; titleSource: TitleSource },
     req: CreateThreadRequest,
     spawnedBy: string | undefined,
+    agent: Pick<Thread, "agent">,
   ): Promise<CreateThreadResponse> {
     if (
       req.worktree === true ||
@@ -706,6 +729,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       pinned: false,
       ...(spawnedBy !== undefined ? { spawnedBy } : {}),
       ...(req.groupId !== undefined ? { groupId: req.groupId } : {}),
+      ...agent,
       createdAt: now,
       updatedAt: now,
     };
@@ -1426,7 +1450,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private probeTrust(threadId: string): void {
     const cfg = this.deps.trustProbe ?? { attempts: 20, intervalMs: 500 };
     if (cfg === false || this.disposed) return;
-    if (this.deps.store.getThread(threadId)?.kind === "terminal") return; // a shell, not claude
+    const probed = this.deps.store.getThread(threadId);
+    if (probed?.kind === "terminal" || probed?.agent) return; // a shell or another agent, not claude
     this.probes.get(threadId)?.abort();
     const ctl = new AbortController();
     this.probes.set(threadId, ctl);
@@ -1484,6 +1509,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       }
       const stopped = await this.terminalProcesses(thread);
       const windowKilled = thread.tmuxWindow ? await this.deps.tmux.killWindow(thread.tmuxWindow) : false;
+      // Whatever agent it has now: a thread that was once with Codex has files of it.
+      await this.deps.codex?.end(threadId);
       // Its child shells go too, before the folder they run in may be removed.
       const terminals = (await this.deps.terminals?.closeForThread(threadId)) ?? [];
       const wm = this.deps.worktrees;

@@ -225,6 +225,7 @@ Every accepted decision and its owning module. "→" names the interface or file
 | Bind | `127.0.0.1` and the Tailscale IPv4 (from `tailscale ip -4`, 100.64.0.0/10 on `utun*`). Never `0.0.0.0` or `::`. `CCX_TAILSCALE=off` gives localhost only |
 | tmux | Dedicated server `tmux -L ccx` (`CCX_TMUX_SOCKET` overrides; tests `ccx-test-<pid>`), session `ccx`, one window per thread named by thread id (`@ccx_kind thread`), one shell window per opened lane named by lane id (`@ccx_kind lane`), targeted by `#{pane_id}`. Windows without `@ccx_kind` (a shell the user opened in session `ccx`) are never matched, reported, respawned or killed. Clients attach through grouped view sessions `ccx-view-<clientId>` with `status off`: `ccx attach <thread\|lane>`, the PTY bridge, iOS `ccx ssh-attach`. The user's default tmux server is never touched |
 | claude | `CCX_CLAUDE_BIN` (default `claude`), launched in `Thread.cwd` as `/usr/bin/env -u CLAUDECODE -u <session markers present>… -u ORCA_*… CCX_THREAD_ID=… CCX_DAEMON_URL=… CCX_HOME=… CCX_LAUNCH_HOOKS=1 claude --mcp-config $CCX_HOME/mcp.json --settings $CCX_HOME/launch-settings.json …`. Session markers = `tmux/env.ts SESSION_MARKERS` (`CLAUDE_CODE_SESSION_ID`, `_ENTRYPOINT`, `_CHILD_SESSION`, …); backend settings (`CLAUDE_CODE_USE_BEDROCK`/`_VERTEX`, `ANTHROPIC_*`, `AWS_*`, …) are inherited unchanged. Never `--remote-control`. The token is never placed in argv or env |
+| codex | `CCX_CODEX_BIN` (default `codex`), for threads of Codex only: see "Codex threads" |
 | Launch files | `$CCX_HOME/mcp.json` (D33) and `$CCX_HOME/launch-settings.json` (hooks, below), both 0600, rewritten at every daemon start |
 | Lineage search | `$CCX_HOME/lineage-searched.json` (0600): how far each transcript was searched for the first message of which session (D5 fallback), so that a restart reads only what was added since. A cache: deleting it costs one more search |
 | Audit | `$CCX_HOME/audit.jsonl` (0600, append-only, rotated at 10 MiB, 5 kept, secrets redacted; 0002 D16) |
@@ -356,6 +357,30 @@ Tests: `packages/hooks/test/launch.test.ts` (a real install plus the launch sett
 daemon exactly once inside a launched claude, and once from a plain terminal), `threads/launch.test.ts` (argv +
 env), `test/e2e.test.ts` (the pane shows `--settings … hooks: 1`).
 
+## Codex threads
+
+A thread with `agent: "codex"` runs the real Codex terminal in its window. The window's command (`codex/launch.ts`) is a
+small script that needs no daemon:
+
+1. end a server that is left over from before (its pid file, and a command line that names this thread's socket);
+2. start `codex app-server --listen unix://$CCX_HOME/codex/run/<threadId>.sock` with ccx's MCP server as a `-c` setting
+   (on the terminal's own command line Codex ignores it), pid and output next to the socket;
+3. `exec codex --remote unix://<socket> -C <folder> [resume <id> | fork <id>] [-- <prompt>]`.
+
+- One server per thread, so nothing of one tab (its folder, its tools, a crash) reaches another.
+- `-C` is always there: the terminal would otherwise work in the server's folder.
+- No model, sandbox or approval flag, and nothing that trusts a folder. The user's Codex settings decide; "skip
+  permissions" is Claude's alone.
+- The environment is Claude's launch (above) without its hooks, and without what a running Codex sets for its children
+  (`tmux/env.ts CODEX_MARKERS`). `CODEX_HOME` and keys stay.
+- Codex must be 0.177.0 or newer and signed in, or use a model provider that needs no account. Codex itself is asked
+  (`codex login status`, then `account/read`); its `auth.json` is never read (`install/prereqs.ts checkCodex`).
+
+The server ends with its window, but one in the middle of a turn finishes the turn first, alone, and keeps the
+conversation locked. `codex/links.ts` ends it: after a delete at once (TERM after 0.7 s, again 0.3 s later, KILL after 2 s),
+and otherwise when a look every 3 s finds that the window's process, the leader of the server's group, is gone. Commands
+that such a server was running are ended too. A pid alone is never enough: other programs run Codex servers as well.
+
 ## Recovery (SPEC §4.6, D29)
 
 Recovery runs inside `startDaemon` before the gate opens (`recovery/reconcile.ts`, lazy path): ensure the `-L ccx`
@@ -427,6 +452,8 @@ monitor and thread deletion never touch it. ccx never creates, removes or prunes
 - sets `CCX_TMUX_SOCKET=ccx-test-<pid>` and kills that server on exit. Tests never use the default tmux server nor the
   production `-L ccx` server (`testTmuxSocket()` refuses any socket that does not start with `ccx-test-`)
 - sets `CCX_CLAUDE_BIN` to `test/fixtures/fake-claude`. The real `claude` is never spawned
+- does the same for Codex: `CCX_CODEX_BIN` is `test/fixtures/fake-codex`, `CODEX_HOME` a temp dir, and inherited `CODEX_*`
+  and `OPENAI_*` variables are dropped
 - sets `CCX_TAILSCALE=off` and a git identity, and unsets `TMUX`
 
 `apps/daemon/test/e2e.test.ts` runs the M2 acceptance flow against a real daemon (ephemeral port, temp
@@ -440,5 +467,8 @@ registers the workspace, starts claude at its root, sees a lane appear after a `
 (attributed, in `/v1/lanes`, `ccx lanes` and `/v1/state`), opens its shell over `WS /v1/lanes/:id/pty`, and deletes
 the thread without touching the lane. `src/lanes/workspace.test.ts` covers detection, attribution, conflicts,
 removal and lane shells against real git and a private tmux socket.
+
+`bun run check:codex` runs the installed Codex against a local model (`test/fixtures/fake-codex-model.ts`), with a home
+folder, a `CODEX_HOME`, a daemon and a tmux server of its own. It uses no account and sends nothing out.
 
 Commands: `bun install`, `bun run gen`, `bun run gen:check`, `bun run typecheck`, `bun run test`, `bun run lint`.

@@ -4,11 +4,14 @@
  *
  *   --version, login status       a signed-in Codex of the tested version
  *   app-server --listen unix://S  answers `initialize`; like the real one it goes on at SIGHUP while a turn runs
- *                                 (FAKE_CODEX_BUSY=1), and at SIGTERM too when stubborn (FAKE_CODEX_STUBBORN=1)
+ *                                 (FAKE_CODEX_BUSY=1), and at SIGTERM too when stubborn (FAKE_CODEX_STUBBORN=1);
+ *                                 FAKE_CODEX_COMMAND runs in a session of its own and is left behind
  *   --remote unix://S …           the terminal: prints its arguments and folder, then echoes what is typed; exits when
  *                                 the server is not there
  */
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -19,8 +22,12 @@ else if (args[0] === "login") console.log("Logged in using ChatGPT");
 else if (args[0] === "app-server") {
   if (process.env.FAKE_CODEX_BUSY === "1" || process.env.FAKE_CODEX_STUBBORN === "1") process.on("SIGHUP", () => {});
   if (process.env.FAKE_CODEX_STUBBORN === "1") process.on("SIGTERM", () => {});
+  const command = process.env.FAKE_CODEX_COMMAND;
+  if (command) spawn("/bin/sh", ["-c", `exec ${command}`], { detached: true, stdio: "ignore" });
+  // By name from its folder: the system takes no socket path over 104 bytes, and temp folders are long.
+  process.chdir(dirname(after("--listen")));
   Bun.serve({
-    unix: after("--listen"),
+    unix: basename(after("--listen")),
     fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("", { status: 400 })),
     websocket: {
       message(ws, raw) {

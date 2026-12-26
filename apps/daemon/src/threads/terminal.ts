@@ -404,7 +404,7 @@ function resumeThenExec(sid: string, shellArgv: string[]): string[] {
  */
 export function buildThreadLaunch(
   ctx: LaunchContext,
-  thread: Pick<Thread, "id" | "cwd" | "worktreePath" | "kind" | "claudeRunning">,
+  thread: Pick<Thread, "id" | "cwd" | "worktreePath" | "kind" | "claudeRunning" | "agent">,
   mode: LaunchMode,
   prompt?: string,
   opts: LaunchOptions & { recovering?: boolean } = {},

@@ -23,6 +23,7 @@ import { FullDiskAccess } from "./access/helper";
 import { agentSignalsFromHook } from "./agents";
 import { AgentsInfo } from "./agents-info";
 import { systemClock } from "./clock";
+import { CodexLinks } from "./codex/links";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
 import { findTailscale, LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
 import { servesDaemonPort, TailscaleWhois, tailscaleJsonRunner } from "./config/whois";
@@ -96,6 +97,8 @@ export interface DaemonOptions {
   titleMs?: number;
   /** needs_input screen check period (threads/needs-input.ts; default 2000 ms; 0 = off). */
   needsInputMs?: number;
+  /** How often to look for Codex servers whose window is gone (codex/links.ts; default 3000 ms; 0 = off). */
+  codexLinksMs?: number;
   /** Child terminals' jobs and listening ports (terminals/service.ts). Default 3000 ms; 0 disables. */
   terminalMonitorMs?: number;
   /** tmux server watchdog period (default 1000 ms; 0 = off): a lost server is rebuilt while the daemon runs. */
@@ -278,6 +281,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       permissions: claudeSettings.get(),
       ...(terminal ? { terminal } : {}),
       claudeBin: config.claudeBin,
+      codexBin: config.codexBin,
       daemonUrl: url,
       home: config.home,
       ...(mcpConfig ? { mcpConfig } : {}),
@@ -343,6 +347,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const changes = new ThreadChangesReader({ store, clock });
     cleanups.push(bus.on("thread.status", (e) => changes.forget(e.payload.threadId)));
 
+    const codex = new CodexLinks({
+      ccxHome: config.home,
+      ...(opts.codexLinksMs !== undefined ? { intervalMs: opts.codexLinksMs } : {}),
+      log,
+    });
+    cleanups.push(() => codex.stop());
+
     let activity: ActivityMonitor | undefined;
     let turnWatcher: NeedsInputWatcher | undefined;
     const recheckTurn = (threadId: string, opts?: { ended?: boolean }) => turnWatcher?.recheck(threadId, opts) ?? false;
@@ -372,6 +383,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         current: () => agentsInfo.current(),
         refresh: () => agentsInfo.refresh(),
       },
+      codex,
       activities: () => activity?.list() ?? [],
       pullRequests: () => {
         pullRequests?.viewed();
@@ -797,6 +809,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       cleanups.push(() => needsInput.stop());
     }
     messages.start();
+    codex.start();
     lanes.start();
     terminals.start();
     branches.start();
