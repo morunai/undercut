@@ -13,6 +13,8 @@ async function track() {
   hero.classList.remove('show'); video.pause(); if (at === 'film') await wait(280); go('track', at === 'film'); $('#watch').focus({ preventScroll: true })
 }
 $('#yes').onclick = $('#watch').onclick = film; $('#no').onclick = $('#skip').onclick = track; video.onended = track
+// no film to be had (offline, taken down): the track instead of a black screen, and no button that leads nowhere
+video.querySelector('source:last-of-type').addEventListener('error', () => { $('#yes').hidden = $('#watch').hidden = true; if (hero.dataset.gate === 'film') track() })
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && !document.fullscreenElement) track() })
 if (new URLSearchParams(location.search).has('t')) hero.dataset.gate = 'track'
 

@@ -29,14 +29,14 @@
       <p class="lead">A native Mac home for Claude Code, and a one-minute film about it.</p>
       <p class="pick"><button id="yes" type="button"><svg viewBox="0 0 12 14" aria-hidden="true"><path d="M1.5 1.6v10.8a.8.8 0 0 0 1.2.7l8.6-5.4a.8.8 0 0 0 0-1.4L2.7.9a.8.8 0 0 0-1.2.7z"/></svg>Watch the film</button><button id="no" type="button">Just see the track</button></p>
     </div>
-    <video controls playsinline preload="metadata"><source src="https://github.com/morunai/undercut/releases/download/film/undercut-film-small.mp4" type="video/mp4" media="(max-width: 900px)"><source src="https://github.com/morunai/undercut/releases/download/film/undercut-film.mp4" type="video/mp4"></video>
+    <video controls playsinline preload="metadata"><source src="https://github.com/morunai/undercut/releases/download/film/undercut-film-av1.mp4" type="video/mp4; codecs=&quot;av01.0.09M.10, mp4a.40.2&quot;"><source src="https://github.com/morunai/undercut/releases/download/film/undercut-film-small.mp4" type="video/mp4" media="(max-width: 900px)"><source src="https://github.com/morunai/undercut/releases/download/film/undercut-film-1080.mp4" type="video/mp4"></video>
     <button id="skip" type="button">Skip to the track</button>
   </div>
   <noscript><style>#gate { display: none }</style></noscript>
   <p id="say" role="status" class="hush"></p>
   <a id="more" href="#why">More below<svg viewBox="0 0 14 9" aria-hidden="true"><path d="M1.5 1.5 7 7l5.5-5.5"/></svg></a>
 </section>
-<nav id="rail" aria-label="Sections"><i class="road" aria-hidden="true"></i><a href="#hero"><span>Track</span></a><a href="#why"><span>Why</span></a><a href="#app"><span>Threads</span></a><a href="#terminal"><span>Terminal</span></a><a href="#delete"><span>Deleting</span></a><a href="#phone"><span>iPhone</span></a><a href="#code"><span>The code</span></a><svg class="car" viewBox="0 0 22 34" aria-hidden="true"><g transform="rotate(180 11 17)"><g fill="#1f1d26"><rect x="0" y="4" width="5" height="9" rx="2"/><rect x="17" y="4" width="5" height="9" rx="2"/><rect x="0.5" y="22" width="4.5" height="8" rx="2"/><rect x="17" y="22" width="4.5" height="8" rx="2"/></g><rect x="1.5" y="0" width="19" height="3.4" rx="1.2" fill="#fff6e6"/><path class="paint" d="M7 3h8l1.6 7.5v9L13.2 32H8.8L5.4 19.5v-9z"/><rect x="3" y="30.4" width="16" height="3.6" rx="1.2" class="paint"/><circle cx="11" cy="14.4" r="3.6" fill="#fff6e6"/></g></svg></nav>
+<nav id="rail" aria-label="Sections"><i class="road" aria-hidden="true"></i><a href="#hero"><span>Track</span></a><a href="#why"><span>Why</span></a><a href="#app"><span>Threads</span></a><a href="#terminal"><span>Terminal</span></a><a href="#chat"><span>Chat</span></a><a href="#delete"><span>Deleting</span></a><a href="#phone"><span>iPhone</span></a><a href="#code"><span>The code</span></a><svg class="car" viewBox="0 0 22 34" aria-hidden="true"><g transform="rotate(180 11 17)"><g fill="#1f1d26"><rect x="0" y="4" width="5" height="9" rx="2"/><rect x="17" y="4" width="5" height="9" rx="2"/><rect x="0.5" y="22" width="4.5" height="8" rx="2"/><rect x="17" y="22" width="4.5" height="8" rx="2"/></g><rect x="1.5" y="0" width="19" height="3.4" rx="1.2" fill="#fff6e6"/><path class="paint" d="M7 3h8l1.6 7.5v9L13.2 32H8.8L5.4 19.5v-9z"/><rect x="3" y="30.4" width="16" height="3.6" rx="1.2" class="paint"/><circle cx="11" cy="14.4" r="3.6" fill="#fff6e6"/></g></svg></nav>
 <main>
   <section class="part" id="why">
     <span class="num" aria-hidden="true">01</span>
@@ -74,7 +74,7 @@
     <span class="num" aria-hidden="true">03</span>
     <div>
     <h2><span>It is still</span> <b>the terminal.</b> <strong>I just click less.</strong></h2>
-    <p>This is the real Claude Code, not a chat box around it. I split it, search it, and keep a dev server in a drawer underneath.</p>
+    <p>This is the real Claude Code in a real terminal. I split it, search it, and keep a dev server in a drawer underneath.</p>
     </div>
   </section>
   <figure><img src="terminal.webp" width="2400" height="1521" loading="lazy" alt="Two panes side by side: Claude on the left with a dev server in a drawer below it, and a shell with test results on the right."></figure>
@@ -85,14 +85,25 @@
       <div><dt><kbd>⌘N</kbd></dt><dd>New Claude thread</dd></div>
       <div><dt><kbd>⇧⌘N</kbd></dt><dd>The same, in its own worktree</dd></div>
       <div><dt><kbd>⌘T</kbd></dt><dd>New terminal</dd></div>
+      <div><dt><kbd>⌥⌘T</kbd></dt><dd>Terminal or chat</dd></div>
       <div><dt><kbd>⌘I</kbd></dt><dd>Open the Inbox</dd></div>
     </dl>
     <figure class="crop"><img src="palette.webp" width="1440" height="960" loading="lazy" alt="The command palette: actions with their shortcuts, then recent threads with their icons and branches."></figure>
   </div>
   </div>
-  <div class="shots brief" id="delete">
+  <div class="shots field" id="chat">
   <section class="part">
     <span class="num" aria-hidden="true">04</span>
+    <div>
+    <h2><span>When I want to read,</span> <b>it’s a chat.</b> <strong>Same session.</strong></h2>
+    <p>⌥⌘T turns the terminal into a chat, and back. In the terminal, a picture I pasted is only the words <code>[Image&nbsp;#1]</code>. Here it is the picture, and code has a copy button.</p>
+    </div>
+  </section>
+  <figure class="both"><div class="pane"><img src="chat.webp" width="2400" height="1521" loading="lazy" alt="One session, cut in half on the diagonal. On the left the terminal, where the picture I pasted is only the words Image #1. On the right the chat, with the picture itself and a code block with a copy button."></div></figure>
+  </div>
+  <div class="shots brief" id="delete">
+  <section class="part">
+    <span class="num" aria-hidden="true">05</span>
     <div>
     <h2><span>I can delete a thread,</span> <b>not my work.</b></h2>
     <p>Before anything goes, the sheet says what stops, what stays, and why. Here it keeps the whole folder because of one ignored <code>.env.local</code>, which Git could not bring back.</p>
@@ -109,7 +120,7 @@
   </div>
   <div class="shots field" id="phone">
   <section class="part">
-    <span class="num" aria-hidden="true">05</span>
+    <span class="num" aria-hidden="true">06</span>
     <div>
     <h2><span>From the sofa,</span> <b>I say yes.</b> <strong>Or no.</strong></h2>
     <p>The iPhone app reaches my Mac over Tailscale. It is the same session, so I can start at the desk and answer from anywhere.</p>
@@ -125,7 +136,7 @@
   <p class="aside">It has no push notifications. I open it to look.</p>
   </div>
   <section class="part" id="code">
-    <span class="num" aria-hidden="true">06</span>
+    <span class="num" aria-hidden="true">07</span>
     <div>
     <h2><span>It’s just a</span> <b>personal</b> <strong>project.</strong></h2>
     </div>

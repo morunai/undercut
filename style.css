@@ -82,15 +82,15 @@ main { grid-template-columns: minmax(0, 1fr) } main > * { min-width: 0 }
 
 /* The type does the work: thin against heavy, small against large, and one word in the section's colour. Numbers as on a car. */
 .ask h2 { font-size: clamp(33px, 4.3vw, 60px); font-weight: 700; letter-spacing: -.05em } .mark { font-weight: 600; letter-spacing: -.03em } #head h1 { font-weight: 700; letter-spacing: -.055em }
-main { position: relative; z-index: 0; overflow-x: clip } #app, #phone { position: relative; margin-top: clamp(20px, 3.4vw, 48px) }
+main { position: relative; z-index: 0; overflow-x: clip } #app, #chat, #phone { position: relative; margin-top: clamp(20px, 3.4vw, 48px) }
 .part { display: grid; grid-template-columns: clamp(300px, 36vw, 462px) minmax(0, 1fr); align-items: start } .part > div { position: relative; padding-top: clamp(0px, .6vw, 8px) }
 .num { font-family: var(--display); font-size: clamp(210px, 24.6vw, 338px); font-weight: 800; line-height: .8; letter-spacing: -.095em; color: var(--field, var(--cream)); -webkit-text-stroke: 7px var(--ink); paint-order: stroke fill; user-select: none; margin-left: -.035em; padding: .03em 0 0 4px; white-space: nowrap }
 .part h2 { font-size: clamp(27px, 3vw, 40px); letter-spacing: -.045em; line-height: 1.14; text-wrap: wrap } .part h2 :is(span, b, strong) { display: block; width: max-content } .part h2 span { font-weight: 300 }
 .part h2 b { font-size: 2.5em; font-weight: 800; letter-spacing: -.058em; line-height: 1; margin: .04em 0 .13em -.27em; color: var(--word, var(--ink)) } .part h2 strong { font-size: 1.62em; font-weight: 800; letter-spacing: -.052em; line-height: 1.1; margin-top: .02em }
-#why { --word: var(--coral) } #code { --word: var(--mint) } #app { --field: var(--sun) } #delete { --word: var(--coral) } #terminal { --word: var(--mint) } #phone { --field: #3ecf9a }
+#why { --word: var(--coral) } #code { --word: var(--mint) } #app { --field: var(--sun) } #delete { --word: var(--coral) } #terminal { --word: var(--mint) } #phone { --field: #3ecf9a } #chat { --field: #ff7352 }
 .part p { max-width: 590px; margin-top: 22px; font-weight: 500; line-height: 1.55 } .part .open { max-width: 640px } .open h3 { font-weight: 700; letter-spacing: -.03em } .git { font-family: var(--display) !important; font-weight: 600 !important; font-size: 16px !important; letter-spacing: -.03em } .git:hover { background: var(--coral) !important }
 /* 02 stands on racing yellow, and the first picture reaches over its edge */
-.field::before { content: ''; position: absolute; z-index: -1; left: calc(50% - 50vw); right: calc(50% - 50vw); top: calc(clamp(56px, 6.6vw, 96px) * -1); height: calc(clamp(56px, 6.6vw, 96px) + var(--band, 660px)); background: var(--field) } #app > .part p { color: #3b3108 } #phone > .part p { color: #0c3324 } .shots { gap: clamp(36px, 4.4vw, 64px) }
+.field::before { content: ''; position: absolute; z-index: -1; left: calc(50% - 50vw); right: calc(50% - 50vw); top: calc(clamp(56px, 6.6vw, 96px) * -1); height: calc(clamp(56px, 6.6vw, 96px) + var(--band, 660px)); background: var(--field) } #app > .part p { color: #3b3108 } #phone > .part p { color: #0c3324 } #chat > .part p { color: #3a120a } .shots { gap: clamp(36px, 4.4vw, 64px) }
 @media (min-width: 861px) { .field { --band: calc(clamp(210px, 24.6vw, 338px) * .8 + 20vw) } }
 @media (max-width: 860px) {
   .part { grid-template-columns: minmax(0, 1fr) } .num { font-size: min(62vw, 370px); -webkit-text-stroke-width: 5px } .part > div { margin-top: 26px; padding-top: 0 }
@@ -113,15 +113,15 @@ dl, dd { margin: 0 } dt { font-family: var(--display); font-weight: 700; letter-
 @media (max-width: 860px) {
   .proof, .turn, .close { grid-template-columns: minmax(0, 1fr) } .close > .crop { max-width: 390px } .turn > .crop { max-width: none; order: -1 }  .four { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 24px; padding: 0 } .shots > .aside { padding: 0; margin-top: -10px }
 }
-@media (max-width: 860px) { #phone { --band: calc(min(62vw, 370px) * .8 + 430px) } }
+@media (max-width: 860px) { :is(#phone, #chat) { --band: calc(min(62vw, 370px) * .8 + 430px) } #chat { --band: calc(min(62vw, 370px) * .8 + 500px) } #chat::before { background-size: 900px; background-position: 40px 160px } }
 
 /* ---------- paper: grain and slow tone over the colour, under the words and pictures; the circuit's own outline near the edges ---------- */
 main::after { content: ''; position: absolute; inset: 0; z-index: 0; pointer-events: none; background: url(grain.webp) 0 0 / 300px, url(tone.webp) 0 0 / 1700px }
 .num { position: relative; z-index: -1 } .part > div, .shots > :not(.part) { position: relative; z-index: 1 } .field::before { z-index: -2 }
-.field::before { background: url(line.svg) no-repeat var(--field) } #app::before { background-size: 1500px; background-position: calc(50% + 660px) -330px } #phone::before { background-size: 1360px; background-position: calc(50% - 640px) 120px }
+.field::before { background: url(line.svg) no-repeat var(--field) } #app::before { background-size: 1500px; background-position: calc(50% + 660px) -330px } #chat::before { background-size: 1420px; background-position: calc(50% + 700px) 130px } #phone::before { background-size: 1360px; background-position: calc(50% - 640px) 120px }
 #why, #code { position: relative } :is(#why, #code)::before { content: ''; position: absolute; z-index: -2; left: calc(50% - 50vw); right: calc(50% - 50vw); background: url(line.svg) no-repeat; opacity: .72; pointer-events: none }
 #why::before { top: calc(clamp(64px, 9vw, 130px) * -1); height: 620px; background-size: 1240px; background-position: calc(50% + 760px) -430px } #code::before { top: -40px; height: 560px; background-size: 1300px; background-position: calc(50% + 800px) -20px } :is(#why, #code)::before { -webkit-mask: linear-gradient(#000 62%, transparent); mask: linear-gradient(#000 62%, transparent) }
-@media (min-width: 861px) { :is(#delete, #code) h2 b { margin-left: -.03em !important } }
+@media (min-width: 861px) { :is(#chat, #delete, #code) h2 b { margin-left: -.03em !important } }
 
 /* ---------- each chapter a little its own way ---------- */
 .flip { grid-template-columns: minmax(0, 1fr) auto } .flip .num { order: 2; margin-right: .045em } .flip h2 b { margin-left: 0 !important } .flip h2 strong { margin-left: 1.1em !important } .flip p { margin-left: 0 }
@@ -134,7 +134,7 @@ main::after { content: ''; position: absolute; inset: 0; z-index: 0; pointer-eve
 .note .fine { margin-top: 20px; font-size: 14px; color: #665e6c } .note .cmd { margin-top: 10px; background: rgb(31 29 38 / .07); color: var(--ink); border-radius: 11px; padding: 5px 5px 5px 13px } .note .cmd code { font-size: 12.5px } .note .cmd button { background: rgb(31 29 38 / .1); padding: 7px 13px; font-size: 13px; border-radius: 8px } .note .cmd button:hover { background: rgb(31 29 38 / .17) } .note .cmd :focus-visible { outline-color: var(--ink) }
 
 /* ---------- the rail: a strip of the road, and a car that drives it ---------- */
-#rail, #rail:hover { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; border-radius: 0; padding: 14px 0; gap: 0 } #rail { right: 18px; display: grid; --paint: var(--coral) } #rail[data-at=app] { --paint: #fff6e6 } #rail:is([data-at=terminal], [data-at=code]) { --paint: #3ecf9a } #rail[data-at=phone] { --paint: var(--sun) } #rail[data-at=hero] { --paint: var(--sun) }
+#rail, #rail:hover { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; border-radius: 0; padding: 14px 0; gap: 0 } #rail { right: 18px; display: grid; --paint: var(--coral) } #rail[data-at=app] { --paint: #fff6e6 } #rail:is([data-at=terminal], [data-at=code]) { --paint: #3ecf9a } #rail:is([data-at=phone], [data-at=chat]) { --paint: var(--sun) } #rail[data-at=hero] { --paint: var(--sun) }
 .road { position: absolute; right: 0; top: 0; bottom: 0; width: 26px; border-radius: 13px; background: #6a6480; box-shadow: inset 0 0 0 2px #fff6e6, 0 2px 10px rgb(31 29 38 / .16) } .road::after { content: ''; position: absolute; left: 12px; top: 14px; bottom: 14px; width: 2px; background: repeating-linear-gradient(#fff6e6 0 7px, transparent 7px 15px); opacity: .75 }
 #rail .car { position: absolute; right: 13px; top: 0; width: 18px; height: 28px; transform-origin: 0 0; margin-right: -9px; pointer-events: none; overflow: visible } #rail .car { right: 4px; margin: 0 } #rail .paint { fill: var(--paint); transition: fill .3s } 
 #rail a, #rail a[aria-current] { position: relative; display: flex; align-items: center; justify-content: flex-end; height: 40px; width: auto; min-width: 26px; padding: 0 38px 0 12px; border-radius: 8px; color: var(--ink); text-decoration: none; background: none !important } #rail a::before, #rail a[aria-current]::before { display: none }
@@ -152,3 +152,9 @@ main::after { content: ''; position: absolute; inset: 0; z-index: 0; pointer-eve
   .close.turn dl { max-width: none } .brief .turn dl { grid-template-columns: repeat(3, minmax(0, 1fr)) } .part h2, .part p { margin-left: 0 }
 }
 .note .cmd code { white-space: normal; overflow-wrap: anywhere }
+
+/* terminal and chat: one window, cut on the diagonal */
+.both .pane { position: relative; overflow: hidden; border-radius: clamp(14px, 2vw, 26px) } .both .pane img { border-radius: 0 }
+@media (max-width: 600px) { .both .pane { aspect-ratio: 1.07 } .both .pane img { position: absolute; inset: 0 auto auto -29%; width: 147%; height: auto; max-width: none } }
+
+#yes[hidden], #watch[hidden] { display: none }
