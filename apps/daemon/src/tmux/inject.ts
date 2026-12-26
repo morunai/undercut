@@ -24,6 +24,7 @@ import type { ScreenInspector, ScreenState, TmuxServerControl } from "../interfa
 import {
   agentList,
   boxText,
+  boxTitle,
   classifyScreen,
   createScreenInspector,
   type ModelPicker,
@@ -79,6 +80,14 @@ const ENDING_TRIES = 10;
 const PICKER_TRIES = 30;
 /** Keys to get from any row of the list of agents to `main`; a long draft takes some Downs to leave. */
 const LIST_STEPS = 80;
+/** One level of the way to an agent in Claude Code's list. */
+export interface AgentStep {
+  row: number;
+  label: string;
+}
+
+/** Rows further down to look at: an agent that has just ended stays in the list for a moment. */
+const AGENT_TRIES = 4;
 /** The input box is back (also with a draft in it). */
 const AT_PROMPT: ReadonlySet<ScreenState> = new Set(["ready", "busy", "input_pending"]);
 /** Claude Code's `chat:stash`; with an empty box it brings the draft back. */
@@ -187,6 +196,57 @@ export class PromptInjector {
       "conflict",
       `the terminal of thread ${target.threadId} shows one of its agents; go back to main there first`,
     );
+  }
+
+  /** The terminal shows the conversation itself. */
+  async viewMain(target: PromptTarget): Promise<void> {
+    await this.atMain(target);
+  }
+
+  /**
+   * The terminal shows an agent of Claude Code's list. `path`: from an agent of the conversation down to it, as an
+   * agent's own agents are only listed while that one is on screen; `row` counts from the first below `main` or below
+   * that agent. Taken is that row or one just below it, whichever has `label` over its input box; when none has, it
+   * goes back to `main` and refuses. Only arrow keys, and Enter in the list.
+   */
+  async viewAgent(target: PromptTarget, path: readonly AgentStep[]): Promise<void> {
+    await this.atMain(target);
+    let shown = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
+    const press = async (key: string, there: () => boolean, looks: number) => {
+      if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return false;
+      await this.deps.tmux.sendKeysToPane(target.paneId, [key]);
+      for (let i = 0; i < looks; i++) {
+        shown = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
+        if (there()) return true;
+        if (this.settleMs > 0) await Bun.sleep(this.settleMs / 10);
+      }
+      return false;
+    };
+    const list = () => agentList(shown);
+    const atAgent = () => list()?.at === "agent";
+    // Into the list: a draft of several lines takes some Downs.
+    for (let i = 0; list() && !list()?.at && i < LIST_STEPS; i++) await press("Down", () => !!list()?.at, 5);
+    let found = list()?.at === "main";
+    for (const { row, label } of path) {
+      if (!found) break;
+      found = false;
+      const isIt = () => list()?.shown === "agent" && sameTitle(boxTitle(shown), label);
+      for (let i = 0; i < row; i++) await press("Down", atAgent, 5);
+      for (let i = 0; i < AGENT_TRIES && !found; i++) {
+        if (!(await press("Down", atAgent, 5))) continue;
+        const before = boxTitle(shown);
+        const another = () => list()?.shown === "agent" && boxTitle(shown) !== before;
+        await press("Enter", () => isIt() || another(), 20);
+        found = isIt();
+      }
+    }
+    if (!found) {
+      await this.atMain(target);
+      const label = path.at(-1)?.label;
+      throw new CcxError("conflict", `Claude Code's list in thread ${target.threadId} does not show "${label}"`);
+    }
+    // Back to the input box: in the list, letters are commands (`x` stops an agent).
+    for (let i = 0; list()?.at && i < LIST_STEPS; i++) await press("Up", () => !list()?.at, 3);
   }
 
   /**
@@ -426,4 +486,11 @@ function screenRefusal(threadId: string, state: ScreenState, title: string): str
     default:
       return `thread ${threadId} is not at an empty input prompt${open}`;
   }
+}
+
+/** Claude Code shortens a long name with `…`, and breaks no line in it. */
+function sameTitle(title: string | undefined, label: string): boolean {
+  if (!title) return false;
+  const name = label.replace(/\s+/g, " ").trim();
+  return title.endsWith("…") ? name.startsWith(title.slice(0, -1).trimEnd()) : title === name;
 }

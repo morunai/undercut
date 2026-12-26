@@ -42,8 +42,8 @@ const PANELS =
 /** The empty box while prompts wait. Under the cursor its first letter is not dim. */
 const QUEUE_HINT = /^Press up to edit queued/;
 const QUEUED = /⎿\s+Queued\b/;
-/** A row of the list of agents: where the keys are, and `⏺` for the one on screen. */
-const AGENT_ROW = /^ *(❯ +)?([⏺●◯○]) +(\S.*)$/;
+/** A row of the list of agents: where the keys are, and `⏺` for the one on screen. `├ ◯`: an agent of the agent above. */
+const AGENT_ROW = /^ *(❯ +)?(?:[├└│─]+ *)*([⏺●◯○]) +(\S.*)$/;
 /** Non-empty lines above the input box where the working line is (borders and hints included). */
 const NEAR = 6;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are the input.
@@ -120,6 +120,14 @@ export function agentList(capture: string): AgentList | undefined {
     shown: rows[0]?.shown ? "main" : "agent",
     ...(at < 0 ? {} : { at: at === 0 ? ("main" as const) : ("agent" as const) }),
   };
+}
+
+/** Whose view it is: the name in the input box's top border, which stays while the list tells what the agent does now. */
+export function boxTitle(capture: string): string | undefined {
+  const rules = stripAnsi(capture)
+    .split("\n")
+    .filter((l) => BOX_RULE.test(l));
+  return /^\s*[─━]{3,}\s+(\S.*?)\s+[─━]+\s*$/.exec(rules.at(-2) ?? "")?.[1];
 }
 
 function agentRows(lines: readonly string[]) {

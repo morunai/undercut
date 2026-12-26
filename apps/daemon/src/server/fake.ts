@@ -131,6 +131,11 @@ export class FakeThreadService implements ThreadService {
     this.get(threadId);
   }
 
+  async viewAgent(threadId: string, agentId?: string): Promise<void> {
+    this.record("viewAgent", threadId, agentId);
+    this.get(threadId);
+  }
+
   async chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse> {
     this.record("chooseModel", threadId, choice);
     this.get(threadId);

@@ -74,6 +74,7 @@ import type {
   UpdateThreadRequest,
   UpdateThreadResponse,
   UploadResponse,
+  ViewAgentRequest,
 } from "./generated/types";
 
 /** Default daemon port (overridable with CCX_PORT). */
@@ -366,6 +367,8 @@ export const ROUTES = {
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
   /** Stop the current turn (Esc in Claude Code). Prompts queued meanwhile are read next. 409 while a dialog is open. */
   interruptThread: { method: "POST", path: "/v1/threads/:id/interrupt" },
+  /** Switch the terminal to one of Claude's running agents, or back (ViewAgentRequest). 409 when it cannot get there. */
+  viewAgent: { method: "POST", path: "/v1/threads/:id/view-agent" },
   /** The models and effort levels Claude Code offers. */
   models: { method: "GET", path: "/v1/models" },
   /** Model and effort of the running session. */
@@ -481,6 +484,7 @@ export interface RouteBodies {
   takeoverThread: { request: TakeoverRequest; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
   interruptThread: { request: undefined; response: OkResponse };
+  viewAgent: { request: ViewAgentRequest; response: OkResponse };
   models: { request: undefined; response: ListModelsResponse };
   setModel: { request: SetModelRequest; response: SetModelResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };

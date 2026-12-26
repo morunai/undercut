@@ -25,6 +25,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `thread.unread` | what finished and was not read yet, shared by all apps (§15) |
 | `pullRequests` | `thread.pullRequests` event, `StateSnapshot.pullRequests` (§16) |
 | `thread.interrupt` | prompts while Claude works, `POST /v1/threads/:id/interrupt` ("Prompts while Claude works") |
+| `thread.viewAgent` | `POST /v1/threads/:id/view-agent` `{"agentId"?}`: the terminal shows that running subagent, or Claude itself without one; 409 when it cannot get there |
 | `thread.changes` | `GET /v1/threads/:id/changes` (§17) |
 | `thread.model` | `GET /v1/models`, `POST /v1/threads/:id/model`, `Statusline.modelId` and `effort` ("Model and effort") |
 

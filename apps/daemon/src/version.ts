@@ -69,4 +69,5 @@ export const DAEMON_CAPABILITIES = [
   "permission.answers",
   "settings.claude",
   "terminals.home",
+  "thread.viewAgent",
 ] as const;

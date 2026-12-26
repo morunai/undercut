@@ -3878,6 +3878,16 @@ export type ClaudeModel = {
 }
 
 /**
+ * POST /v1/threads/:id/view-agent: whom the thread's terminal shows.
+ */
+export type ViewAgentRequest = {
+    /**
+     * Agent.id of a running subagent of the thread. Absent: the conversation itself.
+     */
+    agentId?: string;
+}
+
+/**
  * POST /v1/threads/:id/model. `model`, `effort` or both, for this session only.
  */
 export type SetModelRequest = {

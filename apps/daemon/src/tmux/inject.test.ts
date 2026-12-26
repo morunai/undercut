@@ -504,9 +504,9 @@ describe("PromptInjector (D25)", () => {
     let text = opts.box ?? "";
     const screen = () => {
       const row = (i: number) =>
-        `${i === at ? "❯" : " "} ${i === shown ? "⏺" : "◯"} ${i ? `general-purpose  Job ${i}` : "main"}`;
+        `${i === at ? "❯" : " "} ${i === shown ? "⏺" : "◯"} ${i ? `general-purpose  Running step ${i}` : "main"}`;
       return [
-        RULE,
+        shown ? `${RULE} Job ${shown} ─` : RULE,
         `❯ ${text}`,
         RULE,
         "  ⏵⏵ auto mode on",
@@ -532,7 +532,7 @@ describe("PromptInjector (D25)", () => {
         }
       },
     };
-    return { did, injector: new PromptInjector({ tmux, settleMs: 0 }) };
+    return { did, state: () => ({ shown, at, text }), injector: new PromptInjector({ tmux, settleMs: 0 }) };
   }
 
   test("a prompt goes to the conversation, not to the agent its terminal shows", async () => {
@@ -552,6 +552,38 @@ describe("PromptInjector (D25)", () => {
     const stuckAtMain = withAgents(3, 2, 0, { stuck: true });
     expect(await code(stuckAtMain.injector.inject(target(), { text: "hi" }))).toBe("conflict");
     expect(stuckAtMain.did).toEqual(["Enter"]);
+  });
+
+  test("viewAgent: the terminal shows that agent, the keys back in the box; else main", async () => {
+    for (const [from, at] of [[0], [0, 2], [5], [30, 30]] as [number, number?][]) {
+      const t = withAgents(30, from, at, { box: "half a thought" });
+      await t.injector.viewAgent(target("working"), [{ row: 6, label: "Job 7" }]);
+      expect(t.state()).toEqual({ shown: 7, at: undefined, text: "half a thought" });
+      await t.injector.viewMain(target("working"));
+      expect(t.state()).toEqual({ shown: 0, at: undefined, text: "half a thought" });
+      expect(t.did).toEqual([]);
+    }
+    // Two that have ended are still listed above it.
+    const late = withAgents(5, 0);
+    await late.injector.viewAgent(target(), [{ row: 1, label: "Job 4" }]);
+    expect(late.state().shown).toBe(4);
+    const gone = withAgents(3, 0);
+    expect(await code(gone.injector.viewAgent(target(), [{ row: 0, label: "Another job" }]))).toBe("conflict");
+    expect(gone.state()).toEqual({ shown: 0, at: undefined, text: "" });
+    // An agent's own agents: `├ ◯`, listed while it is on screen.
+    const nested = [
+      `${RULE} Job 1 ─`,
+      "❯ ",
+      RULE,
+      "",
+      "  ◯ main",
+      "  ⏺ general-purpose  Step",
+      "❯ ├ ◯ general-purpose  Step",
+    ];
+    expect(agentList(nested.join("\n"))).toEqual({ shown: "agent", at: "agent" });
+    const none = fakeTmux([IDLE]);
+    const plain = new PromptInjector({ tmux: none, settleMs: 0 });
+    expect(await code(plain.viewAgent(target(), [{ row: 0, label: "Job 1" }]))).toBe("conflict");
   });
 
   test("interrupt stops the conversation, not the agent its terminal shows", async () => {

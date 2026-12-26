@@ -494,6 +494,12 @@ export function createFetchHandler(deps: HttpDeps) {
       const res: OkResponse = { ok: true };
       return json(res);
     })
+    .add("POST", ROUTES.viewAgent.path, async ({ req }, { id }) => {
+      const { agentId } = await body(req, "ViewAgentRequest");
+      await deps.threads.viewAgent(id as string, agentId);
+      const res: OkResponse = { ok: true };
+      return json(res);
+    })
     .add("GET", ROUTES.models.path, async () => {
       if (!deps.models) throw notImplemented("the list of models");
       const res: ListModelsResponse = { models: await deps.models.list() };

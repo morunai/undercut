@@ -834,6 +834,8 @@ export interface ThreadService {
    * dialog or permission request is open (Esc would answer it).
    */
   interruptThread(threadId: string): Promise<void>;
+  /** POST /v1/threads/:id/view-agent: the terminal shows that running subagent, or (absent) Claude itself. */
+  viewAgent(threadId: string, agentId?: string): Promise<void>;
   /** POST /v1/threads/:id/model: model and effort of a running claude, for its session only (tmux/inject.ts). */
   chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse>;
   /**
