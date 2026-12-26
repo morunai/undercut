@@ -125,7 +125,7 @@ export interface HttpDeps {
   /** GET, POST /v1/threads/:id/handoff, POST …/undo (handoff/service.ts). Absent → 501. */
   handoffs?: Pick<HandoffService, "preview" | "start" | "undo">;
   /** What a request from an agent's own tools may touch (threads/agent-wall.ts). Absent: everything. */
-  wall?: Pick<AgentWall, "agentOf" | "check" | "seen" | "started">;
+  wall?: Pick<AgentWall, "agentOf" | "check" | "seen" | "started" | "hides">;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
   takeover?: (threadId: string, confirmed: ProcessIdentity[]) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
@@ -442,8 +442,10 @@ export function createFetchHandler(deps: HttpDeps) {
         throw new CcxError("bad_request", "websocket upgrade required");
       }
       const protocol = selectSubprotocol(req.headers.get("sec-websocket-protocol"));
+      const agent = callingAgent(req);
       const data: WsData = {
-        since: parseSince(url.searchParams.get(WS_SINCE_PARAM)),
+        // Among what is still remembered may be threads of another agent that are gone by now.
+        ...(agent === undefined ? { since: parseSince(url.searchParams.get(WS_SINCE_PARAM)) } : { agent }),
         ...(local ? {} : { remote: true }),
         ...(cred.kind === "device" ? { deviceId: cred.deviceId } : {}),
       };

@@ -1,6 +1,6 @@
 /** An agent's own tools reach threads of its own agent only: over the real routes, with a real store behind them. */
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { AGENT_HEADER, HOOK_HEADERS, type StateSnapshot } from "@ccx/protocol";
+import { AGENT_HEADER, HOOK_HEADERS, type StateSnapshot, type Thread } from "@ccx/protocol";
 import { systemClock } from "../clock";
 import { InMemoryEventBus } from "../events";
 import { MemoryAuditLog } from "../permissions/audit";
@@ -8,6 +8,7 @@ import { type RunningServer, startServer } from "../server";
 import { FakeHandoffService, FakePermissionBroker, FakeThreadService } from "../server/fake";
 import { createStore, type SqliteStore } from "../store";
 import { makeProject, makeSession, makeThread } from "../store/fixtures";
+import { waitUntil } from "../tmux/testkit";
 import { AgentWall } from "./agent-wall";
 
 const TOKEN = "t".repeat(43);
@@ -122,4 +123,38 @@ test("no agent hands a thread over, not even its own", async () => {
   expect(over).toMatchObject({ status: 200, body: { thread: { agent: "codex" } } });
   expect((await call({}, "POST", "/threads/claude1/handoff/undo")).status).toBe(200);
   expect((await call({}, "POST", "/threads/claude1/handoff", { to: "codex" })).status).toBe(400);
+});
+
+test("a stream that an agent opened while all threads were its own ends when another agent's thread begins", async () => {
+  const all = store.listThreads().filter((t) => t.agent);
+  for (const t of all) store.deleteThread(t.id);
+  bus.publish("transcript.appended", { threadId: "codex2", sessionId: "gone", messages: [] }, "codex2");
+  const open = (from: Record<string, string>) => {
+    const headers = { authorization: `Bearer ${TOKEN}`, ...from };
+    const url = `${srv.urls[0]?.replace("http", "ws")}/v1/events?since=0`;
+    const ws = new WebSocket(url, { headers } as unknown as string);
+    const got: string[] = [];
+    let closed: string | undefined;
+    ws.onmessage = (m) => void got.push(String(m.data));
+    ws.onclose = (e) => {
+      closed = `${e.code} ${e.reason}`;
+    };
+    return { ws, got, closed: () => closed };
+  };
+  const agent = open(shell("claude"));
+  const person = open({});
+  await waitUntil(() => agent.got.length > 0 && person.got.length > 0);
+  // Nor what is still remembered of one that was deleted.
+  expect(agent.got.join()).not.toContain("codex2");
+  bus.publish("thread.updated", { thread: store.getThread("claude1") as Thread }, "claude1");
+  await waitUntil(() => agent.got.length === 2);
+  for (const t of all) {
+    const thread = store.insertThread(t) ?? t;
+    bus.publish("thread.created", { thread }, thread.id);
+  }
+  await waitUntil(() => agent.closed() !== undefined);
+  expect(agent.closed()).toContain("1008");
+  expect(agent.got).toHaveLength(2);
+  expect(person.got.join()).toContain("SECRET codex1");
+  person.ws.close();
 });

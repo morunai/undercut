@@ -7,7 +7,7 @@
  * runs in an agent's shell (`X-Ccx-Agent`). There is no setting. What an agent can read from the disk by itself is a matter
  * of its sandbox, not of this.
  */
-import type { CreateThreadRequest, StateSnapshot, Thread } from "@ccx/protocol";
+import type { CreateThreadRequest, Event, StateSnapshot, Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { Store } from "../interfaces";
 import type { AuditLog } from "../permissions/audit";
@@ -46,6 +46,14 @@ export class AgentWall {
         "Ask the user to hand this over if you need it.";
       this.refuse(agent, kind === "events" ? undefined : id, reason);
     }
+  }
+
+  /** Whether an event is about a thread or a conversation of another agent's. */
+  hides(agent: string, event: Pick<Event, "threadId" | "payload">): boolean {
+    const { store } = this.deps;
+    const { sessionId } = event.payload as { sessionId?: unknown };
+    const session = typeof sessionId === "string" ? store.getSession(sessionId) : undefined;
+    return [store.getThread(event.threadId ?? ""), session].some((of) => of && agentOf(of) !== agent);
   }
 
   /** A new thread is of the agent that starts it, which need not say so. */

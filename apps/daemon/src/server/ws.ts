@@ -9,8 +9,10 @@ import type { BusEvent, Clock, EventBus, ThreadService, Unsubscribe } from "../i
  */
 export const WS_APP_PROTOCOL = "ccx.v1";
 
-/** Close codes. 1008 policy (never sent today: auth happens before upgrade), 1011 server error. */
+/** Close codes. */
 export const WS_CLOSE = {
+  /** An agent's own stream, and a thread of another agent began (threads/agent-wall.ts). It would be refused now. */
+  policy: 1008,
   /** Client fell too far behind; reconnect with ?since=<last seq> (or take a fresh snapshot). */
   lagging: 1013,
   serverError: 1011,
@@ -26,6 +28,8 @@ export interface WsData {
   unsubscribe?: Unsubscribe;
   /** Set when the client authenticated with a paired device's token (revocation closes it). */
   deviceId?: string;
+  /** Opened by an agent's own tools: it ends with the first event that `hides` keeps from it. */
+  agent?: string;
   /** Came in on the Tailscale listener: messages go out compressed when the client offers it. */
   remote?: boolean;
   /** The transcripts the client shows (`watchKey`), once it has said so; undefined: it gets everything. */
@@ -37,6 +41,8 @@ export interface EventStreamOptions {
   threads: Pick<ThreadService, "snapshot">;
   /** The replies being written, whole as far as they were sent (HookIngest.liveReplies). */
   liveReplies?: () => EventPayload<"transcript.partial">[];
+  /** What an agent may not hear of (AgentWall.hides). Absent: nothing is kept from it. */
+  hides?: (agent: string, event: Event) => boolean;
   clock: Clock;
   /** Control-frame ping interval (ms). Default 15 000. 0 disables. */
   heartbeatMs?: number;
@@ -171,6 +177,11 @@ export class EventStream {
     let brief: string | undefined;
     for (const ws of [...this.sockets]) {
       if (!forClient(event, ws.data)) continue;
+      if (ws.data.agent !== undefined && this.opts.hides?.(ws.data.agent, event)) {
+        this.close(ws);
+        ws.close(WS_CLOSE.policy, "there are threads of another agent now");
+        continue;
+      }
       if (event.type === "transcript.appended" && ws.data.watch && !ws.data.watch.has(watchKey(event.payload))) {
         brief ??= JSON.stringify(withoutWork(event));
         this.sendText(ws, brief);

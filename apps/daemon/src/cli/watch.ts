@@ -20,6 +20,8 @@ const BACKOFF_MAX_MS = 5000;
 interface ConnectionResult {
   opened: boolean;
   aborted: boolean;
+  /** Ended for good. */
+  refused?: boolean;
   reason: string;
 }
 
@@ -55,6 +57,7 @@ export async function watchCommand(ctx: CliContext, argv: readonly string[]): Pr
       throw new CliError(`cannot open ${client.eventsUrl()}: ${result.reason}`, EXIT.unavailable);
     }
     everOpened ||= result.opened;
+    if (result.refused) throw new CliError(`ccx watch ended: ${result.reason}`, EXIT.error);
     if (result.opened) backoff = BACKOFF_MIN_MS;
     ctx.io.err(`ccx watch: disconnected (${result.reason}); reconnecting in ${backoff}ms`);
     if (!(await sleep(backoff, ctx.signal))) break;
@@ -116,7 +119,7 @@ function connectOnce(
     };
     ws.onclose = (ev) => {
       const reason = ev.reason ? `${ev.code} ${ev.reason}` : `code ${ev.code}`;
-      finish({ aborted: false, reason });
+      finish({ aborted: false, reason, refused: ev.code === 1008 });
     };
   });
 }

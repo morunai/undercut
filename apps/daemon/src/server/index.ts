@@ -146,6 +146,7 @@ export function startServer(opts: ServerOptions): RunningServer {
     bus: opts.bus,
     threads: opts.threads,
     ...(opts.hooks?.liveReplies ? { liveReplies: () => opts.hooks?.liveReplies?.() ?? [] } : {}),
+    ...(opts.wall ? { hides: (agent, event) => opts.wall?.hides(agent, event) !== false } : {}),
     clock,
     heartbeatMs: opts.heartbeatMs,
     onError: (err) => log("event stream failed", err),

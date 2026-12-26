@@ -522,7 +522,8 @@ Under the thread's lock:
 
 **Whose threads.** What an agent reads goes to its own company, so its tools reach threads of its own agent only
 (`threads/agent-wall.ts`): reading, messages, forks and new threads of the other are 403, the state shows them without
-title, note or conversation, and a report about a thread that was handed over has none of its words. The caller is the
+title, note or conversation, and a report about a thread that was handed over has none of its words. An agent can listen
+to events (`ccx watch`) only while all threads are its own; the first of another agent ends that. The caller is the
 thread in `X-Ccx-Thread-Id`, or for the `ccx` command in an agent's shell `X-Ccx-Agent`. There is no setting. It does not
 keep an agent from files on the disk; that is its sandbox's job.
 
