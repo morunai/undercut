@@ -1,6 +1,7 @@
 /** HTTP client the CLI uses to talk to a running daemon (bearer token from $CCX_HOME/token). */
 import { readFileSync } from "node:fs";
 import {
+  AGENT_HEADER,
   type CreateGroupRequest,
   type CreateProjectRequest,
   type CreateProjectResponse,
@@ -14,6 +15,9 @@ import {
   type ForkThreadRequest,
   type ForkThreadResponse,
   type GroupResponse,
+  HANDOFF_PARAMS,
+  type HandoffPreview,
+  type HandoffRequest,
   type HealthResponse,
   type Job,
   type JobAccepted,
@@ -67,17 +71,28 @@ export function readToken(tokenPath: string): string {
   return token;
 }
 
+/** Codex sets one of these for every command it runs, Claude Code CLAUDECODE. */
+const CODEX_SHELL = ["CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"];
+
+/** The coding agent that runs the command, not a person: AgentInfo.id. One that runs in the other's shell counts too. */
+export function agentOfShell(env: EnvSource): string | undefined {
+  if (CODEX_SHELL.some((name) => env[name])) return "codex";
+  return env.CLAUDECODE ? "claude" : undefined;
+}
+
 export class DaemonClient {
   constructor(
     readonly baseUrl: string,
     private readonly token: string,
     private readonly tokenPath: string,
     private readonly fetchImpl: FetchLike = fetch,
+    /** The coding agent whose shell this runs in. */
+    private readonly agent?: string,
   ) {}
 
   static fromEnv(env: EnvSource, fetchImpl?: FetchLike): DaemonClient {
     const { tokenPath } = resolvePaths(env);
-    return new DaemonClient(daemonUrl(env), readToken(tokenPath), tokenPath, fetchImpl);
+    return new DaemonClient(daemonUrl(env), readToken(tokenPath), tokenPath, fetchImpl, agentOfShell(env));
   }
 
   /** ws:// URL for WS /v1/events (token goes in the Authorization header, never the URL). */
@@ -89,7 +104,7 @@ export class DaemonClient {
   }
 
   authHeaders(): Record<string, string> {
-    return { authorization: `Bearer ${this.token}` };
+    return { authorization: `Bearer ${this.token}`, ...(this.agent ? { [AGENT_HEADER]: this.agent } : {}) };
   }
 
   health(): Promise<HealthResponse> {
@@ -161,6 +176,19 @@ export class DaemonClient {
 
   takeover(id: string, req: TakeoverRequest): Promise<TakeoverResponse> {
     return this.request("POST", routePath("takeoverThread", { id }), req);
+  }
+
+  handoffPreview(id: string, to: string): Promise<HandoffPreview> {
+    const query = new URLSearchParams({ [HANDOFF_PARAMS.to]: to });
+    return this.request("GET", `${routePath("handoffPreview", { id })}?${query}`);
+  }
+
+  handOver(id: string, req: HandoffRequest): Promise<UpdateThreadResponse> {
+    return this.request("POST", routePath("handoff", { id }), req);
+  }
+
+  undoHandoff(id: string): Promise<UpdateThreadResponse> {
+    return this.request("POST", routePath("undoHandoff", { id }));
   }
 
   prompt(id: string, req: PromptRequest): Promise<PromptResponse> {

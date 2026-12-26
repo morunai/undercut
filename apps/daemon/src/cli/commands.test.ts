@@ -343,6 +343,38 @@ describe("thread fork / rm / prompt", () => {
     });
   });
 
+  test("handoff shows the text and asks; --yes sends it, and stops only a turn that was spoken of", async () => {
+    expect(await cli(["thread", "handoff", t.id])).toBe(EXIT.usage);
+    expect(await cli(["thread", "handoff", t.id, "--to", "codex", "--undo"])).toBe(EXIT.usage);
+    expect(await cli(["thread", "handoff", t.id, "--to", "codex"])).toBe(EXIT.usage); // nobody to ask
+    expect(out.join("\n")).toContain("ALL OF THE TEXT");
+    const no = async (q: string) => {
+      expect(q).toContain("OpenAI");
+      return false;
+    };
+    expect(await cli(["thread", "handoff", t.id, "--to", "codex"], { confirm: no })).toBe(EXIT.error);
+    expect(daemon.requests.some((r) => r.method === "POST")).toBe(false);
+    expect(await cli(["thread", "handoff", t.id, "--to", "codex", "--note", "Quickly", "--yes"])).toBe(0);
+    expect(daemon.requests.at(-1)?.body).toEqual({ to: "codex", digest: "d1", note: "Quickly" });
+    expect(out.at(-1)).toBe(`${t.id} continues with codex`);
+    t.status = "working";
+    expect(await cli(["thread", "handoff", t.id, "--to", "codex", "--yes"])).toBe(0);
+    expect(err.at(-1)).toContain("still working");
+    expect(daemon.requests.at(-1)?.body).toEqual({ to: "codex", digest: "d1", stopWork: true });
+    expect(await cli(["thread", "handoff", t.id, "--undo"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({ method: "POST", path: `/v1/threads/${t.id}/handoff/undo` });
+  });
+
+  test("in an agent's shell every request says so; a person's says nothing", async () => {
+    const from = async (env: Record<string, string>) => {
+      await cli(["thread", "list"], { env: { ...daemon.env, ...env } });
+      return daemon.requests.at(-1)?.agent;
+    };
+    expect(await from({})).toBeUndefined();
+    expect(await from({ CLAUDECODE: "1" })).toBe("claude");
+    expect(await from({ CODEX_THREAD_ID: "x" })).toBe("codex");
+  });
+
   test("move: --top-level un-nests, --under nests; exactly one of them", async () => {
     expect(await cli(["thread", "move", t.id, "--top-level"])).toBe(0);
     expect(daemon.requests[0]).toMatchObject({ method: "PATCH", body: { parentThreadId: null } });

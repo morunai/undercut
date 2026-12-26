@@ -1,4 +1,4 @@
-/** `ccx thread new|list|fork|rm|prompt|open|rename|move|group|trust|pin|done|note`. */
+/** `ccx thread new|list|fork|handoff|rm|prompt|open|rename|move|group|trust|pin|done|note`. */
 import type {
   CreateThreadRequest,
   ForkThreadRequest,
@@ -16,10 +16,15 @@ import { existingDir, FULL_THREAD_ID, findProject, requireGroup, requireProject,
 export const THREAD_USAGE = `usage: ccx thread <command>
 
   new <project> <title> [--prompt <text>] [--kind issue|task|terminal] [--terminal] [--worktree] [--branch <b>]
-      [--base <ref>] [--group <group>] [--json]           --terminal: a normal terminal tab (login shell); \`claude\` typed there is tracked
+      [--base <ref>] [--group <group>] [--agent claude|codex] [--json]
+                                    --terminal: a normal terminal tab (login shell); \`claude\` typed there is tracked
       <project> is a project id, name or repo path (an unknown repo path registers the project)
   list [project] [--json]           fork tree per project (↳ = fork; ◆ needs input, ● working, ○ idle, ✓ done, ✗ failed)
   fork <thread> [--name <title>] [--prompt <text>] [--worktree] [--branch <b>] [--json]
+  handoff <thread> --to claude|codex [--note <text>] [--yes]
+                                    the other agent continues in the same tab and folder: shows the text it is sent
+                                    and asks first (--yes: does not ask)
+  handoff <thread> --undo           back to the agent and conversation before the handoff
   rm <thread> [--force]             kill window, remove worktree, delete branch if merged (--force: even if not)
   prompt <thread> <text> [--no-submit] [--command]
                                     send a prompt (gated: only while claude is idle at an empty prompt;
@@ -54,6 +59,8 @@ export async function threadCommand(ctx: CliContext, argv: readonly string[]): P
       return threadList(ctx, rest);
     case "fork":
       return threadFork(ctx, rest);
+    case "handoff":
+      return threadHandoff(ctx, rest);
     case "rm":
     case "delete":
       return threadRm(ctx, rest);
@@ -118,6 +125,7 @@ async function threadNew(ctx: CliContext, argv: readonly string[]): Promise<numb
     worktree: "boolean",
     terminal: "boolean",
     group: "string",
+    agent: "string",
     json: "boolean",
   });
   if (boolFlag(args, "help")) return help(ctx);
@@ -151,6 +159,8 @@ async function threadNew(ctx: CliContext, argv: readonly string[]): Promise<numb
   if (branch !== undefined) req.branch = branch;
   const base = stringFlag(args, "base");
   if (base !== undefined) req.baseRef = base;
+  const agent = stringFlag(args, "agent");
+  if (agent !== undefined) req.agent = agent;
   if (boolFlag(args, "worktree")) req.worktree = true;
   if (boolFlag(args, "no-worktree")) req.worktree = false;
 
@@ -199,6 +209,39 @@ async function threadFork(ctx: CliContext, argv: readonly string[]): Promise<num
 
   const res = await ctx.client().fork(await threadId(ctx, ref), req);
   ctx.io.out(boolFlag(args, "json") ? JSON.stringify(res) : `forked: ${summary(res.thread)}`);
+  return EXIT.ok;
+}
+
+async function threadHandoff(ctx: CliContext, argv: readonly string[]): Promise<number> {
+  const args = parseArgs(argv, { to: "string", note: "string", yes: "boolean", undo: "boolean" });
+  if (boolFlag(args, "help")) return help(ctx);
+  const usage = "ccx thread handoff <thread> --to <agent> [--note <text>] [--yes] | --undo";
+  const [ref] = expectPositionals(args, 1, 1, usage) as [string];
+  const to = stringFlag(args, "to");
+  if (boolFlag(args, "undo") === (to !== undefined)) throw new CliError(`usage: ${usage}`, EXIT.usage);
+  const id = await threadId(ctx, ref);
+  const client = ctx.client();
+  if (to === undefined) {
+    const { thread } = await client.undoHandoff(id);
+    ctx.io.out(`${id} is with ${thread.agent ?? "claude"} again`);
+    return EXIT.ok;
+  }
+  const preview = await client.handoffPreview(id, to);
+  if (!boolFlag(args, "yes")) ctx.io.out(`${preview.text}\n`);
+  for (const w of preview.warnings) ctx.io.err(`! ${w.text}`);
+  if (!boolFlag(args, "yes")) {
+    const question = `Send this text to ${preview.recipient}? ${preview.from} stops, ${to} continues in the same folder.`;
+    if (!ctx.confirm) throw new CliError(`${question} Run again with --yes to confirm.`, EXIT.usage);
+    if (!(await ctx.confirm(question))) return EXIT.error;
+  }
+  const note = stringFlag(args, "note");
+  const { thread } = await client.handOver(id, {
+    to,
+    digest: preview.digest,
+    ...(note !== undefined ? { note } : {}),
+    ...(preview.warnings.some((w) => w.kind === "working") ? { stopWork: true } : {}),
+  });
+  ctx.io.out(`${id} continues with ${thread.agent ?? "claude"}`);
   return EXIT.ok;
 }
 

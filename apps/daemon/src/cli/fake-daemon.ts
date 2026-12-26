@@ -5,7 +5,15 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { Event, Lane, Project, StateSnapshot, Thread, ThreadStatus } from "@ccx/protocol";
+import {
+  AGENT_HEADER,
+  type Event,
+  type Lane,
+  type Project,
+  type StateSnapshot,
+  type Thread,
+  type ThreadStatus,
+} from "@ccx/protocol";
 import type { Server, ServerWebSocket } from "bun";
 
 export interface RecordedRequest {
@@ -13,6 +21,8 @@ export interface RecordedRequest {
   path: string;
   query: string;
   body: unknown;
+  /** AGENT_HEADER, when it was there. */
+  agent?: string;
 }
 
 export interface FakeDaemon {
@@ -108,7 +118,8 @@ export function startFakeDaemon(home: string): FakeDaemon {
     }
     const text = req.method === "GET" || req.method === "DELETE" ? "" : await req.text();
     const body = text ? JSON.parse(text) : undefined;
-    requests.push({ method: req.method, path: url.pathname, query: url.search, body });
+    const agent = req.headers.get(AGENT_HEADER);
+    requests.push({ method: req.method, path: url.pathname, query: url.search, body, ...(agent ? { agent } : {}) });
 
     const route = `${req.method} ${url.pathname}`;
     if (route === "GET /v1/health") return json({ ok: true, version: "0.0.0", pid: process.pid, startedAt: 1 });
@@ -205,7 +216,9 @@ export function startFakeDaemon(home: string): FakeDaemon {
       state.threads.push(thread);
       return json({ project, thread });
     }
-    const m = /^\/v1\/threads\/([^/]+)(\/fork|\/prompt|\/open|\/trust|\/takeover)?$/.exec(url.pathname);
+    const m = /^\/v1\/threads\/([^/]+)(\/fork|\/prompt|\/open|\/trust|\/takeover|\/handoff|\/handoff\/undo)?$/.exec(
+      url.pathname,
+    );
     const thread = m ? state.threads.find((t) => t.id === decodeURIComponent(m[1] as string)) : undefined;
     if (m && !thread) return apiError(404, "not_found", "unknown thread");
     if (thread && req.method === "POST" && m?.[2] === "/fork") {
@@ -220,6 +233,16 @@ export function startFakeDaemon(home: string): FakeDaemon {
       return json({ thread: fork });
     }
     if (thread && req.method === "POST" && m?.[2] === "/prompt") return json({ ok: true, delivery: "submitted" });
+    if (thread && req.method === "GET" && m?.[2] === "/handoff") {
+      const [from, to] = ["claude", url.searchParams.get("to") as string];
+      const working = thread.status === "working" ? [{ kind: "working", text: "Claude is still working." }] : [];
+      const about = { recipient: "OpenAI", removedSecrets: 0, warnings: working };
+      return json({ threadId: thread.id, from, to, text: "ALL OF THE TEXT", digest: "d1", ...about });
+    }
+    if (thread && req.method === "POST" && m?.[2]?.startsWith("/handoff")) {
+      const { agent: _agent, ...rest } = thread;
+      return json({ thread: m[2] === "/handoff" ? { ...rest, agent: body.to } : rest });
+    }
     if (thread && req.method === "POST" && m?.[2] === "/takeover") {
       const killedPids = (body.processes ?? []).map((p: { pid: number }) => p.pid);
       delete thread.openElsewhere;
