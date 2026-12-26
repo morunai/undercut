@@ -195,6 +195,23 @@ describe("over to the other agent", () => {
     expect(over.activeSessionId).toBeUndefined();
   });
 
+  test("back after more than one conversation with the other agent: what was said in all of them", async () => {
+    const s = setup();
+    await s.go();
+    s.arrive("x1");
+    s.say("x1", "user", "All prices in cents");
+    s.say("x1", "assistant_text", "They are.");
+    s.store.updateSession("x1", { endedAt: 1_900_000_000_000, endReason: "clear" });
+    s.store.activateSession(makeSession({ id: "x2", threadId: ID, agent: "codex", startedAt: 1_900_000_000_000 }));
+    s.say("x2", "user", "Rename the button");
+    const { text } = await s.handoffs.preview(ID, "claude");
+    expect(text).not.toContain("Built. Anything else?");
+    expect(text.indexOf("> All prices in cents")).toBeGreaterThan(0);
+    expect(text.indexOf("> Rename the button")).toBeGreaterThan(text.indexOf("> All prices in cents"));
+    await s.go("claude");
+    expect(s.prompt()).toContain("> All prices in cents");
+  });
+
   test("Claude's word that it began got lost: its conversation says it", async () => {
     const s = setup();
     await s.go();

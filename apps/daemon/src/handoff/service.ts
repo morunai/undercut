@@ -197,6 +197,7 @@ export class Handoffs implements HandoffService {
     const digest = digestOf(sessionId, messages);
     const queued = this.complete(messages, sessionId, unwritten ?? { prompts: this.queued(thread) });
     const back = await this.earlier(thread, to);
+    if (back) messages.unshift(...(await this.others(thread, back.since)));
     const facts = gather(messages, back?.since);
     if (facts.ending === "nothing" && !back) {
       throw conflict(`Nothing to hand over yet: ${this.name(agentOf(thread))} has not started a conversation.`);
@@ -229,6 +230,20 @@ export class Handoffs implements HandoffService {
         if (attempt === 2 || !(err instanceof CcxError && err.code === "bad_request")) throw err;
       }
     }
+  }
+
+  /** What else the thread's agent did here from then on: before `/new`, or `/clear`, in its terminal. Oldest first. */
+  private async others(thread: Thread, since: number): Promise<TranscriptMessage[]> {
+    const sessions = this.deps.store
+      .listSessions({ threadId: thread.id })
+      .filter(
+        (s) => s.id !== thread.activeSessionId && agentOf(s) === agentOf(thread) && (s.endedAt ?? since) >= since,
+      );
+    const all = await Promise.all(sessions.map((s) => this.conversation(thread.id, s.id).catch(() => [])));
+    const recent = all
+      .map((messages) => messages.filter((m) => m.ts >= since))
+      .filter((messages) => messages.length > 0);
+    return recent.sort((a, b) => (a[0]?.ts ?? 0) - (b[0]?.ts ?? 0)).flat();
   }
 
   /** What was said to the thread's agent, as far as it may not have read it. */
