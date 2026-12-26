@@ -22,6 +22,7 @@ import type { PromptRequest, PromptResponse, SetModelResponse, ThreadStatus } fr
 import { CcxError } from "../errors";
 import type { ScreenInspector, ScreenState, TmuxServerControl } from "../interfaces";
 import {
+  agentList,
   boxText,
   classifyScreen,
   createScreenInspector,
@@ -76,6 +77,8 @@ const CLEAR_TRIES = 3;
 /** Looks at a thread that is idle while its screen still shows the turn: about a second. */
 const ENDING_TRIES = 10;
 const PICKER_TRIES = 30;
+/** Keys to get from any row of the list of agents to `main`; a long draft takes some Downs to leave. */
+const LIST_STEPS = 80;
 /** The input box is back (also with a draft in it). */
 const AT_PROMPT: ReadonlySet<ScreenState> = new Set(["ready", "busy", "input_pending"]);
 /** Claude Code's `chat:stash`; with an empty box it brings the draft back. */
@@ -104,7 +107,7 @@ export class PromptInjector {
     if (target.permissionPending) {
       throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
     }
-    let before = await this.screen.inspect(target.paneId);
+    let before = await this.atMain(target);
     // The turn is over, and Claude Code still runs its Stop hooks: the screen follows in a moment.
     for (let i = 0; before === "busy" && !queueing && i < ENDING_TRIES; i++) {
       if (this.settleMs > 0) await Bun.sleep(this.settleMs / 3);
@@ -152,6 +155,38 @@ export class PromptInjector {
     await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
     if (!drafted) await this.clearReturned(target);
     return { ok: true, delivery: "submitted" };
+  }
+
+  /**
+   * What the screen shows, with the input box on the conversation itself. The terminal may show one of its agents: a
+   * prompt would go to that agent, and Esc would stop it. Only arrow keys, and Enter on the row `main`; a draft in the
+   * box comes along.
+   */
+  private async atMain(target: PromptTarget): Promise<ScreenState> {
+    const see = () => this.deps.tmux.capturePane(target.paneId, { ansi: true });
+    let shown = await see();
+    for (let i = 0; i < LIST_STEPS; i++) {
+      const list = agentList(shown);
+      if (!list || (list.shown === "main" && !list.at)) return classifyScreen(shown);
+      if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return classifyScreen(shown);
+      // On the row `main` of a list that shows it already, Up goes back to the box.
+      const key = !list.at ? "Down" : list.at === "main" && list.shown === "agent" ? "Enter" : "Up";
+      await this.deps.tmux.sendKeysToPane(target.paneId, [key]);
+      const now = () => JSON.stringify(agentList(shown));
+      const before = now();
+      // From one agent up to the next nothing changes that `agentList` tells.
+      const looks = key === "Up" && list.at === "agent" ? 3 : 20;
+      for (let j = 0; j < looks && now() === before; j++) {
+        if (this.settleMs > 0) await Bun.sleep(this.settleMs / 10);
+        shown = await see();
+      }
+      // A second Enter could reach the box and send the draft in it.
+      if (key === "Enter" && now() === before) break;
+    }
+    throw new CcxError(
+      "conflict",
+      `the terminal of thread ${target.threadId} shows one of its agents; go back to main there first`,
+    );
   }
 
   /**
@@ -295,7 +330,7 @@ export class PromptInjector {
     if (target.permissionPending) {
       throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
     }
-    let screen = await this.screen.inspect(target.paneId);
+    let screen = await this.atMain(target);
     const sentAt = this.sent.get(target.paneId) ?? 0;
     const atPrompt = () => screen === "ready" || screen === "input_pending";
     while (target.status !== "working" && atPrompt() && Date.now() - sentAt < JUST_SENT_MS) {

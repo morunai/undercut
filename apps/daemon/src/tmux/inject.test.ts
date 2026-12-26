@@ -10,6 +10,7 @@ import { CcxError } from "../errors";
 import { tempDir } from "../testing";
 import { type ModelChoice, PromptInjector, type PromptTarget } from "./inject";
 import {
+  agentList,
   classifyScreen,
   modelPicker,
   modelSwitchQuestion,
@@ -66,6 +67,14 @@ const REAL = readFileSync(join(import.meta.dir, "../../test/fixtures/claude-scre
     return { state, id: `${name} ${columns}`, screen: lines.join("\n") };
   });
 const real = (id: string) => REAL.find((r) => r.id === id)?.screen as string;
+
+/** The box and the list of agents below it, Claude Code 2.1.358: `=== <name>`, then the screen. */
+const LISTS = new Map(
+  readFileSync(join(import.meta.dir, "../../test/fixtures/claude-agent-list.txt"), "utf8")
+    .split(/^=== /m)
+    .slice(1)
+    .map((part): [string, string] => [part.slice(0, part.indexOf("\n")), part.slice(part.indexOf("\n") + 1)]),
+);
 
 const NAMED = `${"─".repeat(24)} Fix the login ─`;
 
@@ -468,6 +477,90 @@ describe("PromptInjector (D25)", () => {
     expect(await send(WORKING)).toEqual(["queued", false]); // read already: Esc would stop its own turn
     expect(await send(IDLE)).toEqual(["submitted", false]);
     expect(await send(PERMISSION)).toEqual(["submitted", false]); // Esc would answer the dialog
+  });
+
+  test("agentList: whom the box talks to and where the keys are; its rows are not the input box", () => {
+    const seen = [...LISTS].map(([name, screen]) => [name, agentList(screen), classifyScreen(screen)]);
+    expect(seen).toEqual([
+      ["main", { shown: "main" }, "ready"],
+      ["list-main", { shown: "main", at: "main" }, "ready"],
+      ["list-agent", { shown: "main", at: "agent" }, "ready"],
+      ["agent", { shown: "agent" }, "ready"],
+      ["agent-list", { shown: "agent", at: "agent" }, "ready"],
+      ["agent-draft", { shown: "agent" }, "input_pending"],
+      ["agent-draft-list", { shown: "agent", at: "main" }, "input_pending"],
+      ["agent-lines", { shown: "agent" }, "input_pending"],
+      ["agent-narrow", { shown: "agent", at: "main" }, "input_pending"],
+    ]);
+    expect(agentList(IDLE)).toBeUndefined();
+    // A status line with a branch, and a draft that looks like a row.
+    expect(agentList([IDLE, "  ● main", "  ⏵⏵ auto mode on"].join("\n"))).toBeUndefined();
+    expect(classifyScreen(box("◯ main", "").join("\n"))).toBe("input_pending");
+  });
+
+  /** Claude Code with `agents` agents, on screen the one numbered `shown` (0: main) and the keys on row `at`. */
+  function withAgents(agents: number, shown: number, at?: number, opts: { box?: string; stuck?: boolean } = {}) {
+    const did: string[] = [];
+    let text = opts.box ?? "";
+    const screen = () => {
+      const row = (i: number) =>
+        `${i === at ? "❯" : " "} ${i === shown ? "⏺" : "◯"} ${i ? `general-purpose  Job ${i}` : "main"}`;
+      return [
+        RULE,
+        `❯ ${text}`,
+        RULE,
+        "  ⏵⏵ auto mode on",
+        "",
+        ...Array.from({ length: agents + 1 }, (_, i) => row(i)),
+      ].join("\n");
+    };
+    const tmux = {
+      capturePane: async () => screen(),
+      pasteBracketed: async (_pane: string, pasted: string) => {
+        [text, at] = [pasted, undefined];
+      },
+      sendKeysToPane: async (_pane: string, [key = ""]: readonly string[]) => {
+        if (opts.stuck) return void did.push(key);
+        if (key === "Escape") did.push(shown ? `stopped ${shown}` : "stopped main");
+        else if (key === "C-s") text = "";
+        else if (key === "Down") at = at === undefined ? 0 : Math.min(at + 1, agents);
+        else if (key === "Up") at = at ? at - 1 : undefined;
+        else if (key === "Enter" && at !== undefined) shown = at;
+        else if (key === "Enter") {
+          did.push(`${text} → ${shown || "main"}`);
+          text = "";
+        }
+      },
+    };
+    return { did, injector: new PromptInjector({ tmux, settleMs: 0 }) };
+  }
+
+  test("a prompt goes to the conversation, not to the agent its terminal shows", async () => {
+    for (const [shown, at] of [[0], [0, 0], [0, 7], [3], [7, 7], [1, 0], [30, 30]] as [number, number?][]) {
+      const t = withAgents(30, shown, at);
+      expect((await t.injector.inject(target(), { text: "hi" })).delivery).toBe("submitted");
+      expect(t.did).toEqual(["hi → main"]);
+    }
+    // A draft is set aside there, and is never sent on the way.
+    const drafted = withAgents(3, 2, undefined, { box: "half a thought" });
+    await drafted.injector.inject(target(), { text: "hi" }, { makeRoom: true });
+    expect(drafted.did).toEqual(["hi → main"]);
+    // The list does not follow: nothing is typed, no Enter.
+    const stuck = withAgents(3, 2, undefined, { stuck: true });
+    expect(await code(stuck.injector.inject(target(), { text: "hi" }))).toBe("conflict");
+    expect(new Set(stuck.did)).toEqual(new Set(["Down"]));
+    const stuckAtMain = withAgents(3, 2, 0, { stuck: true });
+    expect(await code(stuckAtMain.injector.inject(target(), { text: "hi" }))).toBe("conflict");
+    expect(stuckAtMain.did).toEqual(["Enter"]);
+  });
+
+  test("interrupt stops the conversation, not the agent its terminal shows", async () => {
+    const working = withAgents(3, 2);
+    expect(await working.injector.interrupt(target("working"))).toBe(true);
+    expect(working.did).toEqual(["stopped main"]);
+    const idle = withAgents(3, 2);
+    expect(await idle.injector.interrupt(target("idle"))).toBe(false);
+    expect(idle.did).toEqual([]);
   });
 
   test("interrupt: one Esc to a working claude, nothing when idle, never to a dialog", async () => {

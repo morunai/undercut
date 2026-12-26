@@ -357,4 +357,17 @@ describe("turns that end without a hook", () => {
     expect(s.over).toEqual(["thr_a"]);
     await s.monitor.stop();
   });
+
+  test("one of its agents on screen: a prompt that stands still there is no end of the turn", async () => {
+    const list = (main: string, agent: string) => `\n  ${main} main\n  ${agent} general-purpose  Fix the tests`;
+    const s = setup({ "%1": at(["⏺ Done."]) + list("◯", "⏺") });
+    s.monitor.start();
+    s.setStatus("thr_a", "working");
+    for (let i = 0; i < 3; i++) await s.monitor.tick();
+    expect(s.over).toEqual([]);
+    s.screens["%1"] = at(["⏺ Done."]) + list("⏺", "◯");
+    await s.monitor.tick();
+    expect(s.over).toEqual(["thr_a"]);
+    await s.monitor.stop();
+  });
 });

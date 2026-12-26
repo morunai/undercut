@@ -15,6 +15,8 @@
  * (`Send or clear your message to answer`), whatever the chat above quotes.
  * - a slash command's panel (2.1.356) takes the place of the input box, below a rule of `▔`, its name first. So does a
  *   finished plan: only the names in PANELS count. Permissions, questions and the trust question have a `─` rule.
+ * - the agents a conversation has are listed under the footer (`⏺ main`, `◯ general-purpose  Fix the tests`): `⏺` is the
+ *   one the box talks to, `❯` the row the arrow keys are on. That `❯` is not the input box; see `agentList`.
  * Anything not recognised is `unknown`; callers treat every state except `ready` as "do not paste".
  */
 import type { CaptureOptions, ScreenInspector, ScreenState } from "../interfaces";
@@ -40,6 +42,8 @@ const PANELS =
 /** The empty box while prompts wait. Under the cursor its first letter is not dim. */
 const QUEUE_HINT = /^Press up to edit queued/;
 const QUEUED = /⎿\s+Queued\b/;
+/** A row of the list of agents: where the keys are, and `⏺` for the one on screen. */
+const AGENT_ROW = /^ *(❯ +)?([⏺●◯○]) +(\S.*)$/;
 /** Non-empty lines above the input box where the working line is (borders and hints included). */
 const NEAR = 6;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are the input.
@@ -85,7 +89,8 @@ export function classifyScreen(capture: string): ScreenState {
     if (DIALOG.test(plain)) return "dialog";
   }
   if (panel !== undefined) return "unknown"; // a `❯` there is a choice, not the input box
-  for (let i = lines.length - 1; i >= 0; i--) {
+  const listed = agentRows(plain.split("\n"))?.at ?? lines.length;
+  for (let i = listed - 1; i >= 0; i--) {
     const raw = lines[i] ?? "";
     const text = stripAnsi(raw).replace(/^[\s│┃|]+/, "");
     if (!text.startsWith(PROMPT)) continue;
@@ -97,6 +102,38 @@ export function classifyScreen(capture: string): ScreenState {
     return rest.replace(/[\s ]+/g, "") === "" ? (busy ? "busy" : "ready") : "input_pending";
   }
   return "unknown";
+}
+
+export interface AgentList {
+  /** Whom the input box talks to, and Esc stops. */
+  shown: "main" | "agent";
+  /** The row the arrow keys are on; undefined when they are in the input box. */
+  at?: "main" | "agent";
+}
+
+/** The list of agents under the input box; undefined when there is none. Its first row is always `main`. */
+export function agentList(capture: string): AgentList | undefined {
+  const rows = agentRows(stripAnsi(capture).split("\n"))?.rows;
+  if (!rows) return undefined;
+  const at = rows.findIndex((r) => r.selected);
+  return {
+    shown: rows[0]?.shown ? "main" : "agent",
+    ...(at < 0 ? {} : { at: at === 0 ? ("main" as const) : ("agent" as const) }),
+  };
+}
+
+function agentRows(lines: readonly string[]) {
+  const rule = lines.findLastIndex((l) => BOX_RULE.test(l));
+  if (rule < 0) return undefined;
+  const row = (l: string | undefined) => {
+    const [, selected, mark, name = ""] = AGENT_ROW.exec(l ?? "") ?? [];
+    return mark === undefined ? undefined : { selected: selected !== undefined, shown: /[⏺●]/.test(mark), name };
+  };
+  // A status line of the user's stands above it, and can begin with a dot too.
+  const at = lines.findLastIndex((l, i) => i > rule && /^main(?: {2,}\S.*| *)$/.test(row(l)?.name ?? ""));
+  if (at < 0 || !row(lines[at + 1])) return undefined;
+  const rows = lines.slice(at).flatMap((l) => row(l) ?? []);
+  return { at, rows };
 }
 
 /** The first line of the panel in place of the input box; undefined when none is open. */

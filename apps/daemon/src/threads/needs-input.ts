@@ -25,7 +25,7 @@
  */
 import type { PendingInput, Thread, ThreadStatus, TranscriptMessage } from "@ccx/protocol";
 import type { BusEvent, CaptureOptions, Clock, EventBus, Store, ThreadService, Unsubscribe } from "../interfaces";
-import { BUSY, classifyScreen, stripAnsi } from "../tmux/screen";
+import { agentList, BUSY, classifyScreen, stripAnsi } from "../tmux/screen";
 import { parseActivity, showsTurnEnd } from "./activity";
 import { asksFor, OpenCalls } from "./open-calls";
 
@@ -67,6 +67,8 @@ const TEXT_MAX = 200;
 
 export function seenOf(capture: string): Seen {
   const state = classifyScreen(capture);
+  // The terminal shows one of its agents: that tells nothing about the conversation's own turn or dialog.
+  if (state !== "dialog" && agentList(capture)?.shown === "agent") return "other";
   // With text in the box only the working line tells.
   if (state === "ready" || state === "input_pending") {
     return parseActivity(capture)?.state === "working" ? "busy" : "prompt";
