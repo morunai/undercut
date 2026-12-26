@@ -66,7 +66,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const list = (v: unknown): Input[] => (Array.isArray(v) ? v.filter((x) => typeof x === "object" && x !== null) : []);
 
 const INTERRUPTED = /^\[Request interrupted by user[^\]]*\]$/;
-const OTHER = /^(?:Message from Claude in the thread |Report from Undercut, not from the user)/;
+const OTHER = /^(?:Message from (?:Claude|Codex) in the thread |Report from Undercut, not from the user)/;
 /** Says only that the work should go on. */
 const GO_ON =
   /^(?:(?:please|ok|okay|yes)[, ]+)?(?:continue|go on|keep going|carry on|resume|try again|retry|weiter|mach weiter|tiếp|tiếp đi|(?:làm )?tiếp tục(?: đi| nhé)?|làm tiếp(?: đi| nhé)?|thử lại)(?: please)?[\s.!…]*$/iu;

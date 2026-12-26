@@ -3,7 +3,7 @@
  * (`ccx-test-<pid>-rec`), with a fake TUI instead of claude. Never the default or `-L ccx` server.
  */
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ThreadStatus } from "@ccx/protocol";
 import { systemClock } from "../clock";
@@ -309,5 +309,39 @@ describe("lazy recovery (D29)", () => {
     const report = await createRecovery(deps({ launch: undefined, threads })).reconcile();
     expect(recreated).toEqual(["thr_legacy"]);
     expect(report.windowsRecreated).toEqual(["thr_legacy"]);
+  });
+
+  test("a daemon that ended in the middle of a handoff: the parked window opens the first agent, once somebody wants to", async () => {
+    store.insertProject(makeProject({ id: "prj_a", repoPath: tempDir("rec-h-") }));
+    const handoff = { from: "claude", to: "codex", at: 1, state: "starting", sessionId: "s1" };
+    // The row had gone to Codex, the window not yet.
+    store.insertThread(makeThread({ id: "thr_h", worktreePath: tempDir("rec-h1-"), agent: "codex" }));
+    store.updateThread("thr_h", { handoff });
+    store.upsertSession(makeSession({ id: "s1", threadId: "thr_h", endedAt: 2, endReason: "handoff" }));
+    await tmux.ensureSession();
+    const cwd = store.getThread("thr_h")?.cwd as string;
+    const old = { cwd, env: { CCX_THREAD_ID: "thr_h" }, cmd: [fake.bin, "old"] };
+    await tmux.newWindow("thr_h", old.cwd, old.env, old.cmd);
+    await waitUntil(() => launches("thr_h").length === 1);
+    const pane = (await tmux.paneRef("thr_h"))?.paneId as string;
+    await tmux.parkPane("thr_h", pane, { ...old, cmd: [fake.bin, "--resume s1"] }, "Handing over to Codex…");
+    await waitUntil(async () => (await tmux.capture("thr_h")).includes("Handing over to Codex…"));
+    // Whoever looks at it now starts nothing.
+    expect(await tmux.tryRelease("thr_h")).toBe(false);
+    const prompt = join(ctx.home, "prompts", "thr_h-1");
+    mkdirSync(join(ctx.home, "prompts"));
+    writeFileSync(prompt, "[Undercut handoff from Claude Code]");
+
+    await createRecovery(deps({ inHandoff: () => true })).reconcile();
+    expect(store.getThread("thr_h")).toMatchObject({ agent: "codex", handoff }); // it is still being done
+    await createRecovery(deps()).reconcile();
+    const back = store.getThread("thr_h");
+    expect(back?.agent).toBeUndefined();
+    expect(back).toMatchObject({ status: "dormant", activeSessionId: "s1", handoff: { state: "failed" } });
+    expect(store.getSession("s1")?.endedAt).toBeUndefined();
+    expect(existsSync(prompt)).toBe(false);
+    expect(await tmux.tryRelease("thr_h")).toBe(true);
+    await waitUntil(() => launches("thr_h").length === 2);
+    expect(launches("thr_h")).toEqual(["old", "--resume s1"]);
   });
 });
