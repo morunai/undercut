@@ -261,6 +261,8 @@ export class NeedsInputWatcher {
       }
       case "transcript.appended": {
         const { threadId, agentId, messages } = e.payload;
+        // Another agent says itself when a question is answered or a turn is over.
+        if (this.deps.store.getThread(threadId)?.agent) break;
         const done = this.calls.note(threadId, messages);
         if (done.length > 0) this.answered(threadId, done);
         const since = this.deps.clock.now() - INTERRUPTED_FRESH_MS;

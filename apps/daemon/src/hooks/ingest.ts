@@ -572,6 +572,7 @@ export class DaemonHookIngest implements HookIngest {
       toolInput,
       ...(permissionMode ? { permissionMode } : {}),
       ...(agentId ? { agentId } : {}),
+      ...(ctx?.expiryMs !== undefined ? { expiryMs: ctx.expiryMs } : {}),
     });
     return broker
       .awaitOutcome(record.id, ctx?.signal)

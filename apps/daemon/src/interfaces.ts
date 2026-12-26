@@ -985,6 +985,8 @@ export interface HookContext {
 /**
  * Hook semantics:
  * - Thread mapping (D8): `threadId` (CCX_THREAD_ID), else `tmuxPane` → Thread.tmuxPaneId, else
+  /** How long its card can be answered. Default: as long as Claude Code's hook waits. */
+  expiryMs?: number;
  *   `claudePid`. No match → unmanaged (UnmanagedSessions), except PermissionRequest (Q6: no record,
  *   answer `{}` at once).
  * - Session binding (0002 D14 + S9): a different thread on SessionStart(resume) moves the session
@@ -1048,6 +1050,8 @@ export interface PermissionRequestInput {
 export type PermissionCancelReason =
   /** Hook connection closed: terminal No/Esc (D16) or Claude Code's hook timeout. */
   | "hook_disconnected"
+  /** HookContext.expiryMs. */
+  expiryMs?: number;
   /** Matching PostToolUse, or a later PreToolUse / Stop / UserPromptSubmit: answered Yes in the terminal (D16). */
   | "answered_in_terminal"
   | "session_ended"
