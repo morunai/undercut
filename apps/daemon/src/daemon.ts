@@ -36,6 +36,7 @@ import { RemoteFiles } from "./files/service";
 import { createWorktreeManager } from "./git";
 import { createBranchGit } from "./git/branches";
 import { WorktreeWatch } from "./git/watch";
+import { Handoffs, handoffArrived } from "./handoff/service";
 import { createHookIngestService, createStopExporter, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
 import { claudeConfigDir, ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
@@ -54,10 +55,12 @@ import { PullRequestTracker } from "./pull-requests/tracker";
 import { createRecovery, summarizeRecovery, TmuxWatchdog } from "./recovery";
 import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
+import { isAlive } from "./system/ended";
 import { AuxTerminals, TERMINAL_ID_RE } from "./terminals";
 import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
 import { createClaudeProbe } from "./threads/adopt";
+import { AgentWall } from "./threads/agent-wall";
 import { BranchTracker } from "./threads/branch-tracker";
 import { ThreadChangesReader } from "./threads/changes";
 import { allowsUnasked, ClaudeSettings } from "./threads/claude-settings";
@@ -386,6 +389,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       return false;
     };
     let lastRecovery: RecoveryInfo | undefined;
+    let handoffs: Handoffs | undefined;
     // Created below (it needs `threads`); the thread service asks it about outside claude processes.
     let elsewhereTracker: ElsewhereTracker | undefined;
     // Linked worktrees of repo projects (ccx-made and external), observed only.
@@ -424,6 +428,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       launch,
       sessionExists,
       recheckTurn,
+      prompted: (threadId, prompt) => handoffs?.prompted(threadId, prompt),
       pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
       claudePids: (sessionId) => elsewhereTracker?.pidsOf(sessionId) ?? [],
       // Move into ccx: claude processes in a folder, with the session their hooks reported per pid.
@@ -483,6 +488,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     cleanups.push(() => elsewhere.stop());
     elsewhereTracker = elsewhere;
 
+    const interrupted = (sessionId: string, at: number) =>
+      tx.pipeline.interruptSession(sessionId, at).catch((err) => log("interrupting agents failed", err));
     const exporter = createStopExporter({ fallbackDir: config.exportsDir, log });
     const hooks = createHookIngestService({
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
@@ -519,7 +526,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       agentSignals: agentSignalsFromHook,
       // D21: re-read the jsonl for terminal records first, then interrupt what is still open.
       interruptSession: (sessionId, _threadId, at) => {
-        tx.pipeline.interruptSession(sessionId, at).catch((err) => log("interrupting agents failed", err));
+        void interrupted(sessionId, at);
       },
       unmanaged,
       audit,
@@ -630,6 +637,24 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       log,
     });
     claudeVersion = () => prerequisites.get()?.claude.version;
+    const handedOver = new Handoffs({
+      store,
+      bus,
+      clock,
+      threads,
+      transcripts: tx.tailer,
+      agents: agentsInfo,
+      writing: (threadId) => hooks.liveReplies().find((r) => r.threadId === threadId)?.text,
+      sessionEnded: (_threadId, sessionId, at) => {
+        permissions.cancelForSession(sessionId, "session_ended");
+        void interrupted(sessionId, at);
+      },
+      runsElsewhere: (sessionId) => elsewhere.pidsOf(sessionId).some(isAlive),
+      audit,
+      log,
+    });
+    handoffs = handedOver;
+    cleanups.push(() => handedOver.close());
     // Live panes (each a pty of the Mac) for health, counted off the request path every 10 s.
     let shellCount: ShellCount | undefined;
     const countShells = async () => {
@@ -686,6 +711,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       changes,
       messages,
       agents: agentsInfo,
+      handoffs: handedOver,
+      wall: new AgentWall({ store, audit }),
       models: new ModelList({ claudeBin: config.claudeBin, cwd: config.home, env, now: () => clock.now() }),
       takeover: (threadId, confirmed) => elsewhere.takeover(threadId, confirmed),
       ready: () => ready,
@@ -727,6 +754,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         log,
         launch,
         sessionExists,
+        inHandoff: (threadId) => handedOver.busy(threadId),
+        handoffArrived: (thread) => handoffArrived({ store, transcripts: tx.tailer }, thread),
         interruptAgents: (threadIds, at) =>
           threadIds.reduce((n, threadId) => n + tx.agents.interruptOpen({ threadId }, at).length, 0),
         // Hook connections of the previous run died with it: their records can never be answered.
@@ -843,6 +872,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     }
     messages.start();
     codex.start();
+    handedOver.follow();
     lanes.start();
     terminals.start();
     branches.start();

@@ -24,6 +24,7 @@ export type CcxErrorCode =
   | "daemon_unreachable"
   | "daemon_timeout"
   | "unauthorized"
+  | "forbidden"
   | "not_found"
   | "unsupported"
   | "daemon_error"
@@ -268,7 +269,9 @@ export class DaemonApi {
     if (!res.ok) {
       const detail = errorDetail(json, json === undefined ? text : "");
       const suffix = detail ? `: ${detail}` : "";
-      if (res.status === 401 || res.status === 403) {
+      // The daemon says why, and what to do instead.
+      if (res.status === 403) throw new CcxError("forbidden", detail || "The ccx daemon refused this (HTTP 403).", 403);
+      if (res.status === 401) {
         throw new CcxError(
           "unauthorized",
           `The ccx daemon rejected the token from ${this.config.tokenPath} (HTTP ${res.status})${suffix}.`,

@@ -99,8 +99,9 @@ export function renderDigest(t: Thread, project: string | undefined, d: Digest, 
   if (where.length) lines.push(where.join(" · "));
   if (t.statusNote) lines.push(`note: ${oneLine(t.statusNote, 200)}`);
   if (t.pendingInput) lines.push(`waiting for the user: ${oneLine(t.pendingInput.text, 300)}`);
+  const agent = t.agent === "codex" ? "Codex" : "Claude";
   const entry = (m: Said, max: number) =>
-    `  ${m.kind === "user" ? "User" : "Claude"} (${ago(now - m.ts)}): ${indent(clip(m.text, max))}`;
+    `  ${m.kind === "user" ? "User" : agent} (${ago(now - m.ts)}): ${indent(clip(m.text, max))}`;
   if (d.asked) lines.push(entry(d.asked, EARLIER_MAX), "  […]");
   d.said.forEach((m, i) => {
     lines.push(entry(m, i === d.said.length - 1 ? LAST_MAX : EARLIER_MAX));
@@ -110,7 +111,7 @@ export function renderDigest(t: Thread, project: string | undefined, d: Digest, 
     const n = d.toolsSince.length;
     lines.push(`  Since then: ${n} tool call${n === 1 ? "" : "s"}, the last one ${toolLine(lastTool)}`);
   }
-  if (!d.said.length && !lastTool) lines.push("  (no Claude conversation in this thread)");
+  if (!d.said.length && !lastTool) lines.push(`  (no ${agent} conversation in this thread)`);
   return lines.join("\n");
 }
 

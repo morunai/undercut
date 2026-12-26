@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import {
+  AGENT_HEADER,
   BRANCH_LIMIT_MAX,
   BRANCH_PARAMS,
   type ClaudeLaunchSettings,
@@ -11,6 +12,8 @@ import {
   type FolderAccess,
   type FolderAccessResponse,
   FS_PARAMS,
+  HANDOFF_PARAMS,
+  type HandoffPreview,
   type HealthResponse,
   HISTORY_LIMIT_MAX,
   HISTORY_PARAMS,
@@ -37,6 +40,7 @@ import {
   type Thread,
   type ThreadIconSetBy,
   UPLOAD_PARAMS,
+  type UpdateThreadResponse,
   WS_SINCE_PARAM,
 } from "@ccx/protocol";
 import type { Server } from "bun";
@@ -49,6 +53,7 @@ import type {
   AvailableAgents,
   Clock,
   DeleteThreadChoices,
+  HandoffService,
   HookIngest,
   PermissionBroker,
   SpawnOrigin,
@@ -60,6 +65,7 @@ import { LANE_ID_RE } from "../lanes/scan";
 import type { PairingService } from "../pairing/service";
 import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
 import type { AuxTerminals } from "../terminals/service";
+import type { AgentWall } from "../threads/agent-wall";
 import type { ThreadChangesReader } from "../threads/changes";
 import type { HistoryQuery, HistoryService } from "../threads/history";
 import type { ThreadMessages } from "../threads/messages";
@@ -116,6 +122,10 @@ export interface HttpDeps {
   models?: Pick<ModelList, "list">;
   /** GET /v1/agents (agents-info.ts). Absent → 501. */
   agents?: Pick<AvailableAgents, "refresh">;
+  /** GET, POST /v1/threads/:id/handoff, POST …/undo (handoff/service.ts). Absent → 501. */
+  handoffs?: Pick<HandoffService, "preview" | "start" | "undo">;
+  /** What a request from an agent's own tools may touch (threads/agent-wall.ts). Absent: everything. */
+  wall?: Pick<AgentWall, "agentOf" | "check" | "seen" | "started">;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
   takeover?: (threadId: string, confirmed: ProcessIdentity[]) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
@@ -422,7 +432,11 @@ export function createFetchHandler(deps: HttpDeps) {
       const res: FolderAccessResponse = { folderAccess: deps.folderAccess ? await deps.folderAccess.refresh() : [] };
       return json(res);
     })
-    .add("GET", ROUTES.state.path, () => json(deps.threads.snapshot()))
+    .add("GET", ROUTES.state.path, ({ req }) => {
+      const agent = callingAgent(req);
+      const state = deps.threads.snapshot();
+      return json(agent !== undefined && deps.wall ? deps.wall.seen(agent, state) : state);
+    })
     .add("GET", ROUTES.events.path, ({ req, url, server, cred }) => {
       if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         throw new CcxError("bad_request", "websocket upgrade required");
@@ -475,6 +489,8 @@ export function createFetchHandler(deps: HttpDeps) {
         throw new CcxError("bad_request", "repoPath must be absolute");
       }
       const { reportBack, ...wanted } = input;
+      const agent = callingAgent(req);
+      if (agent !== undefined && deps.wall) Object.assign(wanted, deps.wall.started(agent, wanted));
       const origin = spawnOrigin(req);
       const report = reportsTo(origin, reportBack);
       const made = await deps.threads.createThread(wanted, origin);
@@ -559,6 +575,23 @@ export function createFetchHandler(deps: HttpDeps) {
     .add("PATCH", ROUTES.updateThread.path, async ({ req }, { id }) => {
       const input = await body(req, "UpdateThreadRequest");
       return json({ thread: deps.threads.updateThread(id as string, input, updatedBy(req)) });
+    })
+    .add("GET", ROUTES.handoffPreview.path, async ({ req, url }, { id }) => {
+      const res: HandoffPreview = await handoffs(req).preview(
+        id as string,
+        url.searchParams.get(HANDOFF_PARAMS.to) ?? "",
+      );
+      return json(res);
+    })
+    .add("POST", ROUTES.handoff.path, async ({ req }, { id }) => {
+      const service = handoffs(req);
+      const thread = await service.start(id as string, await body(req, "HandoffRequest"));
+      const res: UpdateThreadResponse = { thread };
+      return json(res);
+    })
+    .add("POST", ROUTES.undoHandoff.path, async ({ req }, { id }) => {
+      const res: UpdateThreadResponse = { thread: await handoffs(req).undo(id as string) };
+      return json(res);
     })
     .add("POST", ROUTES.openThread.path, async (_ctx, { id }) => {
       await deps.threads.openThread(id as string);
@@ -774,6 +807,15 @@ export function createFetchHandler(deps: HttpDeps) {
       return upgradePty(ctx, checkLaneId(id as string));
     });
 
+  /** For the user only, also without a wall. */
+  function handoffs(req: Request): NonNullable<HttpDeps["handoffs"]> {
+    if (spawnOrigin(req).spawnedBy !== undefined || req.headers.has(AGENT_HEADER)) {
+      throw new CcxError("forbidden", "Only the user hands a thread over to another agent. Ask them to do it.");
+    }
+    if (!deps.handoffs) throw notImplemented("handing a thread over");
+    return deps.handoffs;
+  }
+
   function terminals(): TerminalRoutes {
     if (!deps.terminals) throw notImplemented("child terminals");
     return deps.terminals;
@@ -945,10 +987,32 @@ export function createFetchHandler(deps: HttpDeps) {
         "retry-after": "1",
       });
     }
+    const refused = walled(req, url);
+    if (refused) return refused;
     if (req.headers.get("upgrade") === null) server.timeout?.(req, WORK_SECONDS);
     const res = await run(route.match, { req, url, server, cred, addr });
     return res && !local ? compressed(req, res) : res;
   };
+
+  /** The coding agent a request comes from; undefined: a person's. */
+  function callingAgent(req: Request): string | undefined {
+    const agent = req.headers.get(AGENT_HEADER);
+    if (agent !== null && PARAM_RE.test(agent)) return agent;
+    const caller = req.headers.get(THREAD_ID_HEADER);
+    return caller !== null && PARAM_RE.test(caller) ? deps.wall?.agentOf(caller) : undefined;
+  }
+
+  /** Hooks name their thread too; their events are sorted out by whose they are (hooks/ingest.ts). */
+  function walled(req: Request, url: URL): Response | undefined {
+    const agent = callingAgent(req);
+    if (!deps.wall || agent === undefined) return undefined;
+    try {
+      deps.wall.check(agent, url);
+      return undefined;
+    } catch (err) {
+      return errorResponse(toCcxError(err));
+    }
+  }
 
   async function run(match: Match<Ctx>, ctx: Ctx): Promise<Response | undefined> {
     try {

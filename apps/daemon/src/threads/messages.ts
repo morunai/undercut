@@ -64,6 +64,8 @@ export interface ThreadMessagesDeps {
   log?: (msg: string, err?: unknown) => void;
 }
 
+const agentName = (t: Thread): string => (t.agent ? "Codex" : "Claude");
+
 function named(title: string, id: string): string {
   return `"${title.replace(/\s+/g, " ").trim().slice(0, 80)}" (id ${id})`;
 }
@@ -159,7 +161,7 @@ export class ThreadMessages {
     try {
       return (
         (await this.deps.threads.sendPrompt(threadId, {
-          text: `Message from Claude in the thread ${named(caller.title, caller.id)}, not from the user:\n\n${text.trim()}`,
+          text: `Message from ${agentName(caller)} in the thread ${named(caller.title, caller.id)}, not from the user:\n\n${text.trim()}`,
           whileWorking: "queue",
         })) ?? { ok: true, delivery: "submitted" }
       );
@@ -204,7 +206,9 @@ export class ThreadMessages {
       const now = this.deps.clock.now();
       const kept = this.pending.filter((p) => {
         const to = this.deps.store.getThread(p.to);
-        return to !== undefined && to.status !== "done" && now - p.askedAt < REPORT_KEPT_MS;
+        // Handed over since (handoff/service.ts): the agent that asked is gone, and the other one must not read this.
+        const gone = to?.handoff !== undefined && to.handoff.at > p.askedAt;
+        return to !== undefined && !gone && to.status !== "done" && now - p.askedAt < REPORT_KEPT_MS;
       });
       if (kept.length < this.pending.length) {
         this.pending = kept;
@@ -271,8 +275,13 @@ export class ThreadMessages {
   private async describe(p: Pending): Promise<string> {
     const thread = this.deps.store.getThread(p.about);
     if (!thread) return `## ${named(p.title, p.about)}\nIt was deleted.`;
+    if (agentName(thread) !== agentName(this.deps.store.getThread(p.to) ?? thread)) {
+      return `## ${named(p.title, p.about)}\nThe user gave it to ${agentName(thread)}. You cannot read it any more.`;
+    }
     const title = `## ${named(thread.title, thread.id)}`;
-    const state = RUNNING.has(thread.status) ? "" : `Claude is not running there any more (${thread.status}). `;
+    const state = RUNNING.has(thread.status)
+      ? ""
+      : `${agentName(thread)} is not running there any more (${thread.status}). `;
     if (!p.worked) return `${title}\n${state}It has not started to work: it may wait for the user at a dialog.`;
     let last: string | undefined;
     try {

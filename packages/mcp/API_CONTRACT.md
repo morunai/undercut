@@ -43,7 +43,8 @@ Status mapping the client cares about:
 
 | Status        | Meaning to the MCP client                                                        |
 | ------------- | -------------------------------------------------------------------------------- |
-| 401 / 403     | token missing or wrong → "daemon rejected the token from <path>"                 |
+| 401           | token missing or wrong → "daemon rejected the token from <path>"                 |
+| 403           | not for this caller, e.g. a thread of another agent → the daemon's own sentence  |
 | 404           | thread/project not found (for thread-scoped tools: "could not find thread <id>") |
 | 405 / 501     | route not supported by this daemon version                                       |
 | other 4xx/5xx | shown as `HTTP <status> for <METHOD> <path>: <message>`                          |

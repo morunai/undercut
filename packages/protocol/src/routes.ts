@@ -225,6 +225,12 @@ export const HOOK_HEADERS = {
   claudePid: "X-Ccx-Claude-Pid",
 } as const;
 
+/**
+ * AgentInfo.id of the coding agent whose shell the `ccx` command runs in. Like the thread that ccx's own tools name in
+ * HOOK_HEADERS.threadId, it says whose request this is: an agent reaches threads of its own agent only, else 403.
+ */
+export const AGENT_HEADER = "X-Ccx-Agent";
+
 /** Every ingestible hook event (ADR 0002 D14 allowlist, shared with packages/hooks). */
 export const HOOK_EVENT_NAMES = [
   "SessionStart",
