@@ -84,6 +84,8 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var changes = ThreadChangesModel(api: store.api)
     /// Per-thread tool call id. The Claude transcript id can arrive later, on SubagentStart.
     private var chatAgentIds: [String: String] = [:]
+    /// Per thread the agent its terminal was switched to from here.
+    private var terminalAgentIds: [String: String] = [:]
     @ObservationIgnored private let chatDrafts: ChatDrafts
     var columnVisibility: NavigationSplitViewVisibility = .all
     /// Project the "+" menu targets when no tab is selected.
@@ -1155,12 +1157,41 @@ final class AppModel {
         if allAgents.contains(threadId) { allAgents.remove(threadId) } else { allAgents.insert(threadId) }
     }
 
-    /// A click on an agent in the sidebar: its thread's chat, on that agent, to read.
+    /// A click on an agent in the sidebar: its thread shows that agent, in the terminal or in the chat, whichever is open.
+    /// The chat too when the terminal cannot (an older daemon, a dialog in the way).
     func openAgent(_ agentId: String, of threadId: String) {
         open(.thread(threadId))
         // It may have ended since the click: then its thread is what opens.
         guard let thread = store.thread(threadId), let agent = store.state.agent(agentId, forThread: threadId) else { return }
-        showChat(thread, agent: agent)
+        guard !showsChat(thread), daemon.supports("thread.viewAgent") else { return showChat(thread, agent: agent) }
+        terminalAgentIds[threadId] = agentId
+        Task {
+            do { try await api.viewAgent(threadId: threadId, agentId: agentId) } catch {
+                // Clicked on meanwhile: that click decides.
+                guard terminalAgentIds[threadId] == agentId else { return }
+                terminalAgentIds[threadId] = nil
+                if selectedTab == .thread(threadId), let agent = store.state.agent(agentId, forThread: threadId) {
+                    showChat(thread, agent: agent)
+                }
+            }
+        }
+    }
+
+    /// A click on a thread in the sidebar. On the one in front it also goes back from an agent to Claude itself.
+    func openRow(_ threadId: String) {
+        let inFront = selectedTab == .thread(threadId)
+        open(.thread(threadId))
+        guard inFront, let thread = store.thread(threadId) else { return }
+        if showsChat(thread) {
+            if chatAgentIds[threadId] != nil { showChat(thread) }
+        } else if terminalAgentIds.removeValue(forKey: threadId) != nil {
+            Task { try? await api.viewAgent(threadId: threadId, agentId: nil) }
+        }
+    }
+
+    /// The agent a thread shows, as far as it was opened from here.
+    func shownAgentId(_ thread: CcxThread) -> String? {
+        showsChat(thread) ? chatAgent(for: thread)?.id : terminalAgentIds[thread.id]
     }
 
     func toggleWorktreesShown(_ projectId: String, _ shown: Bool) {

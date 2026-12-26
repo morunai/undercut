@@ -93,7 +93,7 @@ struct ThreadRow: View {
         }
         .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(SB.working, lineWidth: dropTarget ? 1.5 : 0))
         .contentShape(Rectangle())
-        .onTapGesture { model.open(.thread(row.id)) }
+        .onTapGesture { model.openRow(row.id) }
         .onHover { hover = $0 }
         .contextMenu { ThreadRowMenu(threadId: row.id) }
         .draggable(ThreadDrag.payload(row.id)) {
@@ -114,7 +114,7 @@ struct ThreadRow: View {
         .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
         .accessibilityHint("Opens the thread")
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
-        .accessibilityAction { model.open(.thread(row.id)) }
+        .accessibilityAction { model.openRow(row.id) }
         .accessibilityAction(named: "Delete") { model.sheet = .deleteThread(row.id) }
         .accessibilityActions {
             if let link = row.pullRequests.first?.link { Button("Open Pull Request") { openURL(link) } }
@@ -167,7 +167,7 @@ struct ThreadRow: View {
     }
 
     @ViewBuilder private var agentLines: some View {
-        let open = selected ? model.store.thread(row.id).flatMap { model.chatAgent(for: $0)?.id } : nil
+        let open = selected ? model.store.thread(row.id).flatMap { model.shownAgentId($0) } : nil
         let few = SidebarAgentLines.shown(of: row.agents.count)
         VStack(spacing: 0) {
             ForEach(shownAgents) { agent in
@@ -770,7 +770,7 @@ enum SidebarAgentLines {
     static func shown(of count: Int) -> Int { count <= 6 ? count : 5 }
 }
 
-/// A running subagent under its thread: what it does, and for how long. A click reads along in the chat.
+/// A running subagent under its thread: what it does, and for how long. A click shows that agent.
 private struct AgentLine: View {
     let agent: SidebarAgent
     let open: Bool
@@ -798,7 +798,7 @@ private struct AgentLine: View {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture(perform: action)
-        .help("\(agent.label)\nClick to read what this agent does")
+        .help("\(agent.label)\nClick to see this agent")
     }
 }
 
