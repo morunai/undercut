@@ -56,6 +56,8 @@ apps/daemon/src/
   agents/                   AgentTracker (D19-D21 from hooks and transcripts)
   transcripts/              TranscriptTailer, TranscriptNormalizer, ForkDetector, pipeline, transcript route
   codex/                    threads of Codex: launch, link to its server, history file (see "Codex threads")
+  handoff/                  another agent goes on with a thread: the text it gets, the exchange, what a restart does
+                            (see "Handoff"); threads/agent-wall.ts: agents reach threads of their own agent only
   pty/                      PtyBridge (Bun terminal spawn of `tmux attach`), PTY WS handler
   recovery/                 start-up reconcile (D29 lazy path; legacy path for plain adapters)
   install/                  `ccx install` / `uninstall` / `doctor`, mcp.json, launch-settings.json; setup.ts: `ccx setup`
@@ -476,6 +478,47 @@ makes a card of it (`codex/ask.ts`) through the same ingest and broker as Claude
 
 Showing an agent and the trust button answer 409 with a sentence for the user.
 
+## Handoff
+
+`POST /v1/threads/:id/handoff` gives a thread to the other agent: same row, tab, folder and branch, another `agent` and
+`activeSessionId` (`handoff/service.ts`). One row has one window, so two agents of a thread never run at once. Only the
+user can do it, one thread at a time: the text goes to another company, and `GET` shows exactly that text first.
+
+The text (`handoff/build.ts`) is made without a model, from the transcript and git, so it works when the first agent is out
+of usage. Its first line, `[Undercut handoff from …]`, is how everything knows it: it is no title, no goal, and never quoted
+in the next one.
+
+Under the thread's lock:
+
+| Step | When it fails |
+|---|---|
+| Checks: the agent is ready, the folder is there, the conversation is open nowhere else and is the one of `digest`, no turn runs unless `stopWork` | 409 with a sentence, nothing touched |
+| The text, for the first time | the error, nothing touched |
+| `Thread.handoff.state = starting`, still with the first agent. Its window is parked (`TmuxServer.parkPane`): it is hung up on, and a held placeholder that would resume it takes its place. After 5 s it is killed; a Codex server ends too | "did not stop": nothing else starts |
+| The text again, with its last words, then the row in one transaction | the row as it was, the first agent is resumed |
+| The other agent starts with the text as its prompt | the same |
+| Its conversation has the text (`UserPromptSubmit`, else the transcript): `done` | it ended before: `failed`. A question at its start leaves it `starting` |
+
+- **No Esc before the hang-up.** Claude Code sends what is queued as soon as a turn is interrupted, and nothing may reach
+  the first agent's model any more. Hung up on, it kills its commands, notes that, and leaves an open question open. A
+  reply that was cut off and prompts that were only queued are in no transcript; the daemon adds them.
+- **`digest`** names the session, the user's last message and the last message. An agent that works writes faster than
+  anybody reads, so with `stopWork` later messages are fine, as long as the user's own last one is still there. Without it
+  any new message is a 409, and the client shows the new text.
+- **Back again:** every session that took a handoff remembers from whom, when and at which commit
+  (`sessions.handoff`). The agent it came from resumes its session and gets only what happened since. When that session is
+  gone, or did not come up the last time, it starts a new one with everything.
+- **Undo** resumes the first agent without a prompt, so no model is asked. It is not told what the other one did.
+- **After a restart** (`handoff/recover.ts`, before windows are recreated) a thread in `starting` stays with the other agent
+  when that runs or has the text. Else it is back with the first one, dormant, `failed`, with a sentence that says why. Claude
+  gets its new session's id with the start, so that a `SessionStart` lost with the daemon does no harm.
+
+**Whose threads.** What an agent reads goes to its own company, so its tools reach threads of its own agent only
+(`threads/agent-wall.ts`): reading, messages, forks and new threads of the other are 403, the state shows them without
+title, note or conversation, and a report about a thread that was handed over has none of its words. The caller is the
+thread in `X-Ccx-Thread-Id`, or for the `ccx` command in an agent's shell `X-Ccx-Agent`. There is no setting. It does not
+keep an agent from files on the disk; that is its sandbox's job.
+
 ## Recovery (SPEC §4.6, D29)
 
 Recovery runs inside `startDaemon` before the gate opens (`recovery/reconcile.ts`, lazy path): ensure the `-L ccx`
@@ -566,5 +609,9 @@ removal and lane shells against real git and a private tmux socket.
 `bun run check:codex` runs the installed Codex against a local model (`test/fixtures/fake-codex-model.ts`), with a home
 folder, a `CODEX_HOME`, a daemon and a tmux server of its own. It uses no account and sends nothing out. Without it, tests
 use `test/fixtures/fake-codex-server.ts`, a stand-in for `codex app-server` that can be made to say anything.
+
+`bun run check:handoff` has the installed Claude Code and Codex hand a thread to each other, against both local models: out
+of usage and back, in the middle of a turn, undo, two taps, a process that does not end, and the daemon killed at ten
+moments in each direction.
 
 Commands: `bun install`, `bun run gen`, `bun run gen:check`, `bun run typecheck`, `bun run test`, `bun run lint`.

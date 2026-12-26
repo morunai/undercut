@@ -125,6 +125,7 @@ ccx project add ~/code/acme            # folder with api/ and web/ repos inside 
 ccx project add ~/notes                # no git at all → also a workspace; add it again after `git init` → repo
 ccx thread new my-repo "fix login"     # or use the app; add --worktree for its own worktree + branch
 ccx thread list
+ccx thread handoff <thread> --to codex # another agent continues; shows the text it gets and asks first
 ```
 
 - **Rename:** double-click a project, group or tab name (or right-click → Rename). A project's name is only what the

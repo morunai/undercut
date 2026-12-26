@@ -1921,3 +1921,9 @@ question to its answer, which is the label of the chosen option, several joined 
   session before it. No session is ever deleted: the earlier conversation is `GET …/transcript?sessionId=` with
   `handoff.sessionId`, and `Session.handoffFrom` says where the divider goes.
 - For the user only: an agent's own tools get 403.
+- With the warning `working` send `stopWork: true`. Then what the agent writes after the preview does not matter; only a
+  conversation that is another one now is a 409. Without it any new message is.
+- A failed start brings the first agent back and answers 409. `failed` in `Thread.handoff` comes later: the other agent
+  ended before it had the text, or the daemon was restarted before that; `error` says which, `Thread.agent` who has it.
+- Requests with `X-Ccx-Thread-Id` (ccx's own tools) or `X-Ccx-Agent` (the `ccx` command in an agent's shell) reach threads of
+  that agent only: else 403, and in `GET /v1/state` such threads have no title, note or session.
