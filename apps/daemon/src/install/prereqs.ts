@@ -43,9 +43,10 @@ async function version(
   o: Pick<PrereqOptions, "exec" | "timeoutMs">,
   argv: string[],
   pattern: RegExp,
+  env?: PrereqOptions["env"],
 ): Promise<{ version?: string; failed?: string }> {
   try {
-    const r = await o.exec(argv, { timeoutMs: o.timeoutMs ?? 5000 });
+    const r = await o.exec(argv, { timeoutMs: o.timeoutMs ?? 5000, ...(env ? { env } : {}) });
     const v = pattern.exec(`${r.stdout}\n${r.stderr}`)?.[1];
     if (r.code !== 0) return { failed: `\`${argv.join(" ")}\` failed (exit ${r.code})` };
     return v ? { version: v } : { failed: `\`${argv.join(" ")}\` printed no version` };
@@ -234,10 +235,12 @@ export async function checkPrerequisites(o: PrereqOptions): Promise<Prerequisite
 }
 
 export interface CodexOptions extends Pick<PrereqOptions, "path" | "exec" | "timeoutMs"> {
+  /** Codex's whole environment: CODEX_HOME, or else HOME, says whose account is asked about. */
+  env: Readonly<Record<string, string | undefined>>;
   /** codex binary (CCX_CODEX_BIN or `codex`). */
   codexBin: string;
   /** Whether Codex itself wants an account it does not have. Default: asks its app server (codexWantsAccount). */
-  wantsAccount?: (codex: string) => Promise<boolean>;
+  wantsAccount?: (codex: string, env: CodexOptions["env"]) => Promise<boolean>;
 }
 
 /** Codex on this Mac, for AgentInfo: `reason` says why it cannot start a thread. */
@@ -256,14 +259,16 @@ export interface CodexCheck {
 export async function checkCodex(o: CodexOptions): Promise<CodexCheck> {
   const codex = whichIn(o.codexBin, o.path);
   if (!codex) return { ready: false, reason: "Codex is not installed (the `codex` command was not found)." };
-  const v = await version(o, [codex, "--version"], /(\d+\.\d+\.\d+)/);
+  const v = await version(o, [codex, "--version"], /(\d+\.\d+\.\d+)/, o.env);
   if (!v.version) return { ready: false, reason: v.failed ?? "codex did not report its version" };
   if (compareVersions(v.version, MIN_CODEX_VERSION) < 0) {
     const reason = `Update Codex: ${v.version} is installed, Undercut needs ${MIN_CODEX_VERSION} or newer.`;
     return { ready: false, version: v.version, reason };
   }
-  const status = await o.exec([codex, "login", "status"], { timeoutMs: o.timeoutMs ?? 5000 }).catch(() => undefined);
-  if (status?.code === 1 && (await (o.wantsAccount ?? codexWantsAccount)(codex).catch(() => false))) {
+  const status = await o
+    .exec([codex, "login", "status"], { timeoutMs: o.timeoutMs ?? 5000, env: o.env })
+    .catch(() => undefined);
+  if (status?.code === 1 && (await (o.wantsAccount ?? codexWantsAccount)(codex, o.env).catch(() => false))) {
     return {
       ready: false,
       version: v.version,
@@ -274,14 +279,20 @@ export async function checkCodex(o: CodexOptions): Promise<CodexCheck> {
 }
 
 /** `account/read` of an app server on stdio, which starts no thread and sends nothing to a model. */
-async function codexWantsAccount(codex: string): Promise<boolean> {
+async function codexWantsAccount(codex: string, env: CodexOptions["env"]): Promise<boolean> {
   const ask = [
     { id: 1, method: "initialize", params: { clientInfo: { name: "ccx", title: "Undercut", version: "0" } } },
     { method: "initialized" },
     { id: 2, method: "account/read", params: { refreshToken: false } },
   ];
   // It ends without an answer when stdin is closed: the pipe stays open until the answer is there.
-  const proc = Bun.spawn([codex, "app-server"], { stdin: "pipe", stdout: "pipe", stderr: "ignore", timeout: 5000 });
+  const proc = Bun.spawn([codex, "app-server"], {
+    env,
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: 5000,
+  });
   try {
     proc.stdin.write(ask.map((m) => `${JSON.stringify(m)}\n`).join(""));
     proc.stdin.flush();

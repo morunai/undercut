@@ -14,12 +14,22 @@ writeFileSync(join(dir, "codex"), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
 /** A Codex that says this version and whether it is signed in. */
 function codex(version: string, signedIn: boolean, over: Partial<CodexOptions> = {}): CodexOptions & { ran: string[] } {
   const ran: string[] = [];
-  const exec: ExecLike = async (argv) => {
+  const exec: ExecLike = async (argv, opts) => {
+    // Always told whose Codex: without it, it would be the one of whoever started this process.
+    expect(opts?.env).toEqual({ CODEX_HOME: "/nope" });
     ran.push(argv.slice(1).join(" "));
     if (argv[1] === "--version") return { code: 0, stdout: `codex-cli ${version}\n`, stderr: "" };
     return { code: signedIn ? 0 : 1, stdout: "", stderr: signedIn ? "Logged in using ChatGPT\n" : "Not logged in\n" };
   };
-  return { path: dir, codexBin: "codex", exec, wantsAccount: async () => true, ran, ...over };
+  return {
+    path: dir,
+    codexBin: "codex",
+    env: { CODEX_HOME: "/nope" },
+    exec,
+    wantsAccount: async () => true,
+    ran,
+    ...over,
+  };
 }
 
 describe("whether Codex is ready", () => {

@@ -45,7 +45,11 @@ export interface ExecResult {
   stderr: string;
 }
 /** Runs argv (never through a shell) with a timeout. Rejects if the binary cannot be started. */
-export type ExecLike = (argv: string[], opts?: { timeoutMs?: number }) => Promise<ExecResult>;
+export type ExecLike = (
+  argv: string[],
+  /** `env`: all of its environment. Default: the one this process was started with, whatever process.env says now. */
+  opts?: { timeoutMs?: number; env?: Readonly<Record<string, string | undefined>> },
+) => Promise<ExecResult>;
 export type DoctorFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface DoctorDeps {
@@ -65,7 +69,7 @@ export interface DoctorDeps {
 /** 124 when it did not end in time. */
 export const defaultExec: ExecLike = async (argv, opts = {}) => {
   try {
-    return await exec(argv, { timeoutMs: opts.timeoutMs ?? 5000 });
+    return await exec(argv, { timeoutMs: opts.timeoutMs ?? 5000, ...(opts.env ? { env: opts.env } : {}) });
   } catch (err) {
     const message = (err as Error).message;
     if (message.endsWith("timed out")) return { code: 124, stdout: "", stderr: message };
@@ -132,7 +136,7 @@ async function claudeCheck(deps: DoctorDeps, timeoutMs: number): Promise<DoctorC
 async function codexCheck(deps: DoctorDeps, timeoutMs: number): Promise<DoctorCheck | undefined> {
   const bin = whichIn(deps.env.CCX_CODEX_BIN || "codex", deps.env.PATH ?? "");
   if (!bin) return undefined;
-  const res = await deps.exec([bin, "--version"], { timeoutMs }).catch(() => undefined);
+  const res = await deps.exec([bin, "--version"], { timeoutMs, env: deps.env }).catch(() => undefined);
   const version = /(\d+\.\d+\.\d+)/.exec(res?.stdout ?? "")?.[1];
   if (res?.code !== 0 || !version) return { name: "codex", level: "warn", detail: `\`${bin} --version\` failed` };
   if (compareVersions(version, MIN_CODEX_VERSION) < 0) {

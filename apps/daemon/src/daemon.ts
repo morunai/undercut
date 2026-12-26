@@ -581,7 +581,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     );
     const agentsInfo = new AgentsInfo({
       prerequisites,
-      codex: () => checkCodex({ path: env.PATH ?? "", codexBin: config.codexBin, exec: defaultExec }),
+      codex: () => checkCodex({ path: env.PATH ?? "", codexBin: config.codexBin, env, exec: defaultExec }),
       log,
     });
     claudeVersion = () => prerequisites.get()?.claude.version;
