@@ -353,6 +353,26 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     }
     var agentsResult: [AgentInfo] = []
     func listAgents() async throws -> [AgentInfo] { try record("agents"); return agentsResult }
+    var handoffPreviews: [HandoffPreview] = []
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview {
+        try record("handoffPreview \(threadId) \(agent)")
+        let next = lock.withLock { handoffPreviews.count > 1 ? handoffPreviews.removeFirst() : handoffPreviews.first }
+        guard let next else { throw DaemonClientError.http(status: 409, code: "conflict", message: "This thread has no conversation yet.") }
+        return next
+    }
+    /// The next handoff alone is refused with this.
+    var handoffRefusal: (any Error)?
+    var handedOver: CcxThread?
+    func handOff(threadId: String, _ request: HandoffRequest) async throws -> CcxThread {
+        try record("handoff \(threadId) \(request.to) \(request.digest) note=\(request.note ?? "-") stop=\(request.stopWork == true)")
+        if let refusal = handoffRefusal {
+            handoffRefusal = nil
+            throw refusal
+        }
+        return handedOver ?? createdThread
+    }
+    var undoneHandoff: CcxThread?
+    func undoHandoff(threadId: String) async throws -> CcxThread { try record("undoHandoff \(threadId)"); return undoneHandoff ?? createdThread }
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
         try record("model \(threadId) \(request.model ?? "-") \(request.effort ?? "-")")
         return SetModelResponse(applied: true, confirm: nil)
@@ -366,8 +386,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         return promptResult
     }
 
-    func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
-        try record("transcript \(cursor ?? "-")")
+    func fetchTranscript(threadId: String, agentId: String?, cursor: String?, sessionId: String?) async throws -> TranscriptPage {
+        try record("transcript \(cursor ?? "-")" + (sessionId.map { " of \($0)" } ?? ""))
         let page = transcriptPages[cursor] ?? TranscriptPage(agentID: agentId, messages: [], nextCursor: nil, sessionID: "s", threadID: threadId)
         if let hook = duringTranscriptFetch { await hook() }
         return page

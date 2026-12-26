@@ -117,7 +117,12 @@ struct ThreadBanners: View {
                 }
                 .accessibilityIdentifier("banner.pendingInput")
             }
-            ExitBanner(thread: thread)
+            // A failed handoff says why nothing runs, and what to do about it.
+            if let failed = model.failedHandoffToShow(thread) {
+                HandoffFailedBanner(thread: thread, handoff: failed)
+            } else {
+                ExitBanner(thread: thread)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.top, hasBanner ? 8 : 0)
@@ -125,7 +130,7 @@ struct ThreadBanners: View {
 
     private var hasBanner: Bool {
         (model.store.openElsewhere(thread.id) != nil && { if case .terminal = ThreadPaneContent.of(thread) { true } else { false } }())
-            || asksTrust
+            || asksTrust || model.failedHandoffToShow(thread) != nil
             || model.store.state.pendingPermission(forThread: thread.id) != nil || model.exitToShow(thread) != nil
             || asksBehindTheChat != nil
     }
@@ -295,7 +300,7 @@ private struct ThreadHeader: View {
             }
             PullRequestBadge(pullRequests: store.state.pullRequests(thread.id))
             // A Claude thread always has its meters, `ctx –` until it reports, so the header does not jump.
-            if !store.isPlainShell(thread) || store.state.statusline(thread.id) != nil || store.state.accountLimits(now: .now) != (nil, nil) {
+            if !store.isPlainShell(thread) || store.statusline(thread.id) != nil || store.state.accountLimits(now: .now) != (nil, nil) {
                 ThreadMeters(thread: thread, showsLimits: !narrow)
             }
             if model.store.isPlainShell(thread), TabExitState.of(thread) == nil, !model.offersClaude(in: thread) {
@@ -394,6 +399,7 @@ private struct HeaderStatus: View {
     private var text: String {
         if model.store.isPlainShell(thread) { return "Terminal" }
         if thread.isUnmanaged { return "Outside \(Brand.name) · read-only" }
+        if thread.isHandingOver { return "Taking over from \(CodingAgent.name(thread.handoff?.from))" }
         return thread.status.label
     }
 }
@@ -409,7 +415,7 @@ private struct ThreadMeters: View {
         let store = model.store
         TimelineView(.aligned(every: 30)) { _ in
             let now = Date.now
-            let s = store.state.statusline(thread.id)
+            let s = store.statusline(thread.id)
             // A thread that replied without limits of its own (an API key, Bedrock) shows its cost, not limits other
             // threads report. Before its first reply it can't tell: the account's limits show.
             let ownsLimits = s.map { $0.limit5HPct != nil || $0.limit7DPct != nil || $0.contextPct == nil } ?? true

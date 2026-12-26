@@ -117,7 +117,7 @@ final class ChatDraft {
 
     /// The thread, while Main's chat is on show.
     private func shownThread(in model: AppModel) -> CcxThread? {
-        model.store.thread(threadId).flatMap { model.showsChat($0) && model.chatAgent(for: $0) == nil ? $0 : nil }
+        model.store.thread(threadId).flatMap { model.showsChat($0) && model.chatAgent(for: $0) == nil && model.earlierSession(for: $0) == nil ? $0 : nil }
     }
 
     /// The dialog that is open in the terminal: what is typed would answer it.

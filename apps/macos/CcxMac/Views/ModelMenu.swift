@@ -9,7 +9,7 @@ struct ModelPill: View {
     @State private var hover = false
 
     var body: some View {
-        if let line = model.store.state.statusline(threadId), let name = line.model,
+        if let line = model.store.statusline(threadId), let name = line.model,
            model.store.thread(threadId).map({ model.supports(.model, $0) }) ?? true {
             Button { isOpen.toggle() } label: {
                 HStack(spacing: 5) {
@@ -60,14 +60,14 @@ private struct ModelPanel: View {
                                          try await api.listModels(threadId: store.thread(threadId)?.otherAgent == nil ? nil : threadId)
                                      },
                                      set: { [api = model.api] in try await api.setModel(threadId: threadId, $0.request(confirmed: $1)) },
-                                     current: { [store = model.store] in store.state.statusline(threadId) }, tooOld: old)
+                                     current: { [store = model.store] in store.statusline(threadId) }, tooOld: old)
             self.choice = choice
             await choice.load()
         }
     }
 
     @ViewBuilder private func list(_ choice: ModelChoice) -> some View {
-        let line = model.store.state.statusline(threadId)
+        let line = model.store.statusline(threadId)
         let inUse = ModelChoice.inUse(choice.models, line)
         if let problem = choice.problem {
             Text(problem).font(.system(size: 12)).foregroundStyle(Color.ccxStatusNeedsInputFg).fixedSize(horizontal: false, vertical: true)

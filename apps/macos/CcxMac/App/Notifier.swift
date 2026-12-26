@@ -12,10 +12,16 @@ final class Notifier {
     static let permissionCategory = "ccx.permission"
     static let allowAction = "ccx.allow"
     static let denyAction = "ccx.deny"
+    /// A usage limit ended the turn, and another agent can go on. One category per agent: the button names it.
+    static let handoffAction = "ccx.handoff"
+    static func limitCategory(_ agent: String) -> String { "ccx.limit.\(agent)" }
 
     /// What the notification asks the app to do when clicked / answered.
     var openThread: (String) -> Void = { _ in }
     var openPairing: () -> Void = {}
+    /// The agent that could go on with a thread's work, and the sheet that asks about it.
+    var handoffTarget: (String) -> String? = { _ in nil }
+    var openHandoff: (_ threadId: String, _ agent: String) -> Void = { _, _ in }
     var decide: (_ permissionId: String, _ threadId: String, _ digest: String, _ allow: Bool) async -> Void = { _, _, _, _ in }
     /// Whether the user is looking at ccx right now (no notification then).
     var isWindowKey: () -> Bool = { NSApp.isActive && NSApp.keyWindow != nil }
@@ -59,8 +65,14 @@ final class Notifier {
         center.delegate = Self.router
         let allow = UNNotificationAction(identifier: Self.allowAction, title: "Allow Once", options: [])
         let deny = UNNotificationAction(identifier: Self.denyAction, title: "Deny", options: [.destructive])
+        func limit(_ agent: String) -> UNNotificationCategory {
+            UNNotificationCategory(identifier: Self.limitCategory(agent), actions: [
+                UNNotificationAction(identifier: Self.handoffAction, title: "Continue in \(CodingAgent.name(agent))…", options: [.foreground]),
+            ], intentIdentifiers: [], options: [])
+        }
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.permissionCategory, actions: [allow, deny], intentIdentifiers: [], options: []),
+            limit(CodingAgent.claude), limit(CodingAgent.codex),
         ])
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
@@ -157,7 +169,9 @@ final class Notifier {
         guard finishes.updateValue(unread.at, forKey: t.id) != unread.at else { return }
         if unread.failed == true {
             // An API error or a usage limit ended the turn: not done.
-            post(.finished, id: "done-\(t.id)", title: "\(t.title) stopped", body: ChatError.notice(unread.text, agent: t.agentName), info: ["threadId": t.id])
+            let target = ChatError.isUsageLimit(unread.text ?? "") ? handoffTarget(t.id) : nil
+            post(.finished, id: "done-\(t.id)", title: "\(t.title) stopped", body: ChatError.notice(unread.text, agent: t.agentName),
+                 info: ["threadId": t.id, "handoffTo": target].compactMapValues(\.self), category: target.map(Self.limitCategory))
             return
         }
         let failed = unread.text == nil && (t.status == .failed || t.status == .exited)
@@ -228,7 +242,13 @@ final class Notifier {
         } else {
             NSApp.activate(ignoringOtherApps: true)
             showWindow()
-            if pairing != nil { openPairing() } else if let threadId { openThread(threadId) }
+            if pairing != nil {
+                openPairing()
+            } else if let threadId, action == Self.handoffAction, let agent = info["handoffTo"] as? String {
+                openHandoff(threadId, agent)
+            } else if let threadId {
+                openThread(threadId)
+            }
         }
     }
 

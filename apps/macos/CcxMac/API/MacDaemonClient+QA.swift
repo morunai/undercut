@@ -55,6 +55,20 @@ extension MacDaemonClient {
         try decode(ListAgentsResponse.self, try await send("GET", "v1/agents")).agents
     }
 
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview {
+        try decode(HandoffPreview.self, try await send("GET", "v1/threads/\(escape(threadId))/handoff",
+                                                       query: [URLQueryItem(name: "to", value: agent)], timeout: LiveDaemonClient.slowTimeout))
+    }
+
+    func handOff(threadId: String, _ request: HandoffRequest) async throws -> CcxThread {
+        try Self.decodeThread(from: try await send("POST", "v1/threads/\(escape(threadId))/handoff", body: request,
+                                                   timeout: LiveDaemonClient.slowTimeout))
+    }
+
+    func undoHandoff(threadId: String) async throws -> CcxThread {
+        try Self.decodeThread(from: try await send("POST", "v1/threads/\(escape(threadId))/handoff/undo", timeout: LiveDaemonClient.slowTimeout))
+    }
+
     func projectDeletePreview(id: String) async throws -> ProjectDeletePreview {
         try decode(ProjectDeletePreview.self, try await send("GET", "v1/projects/\(escape(id))/delete-preview"))
     }

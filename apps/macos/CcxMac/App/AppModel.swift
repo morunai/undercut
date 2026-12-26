@@ -16,6 +16,8 @@ enum SheetRequest: Identifiable, Equatable {
     case newWorktree(String)
     /// Rename a worktree folder to match its branch.
     case moveWorktree(String)
+    /// Give the thread to another agent, by its id.
+    case handoff(String, to: String)
     /// Add Project on another Mac: pick one of its folders.
     case remoteFolder
 
@@ -30,6 +32,7 @@ enum SheetRequest: Identifiable, Equatable {
         case .pairPhone: "pair"
         case .newWorktree(let id): "nw-\(id)"
         case .moveWorktree(let id): "mw-\(id)"
+        case .handoff(let id, let agent): "ho-\(id)-\(agent)"
         case .remoteFolder: "remote-folder"
         }
     }
@@ -86,6 +89,8 @@ final class AppModel {
     private var chatAgentIds: [String: String] = [:]
     /// Per thread the agent its terminal was switched to from here.
     private var terminalAgentIds: [String: String] = [:]
+    /// Per thread the earlier session its chat shows instead of the active one (`showEarlier`).
+    private var earlierSessions: [String: String] = [:]
     @ObservationIgnored private let chatDrafts: ChatDrafts
     var columnVisibility: NavigationSplitViewVisibility = .all
     /// Project the "+" menu targets when no tab is selected.
@@ -416,6 +421,14 @@ final class AppModel {
         notifier.showWindow = { [weak self] in self?.window?.makeKeyAndOrderFront(nil) }
         notifier.install()
         notifier.openThread = { [weak self] id in self?.open(.thread(id)) }
+        notifier.handoffTarget = { [weak self] id in
+            guard let self, let thread = self.store.thread(id) else { return nil }
+            return self.handoffTargets(thread).first { $0.ready }?.id
+        }
+        notifier.openHandoff = { [weak self] id, agent in
+            self?.open(.thread(id))
+            self?.sheet = .handoff(id, to: agent)
+        }
         notifier.openPairing = { [weak self] in self?.sheet = .pairPhone }
         notifier.decide = { [weak self] pid, tid, digest, allow in
             guard let self else { return }
@@ -777,6 +790,7 @@ final class AppModel {
         leaveLanding()
         splitFocused = split == .thread(thread.id)
         chatAgentIds[thread.id] = agent?.id
+        earlierSessions[thread.id] = nil
         guard !showsChat(thread) else { return }
         // The focused view reports focus-out when detached. If a different control owns
         // focus, mark this view unfocused too so tmux keeps copy mode on the next focus-in.
@@ -797,8 +811,20 @@ final class AppModel {
         }
     }
 
+    /// The session before a handoff, to read. The active one is the chat itself.
+    func showEarlier(_ thread: CcxThread, session: String) {
+        showChat(thread)
+        if session != thread.activeSessionID, showsChat(thread) { earlierSessions[thread.id] = session }
+    }
+
+    func earlierSession(for thread: CcxThread) -> String? {
+        guard showsChat(thread), let session = earlierSessions[thread.id], session != thread.activeSessionID else { return nil }
+        return session
+    }
+
     private func leaveChat(_ threadId: String) {
         chatAgentIds[threadId] = nil
+        earlierSessions[threadId] = nil
         chatThreads.remove(threadId)
     }
 
@@ -919,6 +945,41 @@ final class AppModel {
 
     private var newThreadAgents: [String: String] = [:] {
         didSet { defaults.set(newThreadAgents, forKey: Self.stateKey("ccx.newThreadAgents", remote)) }
+    }
+
+    /// The agents that can go on with this thread's work.
+    func handoffTargets(_ thread: CcxThread) -> [AgentInfo] {
+        guard daemon.supports("thread.handoff"), thread.kind != .terminal, !thread.isUnmanaged, thread.openElsewhere == nil,
+              thread.activeSessionID != nil, !thread.isHandingOver, supports(.handoff, thread) else { return [] }
+        let agents = store.state.availableAgents
+        let claude = agents.filter { $0.id == CodingAgent.claude }
+        return (claude + agents.others).filter { $0.id != thread.agentId && $0.features.contains(AgentFeature.handoff.rawValue) }
+    }
+
+    /// Handoffs that failed and were closed: thread → that handoff's `at`.
+    private var dismissedHandoffs: [String: Int] = [:]
+
+    func failedHandoffToShow(_ thread: CcxThread) -> ThreadHandoff? {
+        thread.failedHandoff.flatMap { dismissedHandoffs[thread.id] == $0.at ? nil : $0 }
+    }
+
+    func dismissHandoff(_ thread: CcxThread) { dismissedHandoffs[thread.id] = thread.handoff?.at }
+
+    /// After a handoff that failed: from the agent that had the thread, as the first time.
+    func retryHandoff(_ thread: CcxThread) {
+        guard let handoff = thread.handoff else { return }
+        Task {
+            if thread.agentId == handoff.to { guard await store.undoHandoff(thread.id, to: handoff.from) else { return } }
+            terminals.existing(.thread(thread.id))?.reconnectIfNeeded()
+            sheet = .handoff(thread.id, to: handoff.to)
+        }
+    }
+
+    func undoHandoff(_ thread: CcxThread) {
+        guard let handoff = thread.handoff else { return }
+        Task {
+            if await store.undoHandoff(thread.id, to: handoff.from) { terminals.existing(.thread(thread.id))?.reconnectIfNeeded() }
+        }
     }
 
     /// Exit banners closed with Not Now: thread → that exit's `lastExit.at` (a later exit shows again).

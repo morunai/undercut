@@ -168,6 +168,7 @@ struct AppCommands: Commands {
             Button("Fork into New Tab") { if let t { here?.fork(t.id) } }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(t.map { $0.isUnmanaged || $0.canFork == false || !model.supports(.fork, $0) } ?? true)
+            if let t { HandoffMenuItems(thread: t).environment(model) }
             if let t, t.kind == .terminal, t.claudeRunning != true {
                 Button("Start Claude") { model.startClaude(t.id) }
             }

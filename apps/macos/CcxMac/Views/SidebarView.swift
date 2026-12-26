@@ -694,6 +694,7 @@ struct ThreadMenuItems: View {
         if !t.isUnmanaged && t.canFork != false && model.supports(.fork, t) {
             Button("Fork") { model.fork(t.id) }
         }
+        HandoffMenuItems(thread: t)
         if model.selectedTab != .thread(t.id) {
             Button("Open Side by Side") {
                 model.setSplit(.thread(t.id))

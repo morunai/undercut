@@ -73,7 +73,8 @@ protocol DaemonAPI: Sendable {
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse
     /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
     /// `cursor`; `nextCursor` is absent at the start of the chain.
-    func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage
+    /// `sessionId`: an earlier session of the thread (default: its active one).
+    func fetchTranscript(threadId: String, agentId: String?, cursor: String?, sessionId: String?) async throws -> TranscriptPage
     /// `GET /v1/threads/:id/media`: an image the transcript refers to.
     func fetchMedia(_ ref: ChatImageRef) async throws -> Data
     /// `GET /v1/fs/stat`: whether a path is there on the daemon's Mac, and how large.
@@ -127,6 +128,12 @@ protocol DaemonAPI: Sendable {
 
     /// `GET /v1/agents`: the agents of `StateSnapshot.availableAgents`, looked up again now.
     func listAgents() async throws -> [AgentInfo]
+    /// `GET /v1/threads/:id/handoff?to=` (capability `thread.handoff`): the text a handoff would send.
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview
+    /// `POST /v1/threads/:id/handoff`: the thread's agent stops, the other one goes on in the same tab.
+    func handOff(threadId: String, _ request: HandoffRequest) async throws -> CcxThread
+    /// `POST /v1/threads/:id/handoff/undo`: back to the agent and session it was handed over from.
+    func undoHandoff(threadId: String) async throws -> CcxThread
 
     /// `POST /v1/prerequisites`: check tmux / claude / git again now.
     func recheckPrerequisites() async throws -> PrerequisitesResponse

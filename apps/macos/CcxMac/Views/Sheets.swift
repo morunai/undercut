@@ -33,6 +33,8 @@ struct SheetHost: View {
                 MoveWorktreeSheet(threadId: id)
             case .remoteFolder:
                 RemoteFolderSheet()
+            case .handoff(let id, let agent):
+                HandoffSheet(threadId: id, to: agent)
             }
         }
         .frame(width: request.width)
@@ -44,7 +46,7 @@ extension SheetRequest {
     var width: CGFloat {
         switch self {
         case .pairPhone: 460
-        case .newWorktree: 480
+        case .newWorktree, .handoff: 480
         case .remoteFolder: 520
         case .deleteThread, .deleteProject, .moveWorktree: 440
         default: 420

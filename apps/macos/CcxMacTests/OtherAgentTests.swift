@@ -3,7 +3,7 @@ import SwiftUI
 import XCTest
 @testable import Ccx
 
-/// Threads of another agent than Claude: how they are named and marked, and starting one.
+/// Threads of another agent than Claude: how they are named and marked, starting one, and handing a thread over.
 @MainActor
 final class OtherAgentTests: XCTestCase {
     private static let codexFeatures = ["chat", "prompt", "interrupt", "approvals", "questions", "plan", "fork", "handoff", "model"]
@@ -42,6 +42,15 @@ final class OtherAgentTests: XCTestCase {
         await model.daemon.refreshHealth()
         model.store.load(api.snapshot)
         return model
+    }
+
+    private static func message(_ id: String, _ kind: String = "user", _ text: String, session: String = "ses_x") -> TranscriptMessage {
+        Fixtures.decode(TranscriptMessage.self, ["uuid": id, "kind": kind, "text": text, "sessionId": session, "ts": 1_000])
+    }
+
+    private static func preview(digest: String = "d1", warnings: [[String: Any]] = []) -> HandoffPreview {
+        Fixtures.decode(HandoffPreview.self, ["threadId": "thr_1", "from": "claude", "to": "codex", "recipient": "OpenAI", "text": "[Undercut handoff from Claude Code]\n\nThe task",
+                                              "digest": digest, "removedSecrets": 0, "warnings": warnings])
     }
 
     // MARK: Name, mark, features
@@ -150,6 +159,132 @@ final class OtherAgentTests: XCTestCase {
         }
         XCTAssertEqual([299, 300, 1440, 10_079, 43_200].map { window($0).label }, ["5h", "5h", "1d", "7d", "30d"])
         XCTAssertEqual([300, 1440, 10_080, 43_200].map { window($0).name }, ["5-hour limit", "Daily limit", "Weekly limit", "30-day limit"])
+    }
+
+    // MARK: Handoff
+
+    func testWhoCanGoOnWithAThread() async {
+        let model = await model()
+        XCTAssertEqual(model.handoffTargets(model.store.thread("thr_1")!).map(\.id), ["codex"])
+        XCTAssertEqual(model.handoffTargets(model.store.thread("thr_x")!).map(\.id), ["claude"])
+        XCTAssertEqual(model.handoffTargets(Fixtures.thread(Fixtures.threadJSON())).map(\.id), [], "no conversation yet")
+        XCTAssertEqual(model.handoffTargets(Fixtures.thread(Fixtures.threadJSON(kind: "terminal", extra: ["activeSessionId": "s"]))).map(\.id), [])
+        let old = await self.model(capabilities: ["agents.codex"])
+        XCTAssertEqual(old.handoffTargets(old.store.thread("thr_1")!).map(\.id), [])
+    }
+
+    func testTheSheetSendsWhatWasShown() async {
+        let api = FakeAPI()
+        api.handoffPreviews = [Self.preview()]
+        api.handedOver = Fixtures.thread(Fixtures.threadJSON(extra: ["agent": "codex", "handoff": ["from": "claude", "to": "codex", "at": 1, "state": "starting", "sessionId": "ses_c"]]))
+        let model = await model(api: api)
+        let draft = HandoffDraft(threadId: "thr_1", to: "codex", store: model.store)
+        XCTAssertFalse(draft.canSend, "not before the text is there")
+        await draft.load()
+        XCTAssertFalse(api.calls.contains { $0.hasPrefix("handoff ") }, "opening it changes nothing")
+        draft.note = String(repeating: "ệ", count: 1400)
+        XCTAssertTrue(draft.noteIsTooLong, "bytes, not letters")
+        draft.note = "  Kiểm tra lại phần giỏ hàng  "
+        let sent = await draft.send()
+        XCTAssertTrue(sent)
+        XCTAssertEqual(api.calls.last { $0.hasPrefix("handoff ") }, "handoff thr_1 codex d1 note=Kiểm tra lại phần giỏ hàng stop=false")
+        XCTAssertEqual(model.store.thread("thr_1")?.isHandingOver, true)
+    }
+
+    func testARefusalShowsTheNewTextAndAsksAgain() async {
+        let api = FakeAPI()
+        api.handoffPreviews = [Self.preview(), Self.preview(digest: "d2", warnings: [["kind": "working", "text": "Claude is working."]])]
+        api.handoffRefusal = DaemonClientError.http(status: 409, code: "conflict", message: "The conversation has changed.")
+        let model = await model(api: api)
+        let draft = HandoffDraft(threadId: "thr_1", to: "codex", store: model.store)
+        await draft.load()
+        let refused = await draft.send()
+        XCTAssertFalse(refused)
+        XCTAssertEqual(draft.problem, "The conversation has changed.")
+        XCTAssertEqual(draft.preview?.digest, "d2")
+        XCTAssertEqual(api.calls.filter { $0.hasPrefix("handoff ") }.count, 1, "never by itself")
+        let sent = await draft.send()
+        XCTAssertTrue(sent)
+        XCTAssertEqual(api.calls.last { $0.hasPrefix("handoff ") }, "handoff thr_1 codex d2 note=- stop=true")
+    }
+
+    func testTheHandedOverTextIsRecognised() {
+        let given = ChatHandoff(Self.message("m", "user", "[Undercut handoff from Claude Code]\n\nThe task: fix the cart"))
+        XCTAssertEqual(given?.from, "Claude")
+        XCTAssertEqual(given?.text, "The task: fix the cart")
+        XCTAssertEqual(ChatHandoff(Self.message("m", "user", "[Undercut handoff from Codex]\nx"))?.from, "Codex")
+        XCTAssertNil(ChatHandoff(Self.message("m", "user", "What does [Undercut handoff from Codex] mean?")))
+        XCTAssertNil(ChatHandoff(Self.message("m", "assistant_text", "[Undercut handoff from Codex]")))
+    }
+
+    func testAHandedOverChatStartsEmptyAndKeepsTheEarlierOneToRead() async throws {
+        let api = FakeAPI()
+        api.transcriptPages[nil] = Fixtures.decode(TranscriptPage.self, ["threadId": "thr_1", "sessionId": "ses_c", "messages": [
+            ["uuid": "c1", "kind": "user", "text": "Fix the cart", "sessionId": "ses_c", "ts": 1]]])
+        let model = await model(api: api), store = model.store, key = TranscriptKey(threadId: "thr_1", agentId: nil)
+        model.showChat(store.thread("thr_1")!)
+        store.transcriptShown(key)
+        await store.loadTranscript(key)
+        XCTAssertEqual(store.feed(key).messages.map(\.uuid), ["c1"])
+
+        var over: [String: Any] = ["agent": "codex", "handoff": ["from": "claude", "to": "codex", "at": 1, "state": "starting", "sessionId": "ses_c"]]
+        store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(extra: over))))
+        XCTAssertTrue(store.feed(key).messages.isEmpty, "Codex has said nothing yet")
+        // Claude's last line arrives late.
+        store.apply(.transcriptAppended(threadId: "thr_1", agentId: nil, messages: [Self.message("c2", "assistant_text", "Stopped.", session: "ses_c")], sessionId: "ses_c"))
+        XCTAssertTrue(store.feed(key).messages.isEmpty)
+        over["activeSessionId"] = "ses_new"
+        store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(extra: over))))
+        store.apply(.transcriptAppended(threadId: "thr_1", agentId: nil, messages: [Self.message("x1", "user", "[Undercut handoff from Claude Code]\n\nGo on", session: "ses_new")], sessionId: "ses_new"))
+        XCTAssertEqual(store.feed(key).messages.last?.uuid, "x1")
+
+        let thread = store.thread("thr_1")!
+        model.showEarlier(thread, session: "ses_c")
+        XCTAssertEqual(model.earlierSession(for: thread), "ses_c")
+        XCTAssertFalse(model.chatDraft(for: "thr_1").canSend(in: model), "only to read")
+        await store.loadTranscript(TranscriptKey(threadId: "thr_1", agentId: nil, sessionId: "ses_c"))
+        XCTAssertTrue(api.calls.contains("transcript - of ses_c"))
+        model.showChat(thread)
+        XCTAssertNil(model.earlierSession(for: thread))
+    }
+
+    func testAFailedHandoffIsUndoneBeforeItIsTriedAgain() async throws {
+        let handoff: [String: Any] = ["from": "claude", "to": "codex", "at": 7, "state": "failed", "sessionId": "ses_c", "error": "Codex ended before it took over."]
+        let api = FakeAPI()
+        api.undoneHandoff = Fixtures.thread(Self.claudeThread)
+        let model = await model([Fixtures.threadJSON(extra: ["agent": "codex", "handoff": handoff])], api: api)
+        let thread = model.store.thread("thr_1")!
+        XCTAssertEqual(model.failedHandoffToShow(thread)?.error, "Codex ended before it took over.")
+        model.retryHandoff(thread)
+        try await until { model.sheet == .handoff("thr_1", to: "codex") }
+        XCTAssertTrue(api.calls.contains("undoHandoff thr_1"))
+        XCTAssertEqual(model.store.thread("thr_1")?.agentName, "Claude")
+        model.dismissHandoff(thread)
+        XCTAssertNil(model.failedHandoffToShow(thread))
+    }
+
+    func testALimitOffersTheOtherAgentInItsNotification() {
+        let store = MacStore(api: FakeAPI()), notifier = Notifier()
+        notifier.isWindowKey = { false }
+        notifier.tellsFinished = { true }
+        notifier.handoffTarget = { $0 == "thr_1" ? "codex" : nil }
+        store.onEvent = { notifier.handle($0, statusBefore: $1, store: store) }
+        store.load(Self.snapshot([Self.claudeThread, Self.codexThread]))
+        func stop(_ json: [String: Any], _ text: String) {
+            var json = json
+            json["unread"] = ["at": 5, "failed": true, "text": text]
+            store.apply(MacEvent.daemon(.threadUpserted(Fixtures.thread(json))))
+        }
+        stop(Self.claudeThread, "Claude usage limit reached. Resets 3pm")
+        stop(Self.codexThread, "Something broke")
+        XCTAssertEqual(notifier.posted.map(\.category), [Notifier.limitCategory("codex"), nil])
+    }
+
+    func testOnlyTheErrorAtTheEndOffersToGoOn() {
+        func box(_ item: ChatItem) -> ChatRowBox { ChatRowBox(item) }
+        let error = box(.error(Self.message("e", "system", "limit"))), reply = box(.assistant(Self.message("a", "assistant_text", "Done")))
+        XCTAssertEqual(ChatPage.endingError([reply, error][...]), "e")
+        XCTAssertNil(ChatPage.endingError([error, reply][...]))
     }
 
     private func until(_ done: () -> Bool) async throws {

@@ -11,11 +11,18 @@ struct ThreadChat: View {
         let store = model.store
         let k = settings.chatScale
         let agent = model.chatAgent(for: thread)
+        let earlier = model.earlierSession(for: thread)
         VStack(spacing: 0) {
             if let agent {
                 bar(back: "Back to Main", title: "Agent: \(agent.label)", scale: k)
+            } else if let earlier {
+                bar(back: "Back to \(thread.agentName)",
+                    title: "Earlier conversation with \(CodingAgent.name(store.state.session(earlier)?.agent))", scale: k)
             }
-            if let key = TranscriptKey(thread: thread, agent: agent) {
+            if let earlier, agent == nil {
+                let key = TranscriptKey(threadId: thread.id, agentId: nil, sessionId: earlier)
+                ChatMessages(key: key).id(key)
+            } else if let key = TranscriptKey(thread: thread, agent: agent) {
                 ChatMessages(key: key).id(key)
             } else {
                 Text("Waiting for the agent’s transcript…")
@@ -34,7 +41,7 @@ struct ThreadChat: View {
             // The banners' own margin is inside the column's.
             .padding(.horizontal, -10)
             .chatColumn()
-            if agent == nil { ChatComposer(draft: model.chatDraft(for: thread.id)) }
+            if agent == nil, earlier == nil { ChatComposer(draft: model.chatDraft(for: thread.id)) }
         }
         .font(.system(size: 14 * k))
         .environment(\.chatScale, k)
@@ -134,7 +141,7 @@ private struct ChatMessages: View {
                 .environment(\.openURL, OpenURLAction { [model] in model.openChatLink($0, threadId: key.threadId) })
                 .overlay(alignment: .bottom) { ChatEndPill(end: end) }
                 .overlay {
-                    ChatEmpty(feed: feed) { attempt += 1 }
+                    ChatEmpty(key: key, feed: feed) { attempt += 1 }
                 }
                 .focusable()
                 .focusEffectDisabled()
@@ -148,23 +155,23 @@ private struct ChatMessages: View {
                     return .handled
                 }
                 .onKeyPress(.escape, phases: .down) { _ in
-                    key.agentId == nil && model.chatDraft(for: key.threadId).escape(in: model) ? .handled : .ignored
+                    key.isMain && model.chatDraft(for: key.threadId).escape(in: model) ? .handled : .ignored
                 }
                 .onKeyPress(phases: .down) { press in
-                    guard key.agentId == nil, ChatTyping.redirects(characters: press.characters, modifiers: press.modifiers),
+                    guard key.isMain, ChatTyping.redirects(characters: press.characters, modifiers: press.modifiers),
                           !InputCapture.shared.isCaptured(in: model.window), let event = NSApp.currentEvent, event.type == .keyDown,
                           model.chatDraft(for: key.threadId).type(event) else { return .ignored }
                     return .handled
                 }
                 .onAppear {
-                    // Main's composer takes the keyboard; an agent's chat has none.
-                    if key.agentId != nil && model.activeThread?.id == key.threadId && !InputCapture.shared.isCaptured(in: model.window) { focused = true }
+                    // Main's composer takes the keyboard; a chat that is only to read has none.
+                    if !key.isMain && model.activeThread?.id == key.threadId && !InputCapture.shared.isCaptured(in: model.window) { focused = true }
                     proxy.scrollTo("chat-end", anchor: .bottom)
                 }
             }
         }
         .task(id: [store.connectionEpoch, attempt]) {
-            await store.loadTranscript(threadId: key.threadId, agentId: key.agentId)
+            await store.loadTranscript(key)
         }
         .onAppear { store.transcriptShown(key) }
         .onDisappear { store.transcriptHidden(key) }
@@ -298,12 +305,25 @@ private struct ChatEndPill: View {
 
 /// What a chat without rows shows.
 private struct ChatEmpty: View {
+    @Environment(AppModel.self) private var model
+    let key: TranscriptKey
     let feed: TranscriptFeed
     let retry: () -> Void
     @State private var slow = false
 
     var body: some View {
-        if feed.rows.isEmpty, feed.queued.isEmpty {
+        if feed.rows.isEmpty, feed.queued.isEmpty, feed.load == .loaded, key.isMain, let thread = model.store.thread(key.threadId),
+           let handoff = thread.handoff, handoff.to == thread.agentId {
+            // The agent that took over has said nothing yet; what came before is one click away.
+            VStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    if thread.isHandingOver { ProgressView().controlSize(.small) }
+                    Text(thread.isHandingOver ? "Handing over to \(thread.agentName)…" : "No messages yet.").foregroundStyle(Chrome.textTertiary)
+                }
+                EarlierLink(threadId: thread.id, session: handoff.sessionID, agent: CodingAgent.name(handoff.from))
+            }
+            .accessibilityIdentifier("chat.handedOver")
+        } else if feed.rows.isEmpty, feed.queued.isEmpty {
             switch feed.load {
             case .loading:
                 // Most pages arrive at once: no flash of a spinner.
@@ -359,6 +379,7 @@ private struct ChatColumn: View {
 
     /// An agent's transcript is one turn: it stays as it is.
     private var isWorking: Bool {
+        guard key.sessionId == nil else { return false }
         let store = model.store, status = store.thread(key.threadId)?.status
         return key.agentId != nil || status == .working || status == .needsInput || store.state.activity(key.threadId)?.state == .working
     }
@@ -373,6 +394,7 @@ private struct ChatColumn: View {
         let arrived = ChatPage.arrived(shown, after: scroll.newest)
         let answers = ChatPage.answers(shown, working: working)
         let gaps = ChatPage.gaps(shown, answers: answers)
+        let limit = key.isMain && !working ? ChatPage.endingError(shown) : nil
         // Measure this page exactly. Lazy height estimates can put the end of a long
         // reply offscreen even when the reader is at the bottom.
         VStack(alignment: .leading, spacing: ChatPage.gap * k) {
@@ -386,12 +408,12 @@ private struct ChatColumn: View {
                     }
             }
             ForEach(shown) { row in
-                ChatRow(row: row, key: key, folds: folds, isAnswer: answers.contains(row.id))
+                ChatRow(row: row, key: key, folds: folds, isAnswer: answers.contains(row.id), isLastWord: row.id == limit)
                     .modifier(FadeIn(isOn: arrived.contains(row.id) && !feed.isSettledLive(row) && !reduceMotion))
                     .padding(.top, (gaps[row.id] ?? 0) * k)
                     .id(row.id)
             }
-            if key.agentId == nil {
+            if key.isMain {
                 ChatLiveReply(feed: feed)
                 ChatWorkingLine(threadId: key.threadId)
                 ChatQueue(draft: model.chatDraft(for: key.threadId), feed: feed)
@@ -427,7 +449,7 @@ private struct ChatColumn: View {
             // A chat just opened is at its end at once.
             goToEnd(gliding: scroll.newest != nil && old.map(new.hasNewContent) == true)
         }
-        .onChange(of: key.agentId == nil ? model.chatDraft(for: key.threadId).sent : 0) { goToEnd(gliding: true) }
+        .onChange(of: key.isMain ? model.chatDraft(for: key.threadId).sent : 0) { goToEnd(gliding: true) }
         .onChange(of: end.requests) { goToEnd(gliding: true) }
         .onChange(of: key.agentId == nil && working, initial: true) { _, working in
             lastTurnOpen = working || (lastTurnOpen && scroll.position?.atBottom == false)
@@ -484,7 +506,7 @@ private struct ChatColumn: View {
             var cursor: String?
             repeat {
                 cursor = feed.olderCursor
-                await model.store.loadOlderTranscript(threadId: key.threadId, agentId: key.agentId)
+                await model.store.loadOlderTranscript(key)
             } while feed.hasOlder && feed.olderCursor != cursor && rows.first?.id == before.shown.first?.id
             // A page in front can take the first row away (its timestamp, the group it began).
             firstShown = before.shown.first { [rows] row in rows.contains { $0.id == row.id } }?.id
@@ -622,6 +644,11 @@ struct ChatPage {
             if answers.contains(above.id), row.item.isActivityLine { out[row.id] = 12 }
         }
         return out
+    }
+
+    /// The error the conversation ended with, if nothing came after it.
+    static func endingError(_ shown: ArraySlice<ChatRowBox>) -> String? {
+        shown.last { $0.role != .other }.flatMap { $0.role == .error ? $0.id : nil }
     }
 
     /// The last reply of each finished turn: the ones to copy.

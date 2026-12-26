@@ -201,6 +201,9 @@ struct CommandPalette: View {
         ]
         let others = agents.dropFirst().map { (id: "new-with:\($0)", title: "New \(CodingAgent.name($0)) Thread", symbol: CodingAgent.symbol($0)) }
         actions.insert(contentsOf: others.map { ($0.id, $0.title, $0.symbol, nil, project != nil) }, at: 2)
+        for agent in current.map(model.handoffTargets) ?? [] where agent.ready {
+            actions.append(("handoff:\(agent.id)", "Continue in \(agent.name)…", CodingAgent.symbol(agent.id), nil, true))
+        }
         let waiting = model.waitingCount
         if waiting > 0 {
             out.append(PaletteItem(id: "a-next-waiting", kind: .action("next-waiting"), title: "Go to Next Waiting Thread",
@@ -209,7 +212,7 @@ struct CommandPalette: View {
         let projectName = model.currentProjectId.flatMap { store.project($0)?.name } ?? ""
         for a in actions where a.can {
             out.append(PaletteItem(id: "a-\(a.id)", kind: .action(a.id), title: a.title,
-                                   subtitle: a.id.hasPrefix("new") ? projectName : "", symbol: a.symbol, shortcut: a.keys))
+                                   subtitle: a.id.hasPrefix("new") ? projectName : a.id.hasPrefix("handoff") ? current?.title ?? "" : "", symbol: a.symbol, shortcut: a.keys))
         }
         return out + groupItems
     }
@@ -237,6 +240,8 @@ struct CommandPalette: View {
             case "drawer-new": if let t = model.activeThread { model.newDrawerTerminal(t.id) }
             case "ungroup": if let t = model.activeThread { Task { await model.store.moveThread(t.id, toGroup: nil) } }
             case _ where a.hasPrefix("new-with:"): model.newThread(.claude, agent: String(a.dropFirst("new-with:".count)))
+            case _ where a.hasPrefix("handoff:"):
+                if let t = model.activeThread { model.sheet = .handoff(t.id, to: String(a.dropFirst("handoff:".count))) }
             default: runGroupAction(a)
             }
         case .lane(let id): model.openLane(id)

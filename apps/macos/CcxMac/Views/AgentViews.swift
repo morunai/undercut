@@ -68,3 +68,39 @@ struct AgentSwitch: View {
         .accessibilityIdentifier("agent.\(id)")
     }
 }
+
+/// "Continue in Codex…" for a thread's menus: one item per agent that can go on with its work.
+struct HandoffMenuItems: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+
+    var body: some View {
+        ForEach(model.handoffTargets(thread), id: \.id) { agent in
+            Button("Continue in \(agent.name)…") { model.sheet = .handoff(thread.id, to: agent.id) }
+                .disabled(!agent.ready)
+                .help(agent.reason ?? "")
+        }
+    }
+}
+
+/// A handoff that did not get through. The new agent has the thread but not the text, or the thread is back with the first one.
+struct HandoffFailedBanner: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+    var handoff: ThreadHandoff
+
+    var body: some View {
+        Banner(symbol: "exclamationmark.triangle", tint: .ccxStatusFailedDot, title: "\(CodingAgent.name(handoff.to)) didn't take over",
+               detail: handoff.error ?? "The conversation with \(CodingAgent.name(handoff.from)) is unchanged.") {
+            if thread.agentId == handoff.to {
+                Button("Try Again") { model.retryHandoff(thread) }.buttonStyle(SecondaryButtonStyle())
+                Button("Back to \(CodingAgent.name(handoff.from))") { model.undoHandoff(thread) }.buttonStyle(PrimaryButtonStyle())
+                    .accessibilityIdentifier("handoff.undo")
+            } else {
+                Button("Try Again") { model.retryHandoff(thread) }.buttonStyle(PrimaryButtonStyle())
+            }
+            CardCloseButton { model.dismissHandoff(thread) }
+        }
+        .accessibilityIdentifier("banner.handoff")
+    }
+}

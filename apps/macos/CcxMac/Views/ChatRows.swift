@@ -8,9 +8,13 @@ struct ChatRow: View {
     let folds: OpenFolds
     /// The last reply of a finished turn.
     let isAnswer: Bool
+    /// The conversation ended with it.
+    var isLastWord = false
 
     var body: some View {
         switch row.item {
+        case .user(let m) where m.handoff != nil:
+            if let handoff = m.handoff { HandoffRow(key: key, message: m, handoff: handoff) }
         case .user(let m):
             VStack(alignment: .trailing, spacing: 8) {
                 ForEach(m.images ?? [], id: \.index) {
@@ -34,7 +38,7 @@ struct ChatRow: View {
         case .plan(let use, let result):
             PlanCard(plan: ChatPlan(use: use, result: result))
         case .error(let m):
-            if let error = m.chatError { ErrorCard(error: error, threadId: key.threadId) }
+            if let error = m.chatError { ErrorCard(error: error, threadId: key.threadId, isLastWord: isLastWord) }
         case .boundary(let m):
             CompactionRow(message: m)
         case .timestamp(_, let date):
@@ -452,17 +456,30 @@ private struct ErrorCard: View {
     @Environment(\.chatScale) private var k
     let error: ChatError
     let threadId: String
+    let isLastWord: Bool
     @State private var isOpen = false
 
     var body: some View {
         let tint = error.isUsageLimit ? CCXStatus.needsInput.fg : CCXStatus.failed.fg
         let thread = model.store.thread(threadId)
+        // Out of usage, and nothing said since: another agent can go on.
+        let others = error.isUsageLimit && isLastWord ? thread.map(model.handoffTargets)?.filter(\.ready) ?? [] : []
         let isLong = error.text.count > 600 || error.text.split(separator: "\n").count > 6
         VStack(alignment: .leading, spacing: 4) {
             Label(error.title(agent: thread?.agentName ?? CodingAgent.name(nil)), systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
             Text(error.text).foregroundStyle(Chrome.textSecondary).lineSpacing(3).lineLimit(isLong && !isOpen ? 6 : nil)
             if isLong {
                 Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }.buttonStyle(.plain).foregroundStyle(Chrome.textSecondary).fontWeight(.medium)
+            }
+            if !others.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(others, id: \.id) { agent in
+                        Button("Continue in \(agent.name)…") { model.sheet = .handoff(threadId, to: agent.id) }
+                            .buttonStyle(SecondaryButtonStyle()).controlSize(.small)
+                            .accessibilityIdentifier("chat.handoff.\(agent.id)")
+                    }
+                }
+                .padding(.top, 6)
             }
         }
         .font(.system(size: 13 * k))
@@ -471,6 +488,93 @@ private struct ErrorCard: View {
         .background(tint.opacity(0.1), in: .rect(cornerRadius: 10))
         .contextMenu { Button("Copy") { copy(error.text) } }
         .accessibilityIdentifier("chat.error")
+    }
+}
+
+/// "Show earlier conversation with Claude": opens the session before a handoff in the chat's place.
+struct EarlierLink: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.chatScale) private var k
+    let threadId: String
+    let session: String
+    let agent: String
+
+    var body: some View {
+        Button("Show earlier conversation with \(agent)") {
+            if let thread = model.store.thread(threadId) { model.showEarlier(thread, session: session) }
+        }
+        .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink).font(.system(size: 12 * k))
+        .accessibilityIdentifier("chat.earlier")
+    }
+}
+
+/// "Claude → Codex": another agent took over here. Below the line what it was given, folded.
+private struct HandoffRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.chatScale) private var k
+    @Environment(ChatEnd.self) private var end: ChatEnd?
+    let key: TranscriptKey
+    let message: TranscriptMessage
+    let handoff: ChatHandoff
+    @State private var isOpen = false
+
+    var body: some View {
+        let session = model.store.state.session(message.sessionID), thread = model.store.thread(key.threadId)
+        let to = CodingAgent.name(session == nil ? thread?.agent : session?.agent)
+        // The daemon names the session before it; a new session may not have arrived yet.
+        let before = session?.handoffFrom ?? (thread?.handoff?.to == thread?.agentId ? thread?.handoff?.sessionID : nil)
+        VStack(spacing: 14) {
+            if let before, before != message.sessionID { EarlierLink(threadId: key.threadId, session: before, agent: handoff.from) }
+            HStack(spacing: 10) {
+                Rectangle().fill(Chrome.hairline).frame(height: 1)
+                HStack(spacing: 6) {
+                    Text(handoff.from)
+                    Image(systemName: "arrow.right").font(.system(size: 9 * k, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
+                    Text(to)
+                }
+                .font(.system(size: 12 * k, weight: .medium)).foregroundStyle(Chrome.textSecondary).fixedSize()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(handoff.from) handed over to \(to)")
+                Rectangle().fill(Chrome.hairline).frame(height: 1)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Button {
+                        end?.rowOpens()
+                        isOpen.toggle()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "doc.text").font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary)
+                            Text("What \(to) was given").foregroundStyle(Chrome.textSecondary)
+                            Image(systemName: "chevron.right").font(.system(size: 8.5 * k, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
+                                .rotationEffect(.degrees(isOpen ? 90 : 0))
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 36 * k).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(isOpen ? "expanded" : "collapsed")
+                    .accessibilityIdentifier("chat.handoffText")
+                    if isOpen { ChatCopy(text: handoff.text, help: "Copy the text") }
+                }
+                .padding(.horizontal, 12)
+                if isOpen {
+                    Rectangle().fill(Chrome.hairline).frame(height: 1)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(handoff.text).font(.system(size: 12 * k, design: .monospaced)).lineSpacing(2).foregroundStyle(Chrome.textSecondary)
+                            if message.truncated == true { Text("Shown in part.").font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    }
+                    .frame(height: 280 * k)
+                }
+            }
+            .font(.system(size: 13 * k))
+            .modifier(ChatWell())
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.handoff")
     }
 }
 

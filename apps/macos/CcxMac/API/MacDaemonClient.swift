@@ -244,9 +244,9 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return try JSONDecoder().decode(PromptResponse.self, from: data)
     }
 
-    func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+    func fetchTranscript(threadId: String, agentId: String?, cursor: String?, sessionId: String?) async throws -> TranscriptPage {
         let data = try await send("GET", "v1/threads/\(escape(threadId))/transcript",
-                                  query: LiveDaemonClient.transcriptQuery(agentId: agentId, cursor: cursor))
+                                  query: LiveDaemonClient.transcriptQuery(agentId: agentId, cursor: cursor, sessionId: sessionId))
         return try JSONDecoder().decode(TranscriptPage.self, from: data)
     }
 
@@ -254,6 +254,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         var query = [URLQueryItem(name: "uuid", value: ref.uuid), URLQueryItem(name: "index", value: String(ref.index)),
                      URLQueryItem(name: "source", value: ref.source.rawValue)]
         if let agentId = ref.key.agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        if let sessionId = ref.key.sessionId { query.append(URLQueryItem(name: "sessionId", value: sessionId)) }
         return try await send("GET", "v1/threads/\(escape(ref.key.threadId))/media", query: query)
     }
 
