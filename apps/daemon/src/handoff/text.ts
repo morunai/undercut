@@ -26,28 +26,45 @@ const TOKENS = [
   /\bnpm_[A-Za-z0-9]{30,}/g,
   /\bhf_[A-Za-z0-9]{30,}/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g,
+  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g,
+  /\bhv[sbr]\.[A-Za-z0-9_-]{20,}/g,
+  /\bya29\.[A-Za-z0-9_-]{10,}/g,
+  /\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
+  /\b\d{6,12}:AA[A-Za-z0-9_-]{30,}/g,
 ];
 
 /** Keeps the first group. */
 const PLACES = [
   /(\b(?:bearer|basic)\s+)(?=[^\s"']{0,200}\d)[A-Za-z0-9._~+/=-]{12,}/gi,
   /(\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/:@"'<>]{0,200}:)(?!\$)[^\s/@"'<>]{1,500}(?=@)/gi,
+  /(\bmy(?:sql|sqldump|sqladmin)\b[^\n]{0,500}?\s-p["']?)(?!\$)[^\s"']{1,500}/g,
+  /(\baws_secret_access_key["']?\s{0,3}[:=]\s{0,3}["']?|\b(?:AccountKey|SharedAccessKey)=)[A-Za-z0-9/+=]{8,}/gi,
   /(\bcurl\b[^\n]{0,500}?\s(?:-u|--user)[ =]?["']?[^\s:"']{1,200}:)(?!\$)[^\s"']{1,500}/g,
 ];
 
-const NAME =
-  "(?:password|passwd|passwort|passphrase|mật khẩu|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|pwd)";
-/** `DB_PASSWORD=…`, `"apiKey": "…"`, `password: …`, `--token …`, `mật khẩu là …`. */
-const NAMED = new RegExp(
-  `(--[\\w-]{0,40}${NAME}[ =]|${NAME}["']?(?:[ \\t]{0,3}[:=][ \\t]{0,3}|[ \\t](?:is|là|ist)[ \\t]))` +
-    `(?:"([^"\\n]{1,500})"|'([^'\\n]{1,500})'|([^\\s"',;]{1,500}))`,
-  "gi",
-);
+/** In quotes, which may be escaped themselves (JSON in a string), or without. */
+const VALUE = String.raw`(?:(\\*["'])((?:\\[^\n]|[^\\\n]){1,500}?)\2|([^\s"',;]{1,500}))`;
 /** A type, a variable or a placeholder. */
 const NO_VALUE =
   /^(?:string|number|boolean|bool|str|int|any|unknown|null|nil|none|undefined|true|false|required|optional|missing|invalid|expired|empty|wrong|text|varchar)\b|^[$<{*]/i;
+
+/** As a shell or a `.env` file has it, in capitals: `DB_PASS=…`. What stands there is the value, whatever it looks like. */
+const ENV =
+  /\b((?:[A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|APIKEY|_PWD|_KEY|_KEY_BASE)|(?:[A-Z0-9_]*_)?PASS)\d{0,2}=)(?!\[removed\])("[^"\n]{1,2000}"?|'[^'\n]{1,2000}'?|[^\s"'`]{1,2000})/g;
+const NO_ENV_VALUE =
+  /^["']?(?:[$<{*]|(?:process|import\.meta)\.env\b|(?:string|null|none|undefined|true|false)["']?$|["']?$)/i;
+
+const NAME =
+  "(?:password|passwd|passwort|passphrase|mật khẩu|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|encryption[_-]?key|pwd)";
+/** `"apiKey": "…"`, `password: …`, `--token …`, `mật khẩu là …`. */
+const NAMED = new RegExp(
+  `(--[\\w-]{0,40}${NAME}[ =]|${NAME}\\\\*["']?(?:[ \\t]{0,3}[:=][ \\t]{0,3}|[ \\t](?:is|là|ist)[ \\t]))${VALUE}`,
+  "gi",
+);
+/** `pass` is a word of test results too: only with a value in quotes. */
+const PASS = new RegExp(`(pass\\\\*["']?[ \\t]{0,3}[:=][ \\t]{0,3})(?=\\\\*["'])${VALUE}`, "gi");
 /** Code, without quotes: a call, a path, `req.body.password`, `newToken`. */
-const CODE = /\(|^[[/&!]|^[a-z_]\w*(?:\??\.\w+)+\)*$|^\w*(?:password|token|secret|key)\)*$/i;
+const CODE = /\(|^[[/&!]|^[a-z_]+(?:\??\.[a-z_]+)+\)*$|^\w*(?:password|token|secret|key)\)*$/i;
 
 function isSecret(before: string, bare: string): boolean {
   if (CODE.test(bare)) return false;
@@ -65,13 +82,16 @@ export function redact(text: string): string {
   let out = text;
   for (const token of TOKENS) out = out.replace(token, REMOVED);
   for (const place of PLACES) out = out.replace(place, `$1${REMOVED}`);
-  return out.replace(NAMED, (all, before: string, double?: string, single?: string, bare?: string) => {
-    const value = double ?? single ?? bare ?? "";
+  out = out.replace(ENV, (all, before: string, value: string) =>
+    NO_ENV_VALUE.test(value) ? all : `${before}${REMOVED}`,
+  );
+  const named = (all: string, before: string, mark = "", quoted?: string, bare?: string): string => {
+    const value = quoted ?? bare ?? "";
     if (value.startsWith(REMOVED) || NO_VALUE.test(value)) return all;
     if (bare !== undefined && !isSecret(before, bare)) return all;
-    const mark = double !== undefined ? '"' : single !== undefined ? "'" : "";
     return `${before}${mark}${REMOVED}${mark}`;
-  });
+  };
+  return out.replace(NAMED, named).replace(PASS, named);
 }
 
 // --- cleaning --------------------------------------------------------------------------------

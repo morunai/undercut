@@ -434,6 +434,28 @@ describe("secrets (bug 31)", () => {
     ["deploy --token correcthorse now", "correcthorse"],
     ["mật khẩu là hunter2pw nhé", "hunter2pw"],
     ["client_secret = 'x9(y8'", "x9(y8"],
+    // As a .env file has it, whatever the value looks like.
+    ["MAIL_API_KEY=abc.defgh.ijk", "defgh"],
+    ["AWS_SECRET_ACCESS_KEY=/bPxRfiCYEXAMPLE", "bPxRfi"],
+    ["aws_secret_access_key = /bPxRfiCYEXAMPLEKEYwJalrXUtnFEMIK7MDENG+x", "bPxRfi"],
+    ["DB_PASSWORD=p(ssw0rd", "ssw0rd"],
+    ["DB_PASSWORD=true-blue-9", "blue"],
+    ["export DB_PASS=correcthorse", "correcthorse"],
+    ['SMTP_PASS="correct horse', "horse"],
+    ["PAYMENT_KEY=correcthorse", "correcthorse"],
+    ["SECRET_KEY_BASE=correcthorse", "correcthorse"],
+    ["ENCRYPTION_KEY: 9f86d081884c", "9f86d0"],
+    ["AccountKey=/bcDEF123==;", "bcDEF"],
+    ["token=a1b2c3.d4e5f6", "d4e5"],
+    ['{ user: "a", pass: "correct horse" }', "horse"],
+    ['curl -d "{\\"password\\":\\"hunter2pw\\"}" https://example.com', "hunter2pw"],
+    ['"password": "hunter2\\"pw"', "pw"],
+    ["mysql -u root -phunter2pw shop", "hunter2pw"],
+    [`SG.${"aB3".repeat(7)}.${"cD4".repeat(14)}`, "cD4"],
+    [`hvs.${"aB3".repeat(9)}`, "aB3"],
+    [`ya29.${"aB3".repeat(9)}`, "aB3"],
+    [`GOCSPX-${"aB3".repeat(9)}`, "aB3"],
+    [`123456789:AA${"aB3".repeat(11)}`, "aB3"],
   ])("%s", (secret, hidden) => {
     expect(redact(`a ${secret} b`)).not.toContain(hidden);
     // Wherever it stands.
@@ -459,6 +481,11 @@ describe("secrets (bug 31)", () => {
       "task-sk-list, sk-short",
       "mật khẩu: không được để trống",
       "docker run -u 1000:1000 shop",
+      "API_KEY=<your key> API_KEY=${KEY} API_KEY=undefined",
+      "const API_KEY=process.env.API_KEY",
+      "TOKEN_LIMIT=4096 PUBLIC_URL=https://example.com OLDPWD=/tmp",
+      "pass: 1024, fail: 0; the tests pass: all of them",
+      "mysql -u root -p shop",
     ])
       expect(redact(text)).toBe(text);
   });
