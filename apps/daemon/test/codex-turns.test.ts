@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { Thread } from "@ccx/protocol";
 import { outline, type RealCodex, startRealCodex } from "./fixtures/real-codex";
 import { until } from "./fixtures/real-daemon";
 
@@ -255,7 +256,14 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
     expect(said).toEqual(["> in the second", "> in the fork"]);
     // As with Claude Code: what was forked stays beside it.
     const { threads } = await on.api<{ threads: { agent?: string; activeSessionId?: string }[] }>("GET", "/v1/state");
-    expect(threads.find((x) => x.activeSessionId === second)).toMatchObject({ agent: "codex", status: "exited" });
+    const before = threads.find((x) => x.activeSessionId === second) as { id: string };
+    expect(before).toMatchObject({ agent: "codex", status: "exited" });
+    // This Codex still has it open, and only one may write it.
+    const opened = await on.api<{ error?: { message: string } }>("POST", `/v1/threads/${before.id}/open`);
+    expect(opened.httpStatus).toBe(409);
+    expect(opened.error?.message).toContain('is still open in "in the first"');
+    const forked = await on.api<{ thread: Thread }>("POST", `/v1/threads/${before.id}/fork`, {});
+    await on.follow(forked.thread).turn("from before the fork");
     expect(t.statuses().at(-1)).toBe("idle");
   });
 

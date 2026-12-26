@@ -153,6 +153,13 @@ export class CodexLinks {
     return this.links.get(threadId)?.link.conversation === sessionId;
   }
 
+  /** Another thread whose Codex has this conversation open, shown or not. */
+  async holder(sessionId: string, threadId: string): Promise<string | undefined> {
+    const others = [...this.links].filter(([id]) => id !== threadId);
+    const has = await Promise.all(others.map(([, { link }]) => link.holds(sessionId).catch(() => false)));
+    return others[has.indexOf(true)]?.[0];
+  }
+
   /** The thread's status may be wrong: Codex is asked. */
   recheck(threadId: string): void {
     this.links.get(threadId)?.link.recheck();

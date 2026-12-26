@@ -1161,6 +1161,12 @@ export class CodexLink {
     return this.root;
   }
 
+  /** Its server has the conversation open. */
+  async holds(id: string): Promise<boolean> {
+    const { data } = await this.call<{ data?: string[] }>("thread/loaded/list", {}, 3000);
+    return data?.includes(id) === true;
+  }
+
   /** It is known what Codex does right now. */
   get following(): boolean {
     return this.rpc !== undefined && this.root !== undefined && !this.held;

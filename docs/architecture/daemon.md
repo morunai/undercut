@@ -471,6 +471,8 @@ makes a card of it (`codex/ask.ts`) through the same ingest and broker as Claude
 
 - A thread opens with `resume <id>` whenever its conversation had a message, also when ccx's copy is gone. Without one
   Codex has nothing to resume and starts anew (`threads/launch.ts codexLaunchMode`).
+- Only one server may write a conversation, and one keeps what it had open until it ends. So the thread that `/fork` in
+  the terminal leaves beside it cannot be opened while that terminal runs (409, which names it); it can be forked.
 - **Fork:** `fork <id>`, also in the middle of the source's turn. Codex chooses the id, so there is no
   `pendingSessionId`; a fork that never came up is made again from `forkedFromSessionId`. Its history has the source's
   messages, whose turns are no news in it.

@@ -198,7 +198,17 @@ export interface ThreadServiceDeps {
   /** The running Codex of threads that have one, and what it leaves behind (codex/links.ts). */
   codex?: Pick<
     CodexLinks,
-    "launching" | "prompt" | "ready" | "interrupt" | "models" | "choose" | "shows" | "halt" | "end" | "forget"
+    | "launching"
+    | "prompt"
+    | "ready"
+    | "interrupt"
+    | "models"
+    | "choose"
+    | "shows"
+    | "holder"
+    | "halt"
+    | "end"
+    | "forget"
   >;
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
@@ -940,6 +950,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         throw new CcxError("conflict", `thread ${threadId} is not running; open it before pasting without submit`);
       }
       this.refuseIfOpenElsewhere(await this.freshOwnership(thread));
+      await this.refuseIfHeld(thread);
       // Codex takes a command only when it is typed; on its command line it is something said.
       if (thread.agent && req.asCommand && this.deps.codex) {
         await this.start(thread, win, undefined, false);
@@ -1138,6 +1149,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (win.kind === "running") return;
       // Never a second writer: a session running in another terminal is resumed here only by take over.
       this.refuseIfOpenElsewhere(await this.freshOwnership(thread));
+      await this.refuseIfHeld(thread);
       if (win.kind === "lazy") {
         // D29.4: one guarded release; the placeholder execs its launch command in the same pane.
         let released = true;
@@ -1186,6 +1198,18 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     throw new CcxError(
       "conflict",
       `the session of ${thread.id} is open in ${where} (pid ${away.pids.join(", ")}): take it over first`,
+    );
+  }
+
+  /** A Codex keeps what it showed open, and only one may write it: after `/fork` also the conversation it comes from. */
+  private async refuseIfHeld(thread: Thread): Promise<void> {
+    if (!thread.agent || !thread.activeSessionId) return;
+    const holder = await this.deps.codex?.holder(thread.activeSessionId, thread.id);
+    const other = holder === undefined ? undefined : this.deps.store.getThread(holder);
+    if (!other) return;
+    throw new CcxError(
+      "conflict",
+      `This conversation is still open in "${other.title}". Quit Codex there first, or fork this thread to go on from here.`,
     );
   }
 
