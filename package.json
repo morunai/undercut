@@ -11,6 +11,7 @@
     "test": "bun test ./packages/protocol ./apps/daemon ./scripts ./packages/design ./packages/hooks ./packages/mcp",
     "check:claude": "CCX_TEST_CLAUDE=\"${CCX_TEST_CLAUDE:-$(command -v claude)}\" bun test apps/daemon/test/claude-",
     "check:codex": "CCX_TEST_CODEX=\"${CCX_TEST_CODEX:-$(command -v codex)}\" bun test apps/daemon/test/codex-",
+    "check:handoff": "CCX_TEST_CLAUDE=\"${CCX_TEST_CLAUDE:-$(command -v claude)}\" CCX_TEST_CODEX=\"${CCX_TEST_CODEX:-$(command -v codex)}\" bun test apps/daemon/test/handoff",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "gen": "bun run --cwd packages/protocol gen && bun packages/design/scripts/gen.ts",

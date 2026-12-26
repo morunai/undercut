@@ -144,14 +144,14 @@ export function realDaemon(o: { url: string; log: string; env: Record<string, st
     for (const c of clients) await c.connect(url, token);
   }
 
-  /** The daemon alone: tmux and Claude Code go on. */
-  async function stopDaemon(): Promise<void> {
+  /** The daemon alone: tmux and Claude Code go on. SIGKILL: as in a crash. */
+  async function stopDaemon(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
     for (const c of clients) c.close();
     const running = daemon;
     daemon = undefined;
     if (!running || running.exitCode !== null) return;
     const exited = new Promise((done) => running.once("exit", done));
-    running.kill("SIGTERM");
+    running.kill(signal);
     await exited;
   }
 

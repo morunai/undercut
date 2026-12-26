@@ -22,6 +22,8 @@ import type {
 import { codexSocket } from "../../src/codex/launch";
 import { tempDir, testTmuxSocket } from "../../src/testing";
 import { startFakeCodexModel } from "./fake-codex-model";
+import { startFakeModel } from "./fake-model";
+import { claudeHome } from "./real-claude";
 import { freeUrl, realDaemon, until } from "./real-daemon";
 
 export async function startRealCodex(
@@ -30,6 +32,8 @@ export async function startRealCodex(
   opts: {
     /** false: the folder question comes first, as for a new user. Default: the test's folder is trusted. */
     trusted?: boolean;
+    /** Threads of the real Claude Code too: its program. */
+    claude?: string;
     /** More of config.toml: top-level settings, then `[tables]`. */
     settings?: readonly string[];
     tables?: readonly string[];
@@ -42,6 +46,8 @@ export async function startRealCodex(
   if (`${codexHome}/`.startsWith(`${userInfo().homedir}/.codex/`)) throw new Error("refusing the user's own Codex");
   const url = await freeUrl();
   const model = startFakeCodexModel();
+  const claudeModel = startFakeModel();
+  mkdirSync(repo);
   const env = {
     PATH: process.env.PATH,
     HOME: root,
@@ -52,14 +58,14 @@ export async function startRealCodex(
     CCX_PORT: new URL(url).port,
     CCX_TMUX_SOCKET: socket,
     CCX_TAILSCALE: "off",
-    CCX_CLAUDE_BIN: "/usr/bin/false",
+    CCX_CLAUDE_BIN: opts.claude ?? "/usr/bin/false",
     CCX_CODEX_BIN: codex,
     CODEX_HOME: codexHome,
     CCX_TEST_MODEL_KEY: "none",
+    ...(opts.claude ? claudeHome(root, repo, claudeModel.url) : {}),
     EDITOR: "true",
     VISUAL: "true",
   };
-  mkdirSync(repo);
   mkdirSync(codexHome);
   const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" }).stdout;
   git("init", "-q", "-b", "main");
@@ -201,10 +207,13 @@ export async function startRealCodex(
   return {
     ...daemon,
     model,
+    /** What Claude Code asks, with `claude`. */
+    claudeModel,
     root,
     repo,
     env,
     projectId: project.id,
+    commit: (message: string) => git("commit", "-q", "-m", message),
     serverPid,
     left,
     /** The id of the conversation Codex has kept that contains this. */
@@ -235,6 +244,7 @@ export async function startRealCodex(
         for (const line of left()) spawnSync("kill", ["-9", line.trim().split(" ")[0] as string]);
       });
       model.stop();
+      claudeModel.stop();
     },
   };
 }

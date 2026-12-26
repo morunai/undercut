@@ -15,6 +15,42 @@ import { freeUrl, realDaemon, until } from "./real-daemon";
 export { until } from "./real-daemon";
 
 const KEY = "sk-ant-test-000000000000";
+
+/**
+ * Claude Code's config in the home `root`, with `repo` trusted and nothing that covers the prompt. Returns the
+ * environment that sends it there, and to the local model.
+ */
+export function claudeHome(root: string, repo: string, modelUrl: string, moreModels?: string[]) {
+  const config = join(root, ".claude");
+  mkdirSync(join(config, "projects"), { recursive: true });
+  writeFileSync(
+    join(config, ".claude.json"),
+    JSON.stringify({
+      hasCompletedOnboarding: true,
+      hasSeenAutoDefaultNudge: true, // an offer that would cover the prompt
+      theme: "dark",
+      // What an account is offered beside the usual ones.
+      additionalModelOptionsCache: moreModels?.map((value) => ({ value, label: value, description: "Another one" })),
+      customApiKeyResponses: { approved: [KEY.slice(-20)], rejected: [] },
+      projects: { [repo]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } },
+    }),
+  );
+  writeFileSync(
+    join(config, "settings.json"),
+    JSON.stringify({
+      permissions: { defaultMode: "default", allow: ["Bash(sleep:*)", "Bash(exit:*)", "Write"] },
+      skipDangerousModePermissionPrompt: true, // its warning was accepted before
+    }),
+  );
+  return {
+    CLAUDE_CONFIG_DIR: config,
+    ANTHROPIC_API_KEY: KEY,
+    ANTHROPIC_BASE_URL: modelUrl,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_AUTOUPDATER: "1",
+  };
+}
+
 export async function startRealClaude(
   claude: string,
   name: string,
@@ -23,9 +59,9 @@ export async function startRealClaude(
   const socket = `${testTmuxSocket()}-${name}`;
   const root = realpathSync(tempDir(`${name}-`));
   const repo = join(root, "repo");
-  const config = join(root, ".claude");
   const url = await freeUrl();
   const model = startFakeModel();
+  mkdirSync(repo);
   const env = {
     PATH: opts.path ?? process.env.PATH,
     HOME: root,
@@ -38,43 +74,14 @@ export async function startRealClaude(
     CCX_TAILSCALE: "off",
     CCX_CLAUDE_BIN: claude,
     CCX_CODEX_BIN: "/usr/bin/false",
-    CLAUDE_CONFIG_DIR: config,
-    ANTHROPIC_API_KEY: KEY,
-    ANTHROPIC_BASE_URL: model.url,
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    DISABLE_AUTOUPDATER: "1",
+    ...claudeHome(root, repo, model.url, opts.moreModels),
     // Claude Code looks for an editor on PATH and would open the user's (/keybindings, /memory).
     EDITOR: "true",
     VISUAL: "true",
   };
-  mkdirSync(repo);
-  mkdirSync(join(config, "projects"), { recursive: true });
   const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" }).stdout;
   git("init", "-q", "-b", "main");
   git("commit", "-q", "--allow-empty", "-m", "init");
-  writeFileSync(
-    join(config, ".claude.json"),
-    JSON.stringify({
-      hasCompletedOnboarding: true,
-      hasSeenAutoDefaultNudge: true, // an offer that would cover the prompt
-      theme: "dark",
-      // What an account is offered beside the usual ones.
-      additionalModelOptionsCache: opts.moreModels?.map((value) => ({
-        value,
-        label: value,
-        description: "Another one",
-      })),
-      customApiKeyResponses: { approved: [KEY.slice(-20)], rejected: [] },
-      projects: { [repo]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } },
-    }),
-  );
-  writeFileSync(
-    join(config, "settings.json"),
-    JSON.stringify({
-      permissions: { defaultMode: "default", allow: ["Bash(sleep:*)", "Bash(exit:*)", "Write"] },
-      skipDangerousModePermissionPrompt: true, // its warning was accepted before
-    }),
-  );
 
   const { api, mac, phone, clients, tmux, start, stopDaemon, log } = realDaemon({
     url,

@@ -8,7 +8,8 @@
  *   pp              a reply with a proposed plan (a plan in plan mode)
  *   tool NAME JSON  any other tool; `server/name` for an MCP server's
  *   js CODE         the exec tool of models that call tools in code
- * Anything else, and what a tool gave back, is echoed. Codex also asks for a title of each new conversation.
+ * Anything else, and what a tool gave back, is echoed. Codex also asks for a title of each new conversation. The text of
+ * a handoff quotes such words and asks for none of it.
  */
 type Item = { type: string; role?: string; content?: string | { type: string; text?: string }[]; output?: unknown };
 type Body = { model: string; input?: Item[]; tools?: { name?: string; type: string; tools?: { name: string }[] }[] };
@@ -115,7 +116,8 @@ export function startFakeCodexModel(): FakeCodexModel {
       const at = input.findLastIndex((i) => i.type === "message" && i.role === "user" && !textOf(i).startsWith("<"));
       const user = at < 0 ? "" : textOf(input[at] as Item);
       asked.push({ user, model, originator: req.headers.get("originator"), body });
-      if (/\blimit\b/.test(user)) {
+      const wanted = user.startsWith("[Undercut handoff ") ? "" : user;
+      if (/\blimit\b/.test(wanted)) {
         const error = {
           type: "usage_limit_reached",
           message: "The usage limit has been reached",
@@ -125,14 +127,14 @@ export function startFakeCodexModel(): FakeCodexModel {
         };
         return Response.json({ error }, { status: 429, headers: limits("100") });
       }
-      if (/\bhttp500\b/.test(user)) return new Response("boom", { status: 500 });
+      if (/\bhttp500\b/.test(wanted)) return new Response("boom", { status: 500 });
 
       const results = input.slice(at + 1).filter((i) => i.type.endsWith("_output"));
-      const call = results.length === 0 ? callFor(user) : undefined;
-      const slow = Number(/\bslow (\d+)/.exec(user)?.[1] ?? 0);
+      const call = results.length === 0 ? callFor(wanted) : undefined;
+      const slow = Number(/\bslow (\d+)/.exec(wanted)?.[1] ?? 0);
       let words = [`Echo ${id}: ${user.slice(-200)}`];
       if (results.length > 0) words = [`Done ${id}: ${JSON.stringify(results.at(-1)?.output).slice(0, 300)}`];
-      else if (user.startsWith("pp")) {
+      else if (wanted.startsWith("pp")) {
         words = ["Here is the plan.\n<proposed_plan>\n# Test plan\n- step A\n- step B\n</proposed_plan>"];
       } else if (slow > 0) words = Array.from({ length: slow * 4 }, (_, i) => `word${i} `);
 
