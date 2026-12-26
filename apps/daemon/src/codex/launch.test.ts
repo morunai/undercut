@@ -4,7 +4,13 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LaunchMode } from "../interfaces";
 import { fakeCodexBin, tempDir } from "../testing";
-import { buildLaunch, FORBIDDEN_CLAUDE_FLAGS, type LaunchContext, MAX_LAUNCH_PROMPT_BYTES } from "../threads/launch";
+import {
+  buildLaunch,
+  codexLaunchMode,
+  FORBIDDEN_CLAUDE_FLAGS,
+  type LaunchContext,
+  MAX_LAUNCH_PROMPT_BYTES,
+} from "../threads/launch";
 import { codexRunDir, codexSocket } from "./launch";
 
 const home = tempDir("codex-launch-");
@@ -34,6 +40,18 @@ const modes: LaunchMode[] = [{ kind: "new" }, { kind: "resume", sessionId: "s1" 
 
 /** The launch from the shell script's arguments on. */
 const after = (cmd: readonly string[]) => cmd.slice(cmd.indexOf("ccx-codex") + 1);
+
+test("what a (re)start runs: Codex keeps conversations itself and names forks itself", async () => {
+  const [there, not] = [async () => true, async () => false];
+  const own = { activeSessionId: "own", resumable: false };
+  expect(await codexLaunchMode(own, there)).toEqual({ kind: "resume", sessionId: "own" });
+  // ccx's copy is gone, Codex's is not.
+  expect(await codexLaunchMode({ ...own, resumable: true }, not)).toEqual({ kind: "resume", sessionId: "own" });
+  // Without a message Codex has nothing to go on with.
+  expect(await codexLaunchMode({ ...own, forkedFromSessionId: "source" }, not)).toEqual({ kind: "new" });
+  expect(await codexLaunchMode({ forkedFromSessionId: "source" }, not)).toEqual({ kind: "fork", sessionId: "source" });
+  expect(await codexLaunchMode({}, not)).toEqual({ kind: "new" });
+});
 
 describe("launching Codex", () => {
   test("argv per mode: always in the thread's folder, the prompt last and never an option", () => {

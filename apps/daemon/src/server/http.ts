@@ -23,6 +23,7 @@ import {
   type ListAgentsResponse,
   type ListLanesResponse,
   type ListModelsResponse,
+  MODEL_PARAMS,
   type OkResponse,
   type OutsideSessionsSettings,
   type Prerequisites,
@@ -30,6 +31,7 @@ import {
   type ProcessIdentity,
   type PromptResponse,
   ROUTES,
+  type SetModelResponse,
   type ShellCount,
   type TakeoverResponse,
   type Thread,
@@ -509,15 +511,23 @@ export function createFetchHandler(deps: HttpDeps) {
       const res: ListAgentsResponse = { agents: await deps.agents.refresh() };
       return json(res);
     })
-    .add("GET", ROUTES.models.path, async () => {
-      if (!deps.models) throw notImplemented("the list of models");
-      const res: ListModelsResponse = { models: await deps.models.list() };
+    .add("GET", ROUTES.models.path, async ({ url }) => {
+      const thread = url.searchParams.get(MODEL_PARAMS.threadId);
+      const own = thread === null ? undefined : await deps.threads.agentModels?.(thread);
+      const models = own ?? (await deps.models?.list());
+      if (!models) throw notImplemented("the list of models");
+      const res: ListModelsResponse = { models };
       return json(res);
     })
     .add("POST", ROUTES.setModel.path, async ({ req }, { id }) => {
       const { model: wanted, effort, confirm } = await body(req, "SetModelRequest");
       if (wanted === undefined && effort === undefined)
         throw new CcxError("bad_request", "model or effort is required");
+      const own = { ...(wanted !== undefined ? { model: wanted } : {}), ...(effort !== undefined ? { effort } : {}) };
+      if (await deps.threads.setAgentModel?.(id as string, own)) {
+        const res: SetModelResponse = { applied: true };
+        return json(res);
+      }
       if (!deps.models) throw notImplemented("the list of models");
       const models = await deps.models.list();
       const choice: ModelChoice = confirm === undefined ? {} : { confirm };

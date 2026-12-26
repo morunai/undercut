@@ -300,6 +300,22 @@ export function forkSourceSession(
   return thread.forkedFromThreadId ? store.getThread(thread.forkedFromThreadId)?.activeSessionId : undefined;
 }
 
+/**
+ * What a (re)start of a Codex thread runs. A fork gets its id from Codex, so one that has none yet is made again. A
+ * conversation that had messages is always asked for, also when ccx's copy of it is gone: Codex has its own.
+ */
+export async function codexLaunchMode(
+  thread: Pick<Thread, "activeSessionId" | "resumable" | "forkedFromSessionId">,
+  exists: (sessionId: string) => Promise<boolean>,
+): Promise<LaunchMode> {
+  const { activeSessionId: own, forkedFromSessionId: source } = thread;
+  if (own) {
+    const said = thread.resumable || (await exists(own).catch(() => true));
+    return said ? { kind: "resume", sessionId: own } : { kind: "new" };
+  }
+  return source ? { kind: "fork", sessionId: source } : { kind: "new" };
+}
+
 export const HISTORY_REMOVED_NOTE = "Claude Code no longer has this conversation's history; it starts over";
 
 /**

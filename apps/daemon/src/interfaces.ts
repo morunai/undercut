@@ -17,6 +17,7 @@ import type {
   AgentKind,
   AgentStatus,
   AuxTerminal,
+  ClaudeModel,
   CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -859,6 +860,10 @@ export interface ThreadService {
   interruptThread(threadId: string): Promise<void>;
   /** POST /v1/threads/:id/view-agent: the terminal shows that running subagent, or (absent) Claude itself. */
   viewAgent(threadId: string, agentId?: string): Promise<void>;
+  /** GET /v1/models?threadId=: those of another agent than Claude while it runs; undefined: the thread is Claude's. */
+  agentModels?(threadId: string): Promise<ClaudeModel[] | undefined>;
+  /** POST /v1/threads/:id/model of such a thread; false: it is Claude's, and nothing was done. */
+  setAgentModel?(threadId: string, wanted: { model?: string; effort?: string }): Promise<boolean>;
   /** POST /v1/threads/:id/model: model and effort of a running claude, for its session only (tmux/inject.ts). */
   chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse>;
   /**
@@ -980,13 +985,13 @@ export interface HookContext {
    * SIGTERMed the hook (terminal No/Esc, or its 600 s timeout): the request becomes `cancelled` (D16).
    */
   signal?: AbortSignal;
+  /** How long its card can be answered. Default: as long as Claude Code's hook waits. */
+  expiryMs?: number;
 }
 
 /**
  * Hook semantics:
  * - Thread mapping (D8): `threadId` (CCX_THREAD_ID), else `tmuxPane` → Thread.tmuxPaneId, else
-  /** How long its card can be answered. Default: as long as Claude Code's hook waits. */
-  expiryMs?: number;
  *   `claudePid`. No match → unmanaged (UnmanagedSessions), except PermissionRequest (Q6: no record,
  *   answer `{}` at once).
  * - Session binding (0002 D14 + S9): a different thread on SessionStart(resume) moves the session
@@ -1045,13 +1050,13 @@ export interface PermissionRequestInput {
   toolName: string;
   toolInput: Record<string, unknown>;
   permissionMode?: string;
+  /** HookContext.expiryMs. */
+  expiryMs?: number;
 }
 
 export type PermissionCancelReason =
   /** Hook connection closed: terminal No/Esc (D16) or Claude Code's hook timeout. */
   | "hook_disconnected"
-  /** HookContext.expiryMs. */
-  expiryMs?: number;
   /** Matching PostToolUse, or a later PreToolUse / Stop / UserPromptSubmit: answered Yes in the terminal (D16). */
   | "answered_in_terminal"
   | "session_ended"

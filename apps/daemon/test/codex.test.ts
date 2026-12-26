@@ -138,15 +138,23 @@ test("its chat, prompts and Stop over the API, and what an installed app offers 
   await waitUntil(async () => (await screen(thread.id)).includes("fake-codex got: /compact"));
 
   await expect(daemon.threads.chooseModel(thread.id, {})).rejects.toThrow("choose the model in its terminal");
-  type Refused = { error: { message: string } };
-  for (const [route, body] of [
-    ["fork", {}],
-    ["trust", undefined],
-  ] as const) {
-    const refused = await api<Refused>("POST", `${path}/${route}`, body);
-    expect([route, refused.httpStatus]).toEqual([route, 409]);
-    expect(refused.error.message).toStartWith("This is a Codex thread:");
-  }
+  const refused = await api<{ error: { message: string } }>("POST", `${path}/trust`);
+  expect(refused.httpStatus).toBe(409);
+  expect(refused.error.message).toStartWith("This is a Codex thread:");
+
+  const source = (await now()).activeSessionId as string;
+  const fork = await api<{ thread: Thread }>("POST", `${path}/fork`, { prompt: "the other way" });
+  expect(fork).toMatchObject({
+    httpStatus: 201,
+    thread: { agent: "codex", kind: "fork", forkedFromSessionId: source },
+  });
+  // Its id is Codex's to choose.
+  expect(fork.thread.pendingSessionId).toBeUndefined();
+  await waitUntil(
+    async () => (await screen(fork.thread.id)).includes(`"fork","${source}","--","the other way"]`),
+    10_000,
+  );
+  await api("DELETE", `/v1/threads/${fork.thread.id}`);
   const session = join(ccxHome, "codex/history", (await now()).activeSessionId as string);
   expect(existsSync(session)).toBe(true);
   await api("DELETE", path);

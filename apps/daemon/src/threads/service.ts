@@ -24,6 +24,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import type {
   AdoptCheckResponse,
   AgentInfo,
+  ClaudeModel,
   CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -66,7 +67,7 @@ import type {
 } from "@ccx/protocol";
 import { folderGate } from "../access";
 import type { CodexLinks } from "../codex/links";
-import { codexDraft } from "../codex/screen";
+import { codexDraft, codexTakesText } from "../codex/screen";
 import { CcxError } from "../errors";
 import { type BranchGit, createBranchGit } from "../git/branches";
 import { checkoutOf } from "../git/common-dir";
@@ -130,6 +131,7 @@ import {
 } from "./foreground";
 import { ThreadGroups } from "./groups";
 import {
+  codexLaunchMode,
   dropPromptFile,
   forkSourceSession,
   HISTORY_REMOVED_NOTE,
@@ -191,7 +193,10 @@ export interface ThreadServiceDeps {
   /** The agents a thread can run (agents-info.ts). Absent → snapshots carry no `availableAgents`, only Claude starts. */
   agents?: AvailableAgents;
   /** The running Codex of threads that have one, and what it leaves behind (codex/links.ts). */
-  codex?: Pick<CodexLinks, "prompt" | "ready" | "interrupt" | "end" | "forget">;
+  codex?: Pick<
+    CodexLinks,
+    "launching" | "prompt" | "ready" | "interrupt" | "models" | "choose" | "shows" | "end" | "forget"
+  >;
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
   /** Pull requests by thread (PullRequestTracker.list) for snapshots. */
@@ -768,7 +773,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     spawnedBy: string | undefined,
   ): Promise<ForkThreadResponse> {
     const parent = this.requireThread(threadId);
-    claudeOnly(parent, "it cannot be forked from here yet; type /fork in its terminal");
+    const agent = parent.agent ? "Codex" : "Claude";
     const project = this.requireProject(parent.projectId);
     // Said for people (the app shows it as is): what to do, no ids.
     if (!parent.activeSessionId) {
@@ -776,13 +781,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         "conflict",
         parent.kind === "terminal"
           ? "Nothing to fork yet: start Claude in this terminal (type `claude`) and send a first message."
-          : "Nothing to fork yet: Claude has not started a conversation in this thread.",
+          : `Nothing to fork yet: ${agent} has not started a conversation in this thread.`,
       );
     }
     if (!parent.canFork && !(await this.sessionHasTranscript(parent.activeSessionId))) {
       throw new CcxError(
         "conflict",
-        "Nothing to fork yet: this conversation has no messages. Send Claude a message first.",
+        `Nothing to fork yet: this conversation has no messages. Send ${agent} a message first.`,
       );
     }
     const id = this.deps.ids.newId("thread");
@@ -810,8 +815,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       ({ branch, path: worktreePath, origin } = made);
     }
     // D4: the fork's session id is chosen here, so SessionStart(fork, X) and the transcript file can be
-    // matched to this thread without guessing, and recovery can re-run the very same fork.
-    const newSessionId = randomUUID();
+    // matched to this thread without guessing, and recovery can re-run the very same fork. Codex chooses its own.
+    const newSessionId = parent.agent ? undefined : randomUUID();
     const now = this.deps.clock.now();
     const thread: Thread = {
       id,
@@ -829,12 +834,17 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       status: "idle",
       sessionIds: [],
       pinned: false,
-      pendingSessionId: newSessionId,
+      ...(newSessionId ? { pendingSessionId: newSessionId } : {}),
+      ...(parent.agent ? { agent: parent.agent } : {}),
       ...(spawnedBy !== undefined ? { spawnedBy } : {}),
       createdAt: now,
       updatedAt: now,
     };
-    const mode: LaunchMode = { kind: "fork", sessionId: parent.activeSessionId, newSessionId };
+    const mode: LaunchMode = {
+      kind: "fork",
+      sessionId: parent.activeSessionId,
+      ...(newSessionId ? { newSessionId } : {}),
+    };
     const created = await this.persistAndLaunch(
       thread,
       mode,
@@ -879,6 +889,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     try {
       launched = await this.locks.run(thread.id, async () => {
         await this.deps.tmux.ensureSession();
+        if (thread.agent) this.deps.codex?.launching(thread.id, !!prompt?.trim());
         await this.deps.tmux.newWindow(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
         return this.storePaneRef(thread.id, false);
       });
@@ -908,6 +919,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         throw new CcxError("conflict", `thread ${threadId} is not running; open it before pasting without submit`);
       }
       this.refuseIfOpenElsewhere(await this.freshOwnership(thread));
+      // Codex takes a command only when it is typed; on its command line it is something said.
+      if (thread.agent && req.asCommand && this.deps.codex) {
+        await this.start(thread, win, undefined, false);
+        const now = await this.window(thread);
+        if (now.kind !== "running") throw new CcxError("conflict", "Codex did not start; look at its terminal.");
+        return this.promptCodex(this.deps.codex, thread, now.paneId, req);
+      }
       // Dormant, exited or missing: start claude with the prompt as its first message (nothing is typed
       // into a TUI that may still show the trust dialog).
       await this.start(thread, win, req.text, req.asCommand === true);
@@ -927,11 +945,21 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     }
     const text = promptText(req.text, { asCommand: req.asCommand === true });
     await codex.ready(thread.id, req.submit === false ? "queue" : req.whileWorking);
-    if (req.submit !== false && codexDraft(await this.deps.tmux.capturePane(paneId, { ansi: true }))) {
+    const shows = async (is: (capture: string) => boolean, ms: number) => {
+      for (const until = Date.now() + ms; ; await Bun.sleep(50)) {
+        if (is(await this.deps.tmux.capturePane(paneId, { ansi: true }))) return true;
+        if (Date.now() > until) return false;
+      }
+    };
+    await shows(codexTakesText, 5000);
+    if (req.submit !== false && (await shows(codexDraft, 0))) {
       throw new CcxError("conflict", "There is unsent text in Codex's input box; send or clear it there first.");
     }
     await this.deps.tmux.pasteBracketed(paneId, text);
     if (req.submit === false) return { ok: true, delivery: "pending" };
+    if (!(await shows(codexDraft, 2000))) {
+      throw new CcxError("conflict", "The command did not get into Codex's input box; type it in its terminal.");
+    }
     // The list of commands opens first; an Enter that comes with the text is taken for a new line.
     await Bun.sleep(300);
     await this.deps.tmux.sendKeysToPane(paneId, ["Enter"]);
@@ -981,6 +1009,29 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const claudeOwnsPane = await this.claudeGuard(thread, win);
       return this.injector.chooseModel(this.promptTarget(thread, win.paneId, claudeOwnsPane), choice);
     });
+  }
+
+  /** The models of another agent than Claude, from the thread itself; undefined: Claude's thread. */
+  async agentModels(threadId: string): Promise<ClaudeModel[] | undefined> {
+    const codex = await this.codexRunning(threadId);
+    return codex?.models(threadId);
+  }
+
+  /** The same for choosing one. */
+  async setAgentModel(threadId: string, wanted: { model?: string; effort?: string }): Promise<boolean> {
+    const codex = await this.codexRunning(threadId);
+    if (!codex) return false;
+    await this.locks.run(threadId, () => codex.choose(threadId, wanted.model, wanted.effort));
+    return true;
+  }
+
+  private async codexRunning(threadId: string): Promise<ThreadServiceDeps["codex"]> {
+    const thread = this.deps.store.getThread(threadId);
+    if (!thread?.agent) return undefined;
+    if ((await this.window(thread)).kind !== "running") {
+      throw new CcxError("conflict", "Open this thread first: Codex names its models while it runs.");
+    }
+    return this.deps.codex;
   }
 
   async interruptThread(threadId: string): Promise<void> {
@@ -1184,6 +1235,12 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     for (;;) {
       const thread = this.deps.store.getThread(threadId);
       if (!thread || thread.unmanaged || !thread.tmuxWindow) return false;
+      if (thread.agent) {
+        if (this.deps.codex?.shows(threadId, sessionId)) return true;
+        if (Date.now() > deadline) return false;
+        await Bun.sleep(opts.intervalMs ?? 250);
+        continue;
+      }
       const hooked = this.deps.claudePids?.(sessionId) ?? [];
       const found = await this.liveClaudeOf(thread, sessionId, hooked);
       if (found !== undefined) {
@@ -1397,6 +1454,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       }
       await this.deps.tmux.ensureSession();
       await beforeLaunch?.();
+      if (thread.agent) this.deps.codex?.launching(thread.id, !!prompt?.trim());
       if (win.kind === "missing") {
         await this.deps.tmux.newWindow(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
       } else {
@@ -1429,6 +1487,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   /** D1 / D4.5: what a (re)start runs. */
   private async launchMode(thread: Thread): Promise<LaunchMode> {
     const exists = this.deps.sessionExists;
+    if (thread.agent) return codexLaunchMode(thread, exists ?? (async () => true));
     const pending = thread.pendingSessionId;
     if (pending && (!exists || !(await exists(pending).catch(() => false)))) {
       const source = forkSourceSession(this.deps.store, thread, pending);

@@ -14,7 +14,7 @@ import type {
   TmuxWindowInfo,
 } from "../interfaces";
 import { type PaneInspector, systemPaneInspector, terminalClaudes } from "../threads/foreground";
-import { forkSourceSession, historyRemoved, type LaunchContext, threadCwd } from "../threads/launch";
+import { codexLaunchMode, forkSourceSession, historyRemoved, type LaunchContext, threadCwd } from "../threads/launch";
 import { claudeGone, paneExit } from "../threads/monitor";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
@@ -227,6 +227,7 @@ async function reconcileLazy(
 /** D1 / D4.5 / D29.7: what the placeholder of `thread` execs once released. */
 async function launchMode(deps: RecoveryDeps, thread: Thread, report: RecoveryReport): Promise<LaunchMode> {
   const exists = deps.sessionExists;
+  if (thread.agent) return codexLaunchMode(thread, exists ?? (async () => true));
   const forkSource = () => forkSourceSession(deps.store, thread, thread.pendingSessionId ?? thread.activeSessionId);
   const pending = thread.pendingSessionId;
   if (pending && (!exists || !(await exists(pending)))) {
