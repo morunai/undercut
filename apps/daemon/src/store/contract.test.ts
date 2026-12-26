@@ -56,6 +56,48 @@ describe("threads", () => {
   });
 });
 
+describe("agents of threads", () => {
+  test("a Codex thread and its session round-trip; one that says claude reads like one that says nothing", () => {
+    const thread = store.insertThread(makeThread({ id: "thr_x", agent: "codex" }));
+    expect(thread.agent).toBe("codex");
+    expect(store.insertThread(makeThread({ id: "thr_c", agent: "claude" }))).not.toHaveProperty("agent");
+    const session = makeSession({ id: "ses_x", threadId: "thr_x", agent: "codex" });
+    expect(store.upsertSession(session)).toEqual(session);
+    // A later sample of the session that does not name the agent leaves it.
+    expect(store.upsertSession(makeSession({ id: "ses_x", threadId: "thr_x" })).agent).toBe("codex");
+    expect(store.snapshot(1).threads.map((t) => t.agent)).toEqual([undefined, undefined, "codex"]);
+  });
+
+  test("a handoff there and back keeps both sessions", () => {
+    store.activateSession(makeSession());
+    const handoff = { from: "claude", to: "codex", at: T0 + 5, state: "starting", sessionId: "ses_a" };
+    const over = store.updateThread("thr_a", { agent: "codex", activeSessionId: null, handoff });
+    expect(over).toMatchObject({ agent: "codex", handoff });
+    expect(over.activeSessionId).toBeUndefined();
+
+    store.activateSession(makeSession({ id: "ses_x", agent: "codex", startedAt: T0 + 6 }));
+    expect(store.getSessionHandoff("ses_x")).toBeUndefined();
+    const from = { fromSessionId: "ses_a", at: T0 + 5, head: "a".repeat(40) };
+    expect(store.updateSession("ses_x", { handoff: from }).handoffFrom).toBe("ses_a");
+    // Resumed later: where it came from stays.
+    store.upsertSession(makeSession({ id: "ses_x", agent: "codex", source: "resume" }));
+    expect(store.getSession("ses_x")?.handoffFrom).toBe("ses_a");
+    expect(store.getSessionHandoff("ses_x")).toEqual(from);
+
+    const back = store.updateThread("thr_a", { agent: "claude", activeSessionId: "ses_a", handoff: null });
+    expect(back).not.toHaveProperty("agent");
+    expect(back).not.toHaveProperty("handoff");
+    expect(back.sessionIds.toSorted()).toEqual(["ses_a", "ses_x"]);
+  });
+
+  test("usage limits of another agent are read back from the sample, apart from Claude's", () => {
+    const agentLimits = [{ usedPct: 12.5, windowMin: 300, resetsAt: T0 }];
+    const sample = { threadId: "thr_a", raw: { agentLimits }, updatedAt: T0 };
+    expect(store.upsertStatusline(sample).agentLimits).toEqual(agentLimits);
+    expect(store.getStatusline("thr_a")).toEqual({ ...sample, agentLimits });
+  });
+});
+
 describe("sessions", () => {
   test("lineage and end fields: patch, filter, and a re-upsert keeps lineage but reopens", () => {
     store.upsertSession(makeSession({ id: "ses_p" }));

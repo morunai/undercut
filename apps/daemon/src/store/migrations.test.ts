@@ -209,6 +209,40 @@ UPDATE threads SET owns_worktree = 1, owns_branch = CASE WHEN branch != '' THEN 
     db.close();
   });
 
+  test("v21 thread-agent: every thread and session so far is Claude's and reads as before", () => {
+    const path = join(tempDir("mig21-"), "ccx.db");
+    const db = new Database(path);
+    migrate(db, 1, MIGRATIONS.slice(0, 20));
+    db.run("INSERT INTO projects (id, name, repo_path, created_at, pinned) VALUES ('prj_1', 'p', '/r', 1, 0)");
+    db.run(
+      `INSERT INTO threads (id, project_id, title, kind, worktree_path, branch, tmux_window, status, pinned,
+         created_at, updated_at, active_session_id, cwd) VALUES
+         ('thr_a', 'prj_1', 't', 'task', '/r', 'main', 'thr_a', 'dormant', 1, 1, 2, 'sa', '/r')`,
+    );
+    db.run(
+      `INSERT INTO sessions (id, thread_id, transcript_path, cwd, started_at, source, has_messages)
+       VALUES ('sa', 'thr_a', '/c/sa.jsonl', '/r', 1, 'startup', 1)`,
+    );
+    expect(migrate(db, 3)[0]).toBe(21);
+    expect(db.query("SELECT agent, handoff FROM threads").all()).toEqual([{ agent: "claude", handoff: null }]);
+    expect(db.query("SELECT agent, handoff FROM sessions").all()).toEqual([{ agent: "claude", handoff: null }]);
+    db.close();
+    const store = createStore({ path, clock: new ManualClock(5) });
+    const thread = store.getThread("thr_a");
+    expect(thread).toMatchObject({ status: "dormant", activeSessionId: "sa", updatedAt: 2, resumable: true });
+    for (const key of ["agent", "handoff"]) expect(thread).not.toHaveProperty(key);
+    expect(store.getSession("sa")).toEqual({
+      id: "sa",
+      threadId: "thr_a",
+      transcriptPath: "/c/sa.jsonl",
+      cwd: "/r",
+      startedAt: 1,
+      source: "startup",
+      hasMessages: true,
+    });
+    store.close();
+  });
+
   test("applies only pending migrations, in order", () => {
     const db = new Database(":memory:");
     const v2: Migration[] = [

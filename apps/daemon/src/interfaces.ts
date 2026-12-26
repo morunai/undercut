@@ -13,6 +13,7 @@
 import type {
   AdoptCheckResponse,
   Agent,
+  AgentInfo,
   AgentKind,
   AgentStatus,
   AuxTerminal,
@@ -30,6 +31,8 @@ import type {
   EventType,
   ForkThreadRequest,
   ForkThreadResponse,
+  HandoffPreview,
+  HandoffRequest,
   HookIngestRequest,
   HookIngestResponse,
   LastExit,
@@ -59,6 +62,7 @@ import type {
   ThreadDeletePreview,
   ThreadGroup,
   ThreadGroupColor,
+  ThreadHandoff,
   ThreadIcon,
   ThreadIconSetBy,
   ThreadStatus,
@@ -194,6 +198,19 @@ export interface ThreadPatch {
   icon?: ThreadIcon | null;
   /** What finished and was not read yet; null: read. */
   unread?: ThreadUnread | null;
+  /** The coding agent in its terminal (a handoff changes it, together with activeSessionId). */
+  agent?: string;
+  /** The last handoff; null: none. */
+  handoff?: ThreadHandoff | null;
+}
+
+/** Where a session got its work from (the store's own record; clients get Session.handoffFrom). */
+export interface SessionHandoff {
+  fromSessionId: string;
+  /** When it was handed over (epoch ms): what came later is news to the agent that gave it away. */
+  at: number;
+  /** Commit checked out then; absent outside a git repository. */
+  head?: string;
 }
 
 /** Fields a child terminal update may change. `null` clears an optional field. */
@@ -230,6 +247,7 @@ export interface SessionPatch {
   /** SessionEnd. */
   endedAt?: number | null;
   endReason?: string | null;
+  handoff?: SessionHandoff | null;
 }
 
 export interface SessionFilter {
@@ -343,9 +361,14 @@ export interface Store {
   updateThread(id: string, patch: ThreadPatch): Thread;
   deleteThread(id: string): boolean;
 
-  /** Insert or replace by id. Does not change Thread.activeSessionId (ThreadService does). */
+  /**
+   * Insert or replace by id. Does not change Thread.activeSessionId (ThreadService does), nor the agent and handoff of
+   * a session that exists. `handoffFrom` is not read: updateSession sets it with `handoff`.
+   */
   upsertSession(session: Session): Session;
   getSession(id: string): Session | undefined;
+  /** What was handed over to the session (Session.handoffFrom, with the time and commit); undefined when nothing was. */
+  getSessionHandoff(id: string): SessionHandoff | undefined;
   listSessions(filter?: SessionFilter): Session[];
   updateSession(id: string, patch: SessionPatch): Session;
   /** The session's transcript has a user/assistant message (Thread.resumable); true when this call set it. */
@@ -920,6 +943,27 @@ export interface ThreadService {
   /** DELETE /v1/groups/:id: its threads become ungrouped (thread.updated each), then group.deleted. */
   deleteGroup?(groupId: string): DeleteGroupResponse;
   snapshot(): StateSnapshot;
+}
+
+/** The coding agents this Mac knows (GET /v1/agents, StateSnapshot.availableAgents). */
+export interface AvailableAgents {
+  /** As last looked up: a snapshot does not wait for a process. */
+  current(): AgentInfo[];
+  /** Looked up again now. */
+  refresh(): Promise<AgentInfo[]>;
+}
+
+/**
+ * Another agent goes on with a thread's work, in the same tab and folder. For the user only: the server refuses calls
+ * from an agent's own tools. Refusals are CcxError("conflict") with a sentence to show.
+ */
+export interface HandoffService {
+  /** GET /v1/threads/:id/handoff: what would be sent. Changes nothing. */
+  preview(threadId: string, to: string): Promise<HandoffPreview>;
+  /** POST /v1/threads/:id/handoff. A thread that is already with `req.to` is answered as it is. */
+  start(threadId: string, req: HandoffRequest): Promise<Thread>;
+  /** POST /v1/threads/:id/handoff/undo: back to the agent and session of Thread.handoff. Deletes no session. */
+  undo(threadId: string): Promise<Thread>;
 }
 
 // ---------------------------------------------------------------------------------------------

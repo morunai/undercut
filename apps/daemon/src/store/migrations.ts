@@ -395,6 +395,18 @@ ALTER TABLE threads ADD COLUMN icon TEXT;
 ALTER TABLE threads ADD COLUMN unread TEXT;
 `,
   },
+  {
+    version: 21,
+    name: "thread-agent",
+    // The coding agent of a thread and of each session: everything so far was Claude Code. threads.handoff:
+    // Thread.handoff (JSON). sessions.handoff: SessionHandoff (JSON), where a handed-over session got its work from.
+    sql: `
+ALTER TABLE threads ADD COLUMN agent TEXT NOT NULL DEFAULT 'claude';
+ALTER TABLE threads ADD COLUMN handoff TEXT;
+ALTER TABLE sessions ADD COLUMN agent TEXT NOT NULL DEFAULT 'claude';
+ALTER TABLE sessions ADD COLUMN handoff TEXT;
+`,
+  },
 ];
 
 const BOOKKEEPING = `
