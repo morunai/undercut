@@ -256,3 +256,13 @@ test("the page on what is relied on in Claude Code names the tested version and 
   expect(ids.length).toBeGreaterThan(5);
   expect(ids.filter((id) => !page.includes(id))).toEqual([]);
 });
+
+test("the page on what is relied on in Codex names the tested version and every contract check", () => {
+  const root = join(import.meta.dir, "../../../..");
+  const page = readFileSync(join(root, "docs/architecture/codex.md"), "utf8");
+  expect(page).toContain(`Checked with Codex **${TESTED_CODEX_VERSION}**`);
+  const checks = readFileSync(join(root, "apps/daemon/test/codex-contract.test.ts"), "utf8");
+  const ids = [...checks.matchAll(/^ {2}test(?:\.concurrent)?\("(\[\w+\])/gm)].map((m) => m[1] as string);
+  expect(ids.length).toBeGreaterThan(3);
+  expect(ids.filter((id) => !page.includes(id))).toEqual([]);
+});

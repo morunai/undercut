@@ -281,6 +281,26 @@ it or ask you.
   a day at most.
 - There are limits (20 messages per hour from one thread to another), so two threads cannot talk forever.
 
+### Codex, and handing a thread over
+
+With Codex 0.177.0 or newer installed and signed in, a new thread can run **Codex** instead of Claude: choose **New Codex Thread**
+in the **+** menu, or `ccx thread new <project> "<title>" --agent codex`. Its terminal, chat, cards, plans, model menu, forks and
+Stop work as with Claude. Your own Codex settings decide about models, sandbox and approvals; Undercut changes none of
+them.
+
+**Continue in Codex…** (the thread's menu, and the card when Claude is out of usage) lets Codex go on in the same tab and
+folder; **Continue in Claude…** is the way back, into the conversation Claude had.
+
+- What the other agent gets is one text: what you asked, the last messages, the state of git and the last commands. The
+  sheet shows all of it. It goes to the other agent's company, so it is sent only when you press the button, each time.
+- Passwords and keys that are recognised are taken out. Some can be missed: look at the text when there were any.
+- The first agent is stopped before the other one starts. Nothing of its conversation is deleted.
+- If the other agent does not start, or asks something first, **Back to Claude** undoes it.
+- Agents cannot read or message threads of the other agent.
+- Not there for Codex: the list of its own agents, moving a session from outside into Undercut, choosing the model before
+  a thread starts, and Undercut's "skip permissions".
+- Each open Codex thread takes about 125 MB more memory than its terminal alone.
+
 ## 7. Attach from Warp (or any terminal)
 
 ```sh
