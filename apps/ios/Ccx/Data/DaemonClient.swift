@@ -499,6 +499,11 @@ struct TranscriptKey: Hashable, Sendable {
     var threadId: String
     /// Claude agent id (`Agent.agentID`); `nil` = main agent.
     var agentId: String?
+    /// An earlier session of the thread, to read; `nil` = its active one.
+    var sessionId: String?
+
+    /// The conversation as it is now, where one can write.
+    var isMain: Bool { agentId == nil && sessionId == nil }
 }
 
 /// Pure reducer shared by the store (UI) and the mock daemon, so both agree on how an event mutates state.
@@ -525,6 +530,8 @@ struct DaemonState: Sendable {
     var terminals: [AuxTerminal] = []
     /// Thread groups of every project (`StateSnapshot.groups`, daemons with the `groups` capability).
     var groups: [ThreadGroup] = []
+    /// The coding agents this Mac knows (`StateSnapshot.availableAgents`); none from daemons that know only Claude.
+    var availableAgents: [AgentInfo] = []
     /// What each thread is about, as an icon (kept in step with `threads` by `load` and `apply`).
     private(set) var icons = ThreadIcons()
     var seq = 0
@@ -549,6 +556,7 @@ struct DaemonState: Sendable {
         recovery = s.recovery
         terminals = s.terminals ?? []
         groups = s.groups ?? []
+        availableAgents = s.availableAgents ?? []
         let laneIds = Set(lanes.map(\.id))
         laneConflicts = laneConflicts.filter { laneIds.contains($0.key) }
         seq = s.seq
@@ -569,7 +577,8 @@ struct DaemonState: Sendable {
             terminals: terminals.isEmpty ? nil : terminals,
             groups: groups.isEmpty ? nil : groups,
             pullRequests: pullRequests.isEmpty ? nil : pullRequests.sorted { $0.key < $1.key }
-                .map { ThreadPullRequests(pullRequests: $0.value, threadID: $0.key) }
+                .map { ThreadPullRequests(pullRequests: $0.value, threadID: $0.key) },
+            availableAgents: availableAgents.isEmpty ? nil : availableAgents
         )
     }
 

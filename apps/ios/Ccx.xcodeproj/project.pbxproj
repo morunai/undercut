@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		01C8769CE58445176BEE6B72 /* PullRequestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95C0E96F4775B443C45512DD /* PullRequestTests.swift */; };
 		025C7E6ACE4285BB4DB2C3DF /* MockFixtureAcme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3283CBDDDC07D1E55D6AA7E /* MockFixtureAcme.swift */; };
+		04723C1619115AEAA774D210 /* ThreadAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F70635D3D8429212B67334C3 /* ThreadAgent.swift */; };
 		04E696D6CC7A715F19D0C2E7 /* TurnFolds.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FC9B1153179A8B2A4E3E4BE /* TurnFolds.swift */; };
 		0B9CFA416F92FA05C43379F5 /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB194962C8BB2C3E645A3877 /* MarkdownBlocks.swift */; };
 		0EB6549DA4D09F63FBFCAC87 /* ThreadRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 356767C0C7E2F1583FFA3B35 /* ThreadRow.swift */; };
@@ -312,6 +313,7 @@
 		F0C7C4F373999C228684BA34 /* TerminalsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalsSheet.swift; sourceTree = "<group>"; };
 		F2BF5A28C3F7F125F61DC0C1 /* DesignTokens.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = DesignTokens.xcassets; sourceTree = "<group>"; };
 		F60EDF02CC6E0286144A4D0D /* PairingFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingFlow.swift; sourceTree = "<group>"; };
+		F70635D3D8429212B67334C3 /* ThreadAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadAgent.swift; sourceTree = "<group>"; };
 		F79CA0B64CAE77341A06F26E /* ReconnectTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReconnectTests.swift; sourceTree = "<group>"; };
 		FAC34FA135120078E394991E /* ShellQuote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellQuote.swift; sourceTree = "<group>"; };
 		FB194962C8BB2C3E645A3877 /* MarkdownBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlocks.swift; sourceTree = "<group>"; };
@@ -550,6 +552,7 @@
 				86FFA7967B442883EB85991C /* SyntaxHighlight.swift */,
 				BC71E0FC70C9F58C5D19069D /* TerminalReattach.swift */,
 				8E339D2B79EEDEF96A37F230 /* TerminalSizing.swift */,
+				F70635D3D8429212B67334C3 /* ThreadAgent.swift */,
 				B479D7E058D41E8D8AFAB89A /* ThreadSections.swift */,
 				E8854907984E88C87CB0DE3B /* ThreadTree.swift */,
 				DCB14AF10030B43AF3CCC525 /* ToolOutput.swift */,
@@ -838,6 +841,7 @@
 				CADA5EBABD5B484E6740ADB2 /* TerminalReattach.swift in Sources */,
 				707470CCA9A734FC1F3CD604 /* TerminalSizing.swift in Sources */,
 				E1B82019208FCD75727DD2D0 /* TerminalsSheet.swift in Sources */,
+				04723C1619115AEAA774D210 /* ThreadAgent.swift in Sources */,
 				1B0A1E9764F8A51FBAE3CF74 /* ThreadIconSheet.swift in Sources */,
 				64ACBF617E984741C73CACA0 /* ThreadIconTile.swift in Sources */,
 				3DFD6EF4C46C87284A502AC8 /* ThreadNotice.swift in Sources */,

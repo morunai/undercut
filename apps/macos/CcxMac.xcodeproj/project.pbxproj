@@ -23,6 +23,7 @@
 		1453B7C09FE05657F1091723 /* TerminalAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90F8B1E6FA2EF18BB2C63AAC /* TerminalAppearance.swift */; };
 		15D700B139D8F1BBA792C3A0 /* AppUpdatesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B49271783389305646EC1472 /* AppUpdatesTests.swift */; };
 		173837609E5139D959A6CE9C /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC2970DE010194C1247D324 /* OnboardingView.swift */; };
+		1829327D799343282566FB5B /* ThreadAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0659163D0E6F98373193D38 /* ThreadAgent.swift */; };
 		19B12F7E4F65C1169E8F7492 /* RealInputMethodTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4926602EB2AF19FDB8D27F10 /* RealInputMethodTests.swift */; };
 		1CA5ED10C479B3B1F34E9694 /* flood.stream in Resources */ = {isa = PBXBuildFile; fileRef = C2C4A55A161C87528FDD1018 /* flood.stream */; };
 		1CD2BCF1FA9B8CBE5ED8CD0C /* TerminalLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC3146C65268363895C809FF /* TerminalLinkTests.swift */; };
@@ -350,6 +351,7 @@
 		EB7467541EE4322D3F8F75D8 /* TerminalSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSessionTests.swift; sourceTree = "<group>"; };
 		EDDE2E9B878FA712B0BC22A2 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		EFFB2524AB8A23E6F8F442FF /* ChatRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRows.swift; sourceTree = "<group>"; };
+		F0659163D0E6F98373193D38 /* ThreadAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ThreadAgent.swift; path = ../ios/Ccx/Model/ThreadAgent.swift; sourceTree = "<group>"; };
 		F3A23AC28DB23CC5B7453322 /* InputCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputCapture.swift; sourceTree = "<group>"; };
 		F48D6909FF4E4B423524642C /* SidebarRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarRows.swift; sourceTree = "<group>"; };
 		F89555B8BFE898A3469C6730 /* DaemonInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonInstaller.swift; sourceTree = "<group>"; };
@@ -551,6 +553,7 @@
 				5A1BBE2BC90A98E2F7543308 /* ShellQuote.swift */,
 				C58DB21871AED58C85E4E8DE /* SlashCommandIntent.swift */,
 				CF6D128CD7405AFFE474881E /* SyntaxHighlight.swift */,
+				F0659163D0E6F98373193D38 /* ThreadAgent.swift */,
 				B1A049D64A85492267274F04 /* ThreadIconTile.swift */,
 				086348E62AD52169D7C16218 /* ThreadTree.swift */,
 				E578FC21067EF5E8B74CB3AF /* ToolSections.swift */,
@@ -890,6 +893,7 @@
 				0FC6EAE5FEBC4CEC0B643C8D /* TerminalOverlays.swift in Sources */,
 				2A010B7864307E0C5A2A3D22 /* TerminalPath.swift in Sources */,
 				39165EBEFF54CDBEFCEFE5B4 /* TerminalSession.swift in Sources */,
+				1829327D799343282566FB5B /* ThreadAgent.swift in Sources */,
 				DC465ECD473810788304D6B6 /* ThreadChat.swift in Sources */,
 				B49AD1479F68D30D7821D036 /* ThreadHistory.swift in Sources */,
 				4026A02507BA2F5EC6E016FB /* ThreadIconPicker.swift in Sources */,
