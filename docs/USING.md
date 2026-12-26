@@ -107,6 +107,13 @@ open build/DerivedData/Build/Products/Release/ccx.app
 - Daemon not running? The app says "Undercut's background service isn't running" and reconnects by itself when it
   comes back.
 
+- **Going back to an older version.** An older Undercut cannot open the data of a newer one: its service does not start,
+  while your tabs go on. So delete older copies of the app, and do not press **Replace** in one that says "A newer
+  Undercut service is running"; opening the newer app again repairs it. To go back for good, use the copy that is made
+  before an update changes the data: quit the app, run `launchctl bootout gui/$(id -u)/dev.ccx.daemon`, delete
+  `ccx.db-wal` and `ccx.db-shm` in `~/.ccx`, rename `ccx.db.v20` (the number is that of the older data) to `ccx.db`, and
+  open the older app. What happened since the update is not in it.
+
 ## 6. Add projects and start threads
 
 Two kinds of project. Undercut detects the kind; there is no flag.

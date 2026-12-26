@@ -6,8 +6,8 @@
  * Every multi-row write runs in one IMMEDIATE transaction.
  */
 import { Database, SQLiteError } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type {
   Agent,
   AuxTerminal,
@@ -47,7 +47,7 @@ import type {
   ThreadRecordExtras,
 } from "../interfaces";
 import type { JobStore } from "../jobs/service";
-import { migrate, schemaVersion } from "./migrations";
+import { latestVersion, migrate, schemaVersion } from "./migrations";
 import {
   type AgentRow,
   DEFAULT_AGENT,
@@ -261,6 +261,7 @@ class SqliteStoreImpl implements SqliteStore {
       const jm = this.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode = WAL").get();
       this.journalMode = jm?.journal_mode ?? "unknown";
       this.db.run("PRAGMA synchronous = NORMAL");
+      if (!inMemory && existed) keepCopy(this.db, opts.path);
       migrate(this.db, this.clock.now());
     } catch (err) {
       this.db.close();
@@ -1350,4 +1351,26 @@ class SqliteStoreImpl implements SqliteStore {
 /** Opens (creating and migrating if needed) the SQLite store at `opts.path`. */
 export function createStore(opts: StoreOptions): SqliteStore {
   return new SqliteStoreImpl(opts);
+}
+
+/**
+ * An older build cannot open the file once it is migrated: what it was before stays beside it as `ccx.db.v<version>`,
+ * the newest one only. Without room for it on the disk the daemon starts all the same.
+ */
+function keepCopy(db: Database, path: string): void {
+  const version = schemaVersion(db);
+  if (version === 0 || version >= latestVersion()) return;
+  const name = `${basename(path)}.v${version}`;
+  const copy = join(dirname(path), name);
+  try {
+    rmSync(`${copy}.part`, { force: true });
+    db.run("VACUUM INTO ?", [`${copy}.part`]);
+    chmodSync(`${copy}.part`, 0o600);
+    renameSync(`${copy}.part`, copy);
+    for (const f of readdirSync(dirname(path))) {
+      if (f !== name && f.startsWith(`${basename(path)}.v`)) rmSync(join(dirname(path), f), { force: true });
+    }
+  } catch {
+    rmSync(`${copy}.part`, { force: true });
+  }
 }

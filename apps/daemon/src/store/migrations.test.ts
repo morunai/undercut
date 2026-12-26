@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ManualClock } from "../clock";
 import { CcxError } from "../errors";
@@ -42,6 +43,36 @@ describe("migrations", () => {
       { id: "thr_b", f: "thr_a", d: 0 },
     ]);
     db.close();
+  });
+
+  test("before the first change of an older file there is a copy of it, private, and only the newest", () => {
+    const dir = tempDir("copy-");
+    const path = join(dir, "ccx.db");
+    const latest = latestVersion();
+    const older = (version: number) => {
+      const db = new Database(path, { create: true });
+      migrate(db, 1, MIGRATIONS.slice(0, version));
+      db.run("CREATE TABLE mine (word TEXT)");
+      db.run("INSERT INTO mine VALUES ('kept')");
+      db.close();
+    };
+    const open = () => createStore({ path, clock: new ManualClock(1) }).close();
+    const copies = () => readdirSync(dir).filter((f) => f.startsWith("ccx.db.v"));
+    open(); // a new file has nothing to go back to
+    expect(copies()).toEqual([]);
+    for (const version of [latest - 2, latest - 1]) {
+      for (const f of ["", "-wal", "-shm"]) rmSync(`${path}${f}`, { force: true });
+      older(version);
+      open();
+      open();
+      expect(copies()).toEqual([`ccx.db.v${version}`]);
+      const copy = join(dir, `ccx.db.v${version}`);
+      expect(statSync(copy).mode & 0o777).toBe(0o600);
+      const db = new Database(copy, { readonly: true });
+      expect(schemaVersion(db)).toBe(version);
+      expect(db.query("SELECT word FROM mine").get()).toEqual({ word: "kept" });
+      db.close();
+    }
   });
 
   const ID = (suffix: string) => `thr_01jz${"0".repeat(16)}${suffix}`; // 26 characters after thr_

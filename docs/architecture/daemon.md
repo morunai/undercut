@@ -221,7 +221,7 @@ Every accepted decision and its owning module. "→" names the interface or file
 |---|---|
 | State dir | `$CCX_HOME` (default `$HOME/.ccx`, mode 0700) |
 | Token | `$CCX_HOME/token`, `ccx_` + 32 random bytes base64url, mode 0600, created atomically on first run; `ccx token rotate` replaces it and SIGHUPs the daemon (sockets close with 4401). A foreign-owned `$CCX_HOME` or token is refused; a loose `$CCX_HOME` is tightened to 0700 |
-| Database | `$CCX_HOME/ccx.db` (schema v3: + `projects.kind`, `threads.cwd`, `lane_owners`; `''` = absent worktree/branch) |
+| Database | `$CCX_HOME/ccx.db` (schema v3: + `projects.kind`, `threads.cwd`, `lane_owners`; `''` = absent worktree/branch). Before a newer build changes the schema it copies the file to `ccx.db.v<old version>` (0600, only the last one) |
 | Worktrees | `repo` projects: `<repo>/../.ccx-worktrees/<repo-name>/<title-slug>-<6 id chars>` on branch `ccx/<same slug>`; `CCX_WORKTREE_ROOT=/abs` gives `<root>/<repo-name>/<slug>`. `workspace` projects: none (claude runs at the workspace root; the session's own worktrees are lanes) |
 | Stop exports | `<worktree>/.ccx/exports/<threadId>/<ts>.md`, git-ignored through `info/exclude`, else `$CCX_HOME/exports/<projectId>/<threadId>/` (0002 D21) |
 | Port | `CCX_PORT`, default 47800 |
