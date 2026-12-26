@@ -71,6 +71,7 @@ import { headBranch } from "../git/head";
 import { folderNameForBranch, isFolderName } from "../git/worktrees";
 import { statuslineForClients } from "../hooks/statusline";
 import type {
+  AvailableAgents,
   Clock,
   DeleteThreadChoices,
   EventBus,
@@ -183,6 +184,8 @@ export interface ThreadServiceDeps {
   childRepos?: (projectId: string) => string[] | undefined;
   /** Rescan lanes now (LaneTracker.scan), after a delete removed some. */
   laneScan?: () => Promise<void>;
+  /** The agents a thread can run (agents-info.ts). Absent → snapshots carry no `availableAgents`, only Claude starts. */
+  agents?: AvailableAgents;
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
   /** Pull requests by thread (PullRequestTracker.list) for snapshots. */
@@ -2214,6 +2217,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       statuslines: state.statuslines.map(statuslineForClients),
       ...(this.deps.lanes ? { lanes: this.deps.lanes() } : {}),
       ...(this.deps.projectWorktrees ? { worktrees: this.deps.projectWorktrees.list() } : {}),
+      ...(this.deps.agents ? { availableAgents: this.deps.agents.current() } : {}),
       ...(this.deps.activities ? { activities: this.deps.activities() } : {}),
       ...(this.deps.pullRequests ? { pullRequests: this.deps.pullRequests() } : {}),
       ...(this.deps.recovery?.() ? { recovery: this.deps.recovery() as RecoveryInfo } : {}),

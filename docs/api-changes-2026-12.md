@@ -367,7 +367,7 @@ touch it: `ok: false`, a note says so, `launchAgent.action: "none"`.
 More options: `--label <label>` and `--plist <path>` install under another launchd label / plist (isolated
 instances, previews: never `dev.ccx.daemon`). Daemon settings found in setup's environment (`CCX_TAILSCALE`,
 `CCX_TAILSCALE_LOGINS`, `CCX_TAILSCALE_BIN`, `CCX_TMUX_SOCKET`, `CCX_WORKTREE_ROOT`, `CCX_CLAUDE_BIN`,
-`CCX_CLAUDE_PROJECTS_DIR`) are written into the LaunchAgent; a variable that is not set keeps the value the
+`CCX_CODEX_BIN`, `CCX_CLAUDE_PROJECTS_DIR`) are written into the LaunchAgent; a variable that is not set keeps the value the
 installed agent already has (an upgrade never drops `CCX_TAILSCALE=off`), an empty one removes it. Setup records
 what it installed in `$CCX_HOME/install-manifest.json` and marks `$CCX_HOME` with `.ccx-home` (the daemon does
 too).

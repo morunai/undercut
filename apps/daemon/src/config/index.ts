@@ -42,6 +42,8 @@ export interface Config extends Paths {
   };
   /** CCX_CLAUDE_BIN, default "claude". Tests point this at a fake script. */
   claudeBin: string;
+  /** CCX_CODEX_BIN, default "codex". Optional on a Mac: threads of Codex need it (agents-info.ts). */
+  codexBin: string;
   /**
    * CCX_TAILSCALE_BIN (default `tailscale`; tests use a fake) and CCX_TAILSCALE_LOGINS (comma-separated logins
    * allowed on the Tailscale listener; empty = the owner of this node). ADR 0002 C2, C15.
@@ -180,6 +182,7 @@ export async function loadConfig(opts: LoadConfigOptions = {}): Promise<Config> 
     daemonUrl: `http://${LOOPBACK_V4}:${port}`,
     tmux: { socket: env.CCX_TMUX_SOCKET || undefined, sessionName: TMUX_SESSION },
     claudeBin: env.CCX_CLAUDE_BIN || "claude",
+    codexBin: env.CCX_CODEX_BIN || "codex",
     syncSessionTitle: envFlag(env.CCX_SYNC_SESSION_TITLE, true),
     tailscale: { bin: tailscaleBin, logins: parseLogins(env.CCX_TAILSCALE_LOGINS) },
     ...(worktreeRoot ? { worktreeRoot } : {}),

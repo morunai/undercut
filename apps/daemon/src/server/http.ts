@@ -20,6 +20,7 @@ import {
   LANE_PARAMS,
   type Lane,
   type LaneShellResponse,
+  type ListAgentsResponse,
   type ListLanesResponse,
   type ListModelsResponse,
   type OkResponse,
@@ -43,6 +44,7 @@ import type { RemoteFiles } from "../files/service";
 import { createHookRoutes, HOOK_MAX_BODY_BYTES } from "../hooks/routes";
 import { type PrerequisiteCache, readiness } from "../install/prereqs";
 import type {
+  AvailableAgents,
   Clock,
   DeleteThreadChoices,
   HookIngest,
@@ -110,6 +112,8 @@ export interface HttpDeps {
   messages?: Pick<ThreadMessages, "send" | "expect">;
   /** GET /v1/models (threads/models.ts). Absent → 501. */
   models?: Pick<ModelList, "list">;
+  /** GET /v1/agents (agents-info.ts). Absent → 501. */
+  agents?: Pick<AvailableAgents, "refresh">;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
   takeover?: (threadId: string, confirmed: ProcessIdentity[]) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
@@ -498,6 +502,11 @@ export function createFetchHandler(deps: HttpDeps) {
       const { agentId } = await body(req, "ViewAgentRequest");
       await deps.threads.viewAgent(id as string, agentId);
       const res: OkResponse = { ok: true };
+      return json(res);
+    })
+    .add("GET", ROUTES.agents.path, async () => {
+      if (!deps.agents) throw notImplemented("the list of agents");
+      const res: ListAgentsResponse = { agents: await deps.agents.refresh() };
       return json(res);
     })
     .add("GET", ROUTES.models.path, async () => {

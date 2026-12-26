@@ -21,6 +21,7 @@ import type { RecoveryInfo, RecoveryTerminal, ShellCount, Thread } from "@ccx/pr
 import { FolderAccess, type FolderProbe, folderGate, setFolderGate } from "./access";
 import { FullDiskAccess } from "./access/helper";
 import { agentSignalsFromHook } from "./agents";
+import { AgentsInfo } from "./agents-info";
 import { systemClock } from "./clock";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
 import { findTailscale, LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
@@ -36,7 +37,7 @@ import { createIdProvider } from "./ids";
 import { claudeConfigDir, ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
 import { defaultExec } from "./install/doctor";
 import { OutsideSessions } from "./install/outside";
-import { checkPrerequisites, MANAGED_SETTINGS, PrerequisiteCache } from "./install/prereqs";
+import { checkCodex, checkPrerequisites, MANAGED_SETTINGS, PrerequisiteCache } from "./install/prereqs";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { JobService } from "./jobs/service";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
@@ -367,6 +368,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       childRepos: (projectId) => lanes.childRepos(projectId),
       laneScan: () => lanes.scan(),
       terminals,
+      agents: {
+        current: () => agentsInfo.current(),
+        refresh: () => agentsInfo.refresh(),
+      },
       activities: () => activity?.list() ?? [],
       pullRequests: () => {
         pullRequests?.viewed();
@@ -574,6 +579,11 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         }),
       log,
     );
+    const agentsInfo = new AgentsInfo({
+      prerequisites,
+      codex: () => checkCodex({ path: env.PATH ?? "", codexBin: config.codexBin, exec: defaultExec }),
+      log,
+    });
     claudeVersion = () => prerequisites.get()?.claude.version;
     // Live panes (each a pty of the Mac) for health, counted off the request path every 10 s.
     let shellCount: ShellCount | undefined;
@@ -591,6 +601,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     if (opts.prerequisites !== false) {
       prerequisites.start();
       cleanups.push(() => prerequisites.stop());
+      agentsInfo.start();
+      cleanups.push(() => agentsInfo.stop());
     }
     // Files for a paired Mac (its folder picker, Markdown reader, drops); uploads older than a week are removed.
     const remoteFiles = new RemoteFiles({
@@ -628,6 +640,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       terminals,
       changes,
       messages,
+      agents: agentsInfo,
       models: new ModelList({ claudeBin: config.claudeBin, cwd: config.home, env, now: () => clock.now() }),
       takeover: (threadId, confirmed) => elsewhere.takeover(threadId, confirmed),
       ready: () => ready,

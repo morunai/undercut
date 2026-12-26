@@ -11,6 +11,7 @@ export {
   MIN_TMUX_VERSION,
   runDoctor,
   TESTED_CLAUDE_VERSION,
+  TESTED_CODEX_VERSION,
   TESTED_TMUX_VERSION,
 } from "./doctor";
 export {
