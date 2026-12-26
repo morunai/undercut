@@ -57,6 +57,7 @@ import type {
   ThreadActivity,
   ThreadDeletePreview,
   ThreadGroup,
+  ThreadHandoff,
   ThreadIconSetBy,
   ThreadPullRequests,
   ThreadStatus,
@@ -73,6 +74,7 @@ import { type BranchGit, createBranchGit } from "../git/branches";
 import { checkoutOf } from "../git/common-dir";
 import { headBranch } from "../git/head";
 import { folderNameForBranch, isFolderName } from "../git/worktrees";
+import { missed } from "../handoff/service";
 import { statuslineForClients } from "../hooks/statusline";
 import type {
   AvailableAgents,
@@ -938,6 +940,15 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   async sendPrompt(threadId: string, req: PromptRequest): Promise<PromptResponse> {
     return this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "prompts");
+      if (missed(thread)) {
+        const { from, to } = thread.handoff as ThreadHandoff;
+        const name = (id: string) => this.deps.agents?.current().find((a) => a.id === id)?.name ?? id;
+        const back = `Try the handoff again, or go back to ${name(from)} first.`;
+        throw new CcxError(
+          "conflict",
+          `${name(to)} did not get the work, so it would not know what this is about. ${back}`,
+        );
+      }
       const win = await this.window(thread);
       if (win.kind === "running" && thread.agent && this.deps.codex) {
         return this.promptCodex(this.deps.codex, thread, win.paneId, req);

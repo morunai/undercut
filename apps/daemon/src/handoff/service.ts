@@ -532,6 +532,8 @@ export class Handoffs implements HandoffService {
       return;
     }
     this.kept.delete(threadId);
+    // It never got the text, and the user went on with it all the same: it has the thread now, like after any handoff.
+    if (missed(thread)) this.done(thread);
     // A command of the program itself is nothing to hand over.
     if (PROGRAM.test(prompt.trim())) return;
     const one = { text: prompt, at: this.deps.clock.now() };
@@ -588,7 +590,8 @@ export class Handoffs implements HandoffService {
       const { endedAt: _at, endReason: _why, ...live } = session;
       this.deps.threads.sessionStarted(live);
     }
-    this.update(id, { handoff: { ...handoff, state: "done" } });
+    const { error: _error, ...over } = handoff;
+    this.update(id, { handoff: { ...over, state: "done" } });
     this.kept.delete(id);
     if (!session || store.getSessionHandoff(session.id)?.at === handoff.at) return;
     const given = (head: string | undefined) =>
@@ -655,6 +658,9 @@ const RUNS: ReadonlySet<Thread["status"]> = new Set(["working", "needs_input", "
 
 /** The thread is with the agent that takes over, which has not got the text yet. */
 export const underWay = (t: Thread): boolean => t.handoff?.state === "starting" && t.handoff.to === agentOf(t);
+
+/** The thread is with the agent that was to take over, which ended before it had the text. */
+export const missed = (t: Thread): boolean => t.handoff?.state === "failed" && t.handoff.to === agentOf(t);
 
 /** The session of the agent that takes over, also one that it has not said a word about. */
 function sessionOf(store: Pick<Store, "listSessions" | "getSessionHandoff">, thread: Thread): string | undefined {

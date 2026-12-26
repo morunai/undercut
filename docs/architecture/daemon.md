@@ -516,6 +516,8 @@ Under the thread's lock:
   (`sessions.handoff`). The agent it came from resumes its session and gets only what happened since. When that session is
   gone, or did not come up the last time, it starts a new one with everything.
 - **Undo** resumes the first agent without a prompt, so no model is asked. It is not told what the other one did.
+- **`failed`, with the other agent:** prompts get a 409, since it would know nothing of the work. When its user goes on with
+  it in the terminal all the same, the thread is its own as after any handoff, and the way back has the text.
 - **After a restart** (`handoff/recover.ts`, before windows are recreated) a thread in `starting` stays with the other agent
   when that runs or has the text. Else it is back with the first one, dormant, `failed`, with a sentence that says why. Claude
   gets its new session's id with the start, so that a `SessionStart` lost with the daemon does no harm.

@@ -364,6 +364,24 @@ describe("it goes wrong on the way", () => {
     expect(await refusal(s.handoffs.undo(ID))).toMatch(/was not handed over/);
   });
 
+  test("the other one never had the text, and the user works on with it: Claude hears of that, whoever goes back", async () => {
+    const s = setup();
+    await s.go();
+    s.setStatus(ID, "exited");
+    await Bun.sleep(20);
+    expect(s.now().handoff?.state).toBe("failed");
+    s.store.activateSession(makeSession({ id: "x1", threadId: ID, agent: "codex" }));
+    s.say("x1", "user", "Then do the cart");
+    s.handoffs.prompted(ID, "Then do the cart");
+    expect(s.now()).toMatchObject({ agent: "codex", handoff: { state: "done" } });
+    expect(s.store.getSessionHandoff("x1")).toMatchObject({ fromSessionId: "s1" });
+    const p = await s.handoffs.preview(ID, "claude");
+    expect(p.resumes).toBe(true);
+    expect(p.text).toContain("Then do the cart");
+    await s.handoffs.undo(ID);
+    expect((await s.handoffs.preview(ID, "codex")).resumes).toBe(true);
+  });
+
   test("an earlier session that does not come up again is not asked for a second time", async () => {
     const s = setup();
     await s.go();
