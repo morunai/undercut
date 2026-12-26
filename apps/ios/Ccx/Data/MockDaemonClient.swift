@@ -26,6 +26,8 @@ actor MockDaemonClient: DaemonClient {
         var transcriptDelay: Duration = .zero
         /// Each prompt starts a long turn: many steps with screens of text between them, quickly.
         var longTurns = false
+        /// Refuses the first handoff, as when the conversation went on meanwhile.
+        var refusesHandoff = false
     }
 
     nonisolated let label = "Mock daemon"
@@ -75,9 +77,14 @@ actor MockDaemonClient: DaemonClient {
     /// Pages like the daemon when `options.transcriptPageSize` is set (the cursor is the index of the page's
     /// first message); otherwise the whole transcript in one page.
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+        try await fetchTranscriptPage(TranscriptKey(threadId: threadId, agentId: agentId), cursor: cursor)
+    }
+
+    func fetchTranscriptPage(_ key: TranscriptKey, cursor: String?) async throws -> TranscriptPage {
+        let (threadId, agentId) = (key.threadId, key.agentId)
         if options.transcriptDelay > .zero { try await Task.sleep(for: options.transcriptDelay) }
-        let all = try await fetchTranscript(threadId: threadId, agentId: agentId)
-        let session = state.thread(threadId)?.activeSessionID ?? ""
+        let all = state.transcripts[key] ?? []
+        let session = key.sessionId ?? state.thread(threadId)?.activeSessionID ?? ""
         guard let size = options.transcriptPageSize, size > 0 else {
             return TranscriptPage(agentID: agentId, messages: cursor == nil ? all : [], nextCursor: nil, sessionID: session,
                                   threadID: threadId)
@@ -240,6 +247,70 @@ actor MockDaemonClient: DaemonClient {
         return SetModelResponse(applied: true, confirm: nil)
     }
 
+    func capabilities() async throws -> Set<String> { state.availableAgents.isEmpty ? [] : MockFixture.capabilities }
+    func listAgents() async throws -> [AgentInfo] { state.availableAgents }
+
+    /// What came with a handoff (tests).
+    private(set) var handoffs: [HandoffRequest] = []
+    private var refusals = 0
+
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        if options.replyDelay > .zero { try? await Task.sleep(for: .milliseconds(400)) }
+        let working = thread.status == .working || refusals > 0
+        var warnings = working ? [HandoffWarning(kind: "working", text: "\(thread.agentName) is working. It is stopped first.")] : []
+        if threadId == MockFixture.Codex.limit {
+            warnings.append(HandoffWarning(kind: "sameFolder", text: "“Upgrade to Next 16” works in this folder too. Both may change the same files."))
+        }
+        return HandoffPreview(digest: "d\(refusals)", from: thread.agentId, recipient: agent == "codex" ? "OpenAI" : "Anthropic",
+                              removedSecrets: threadId == MockFixture.Codex.limit ? 2 : 0, resumes: thread.handoff.map { $0.from == agent },
+                              text: MockFixture.handoffText(from: CodingAgent.product(thread.agent), title: thread.title),
+                              threadID: threadId, to: agent, warnings: warnings)
+    }
+
+    func handOff(threadId: String, _ request: HandoffRequest) async throws -> CcxThread {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        if options.replyDelay > .zero { try? await Task.sleep(for: .milliseconds(600)) }
+        if options.refusesHandoff, refusals == 0 {
+            refusals += 1
+            throw DaemonClientError.http(status: 409, code: "conflict", message: "The conversation has changed. Read the new text first.")
+        }
+        handoffs.append(request)
+        let old = thread.activeSessionID ?? "ses_\(threadId)", new = "ses_\(UUID().uuidString.prefix(6))"
+        var handoff: [String: JSONValue] = ["from": .string(thread.agentId), "to": .string(request.to), "at": .number(Double(Date.now.epochMs)),
+                                            "state": .string("starting"), "sessionId": .string(old)]
+        let main = TranscriptKey(threadId: threadId, agentId: nil)
+        state.transcripts[TranscriptKey(threadId: threadId, agentId: nil, sessionId: old)] = state.transcripts[main]
+        state.transcripts[main] = nil
+        let started = thread.patched(["agent": request.to == "claude" ? nil : .string(request.to), "handoff": .object(handoff), "activeSessionId": nil, "unread": nil])
+        emit(.threadUpserted(started))
+        let text = MockFixture.handoffText(from: CodingAgent.product(thread.agent), title: thread.title)
+            + (request.note.map { "\n\nThe user adds:\n\($0)" } ?? "")
+        handoff["state"] = .string("done")
+        Task { [options, handoff] in
+            try? await Task.sleep(for: options.replyDelay * 2)
+            guard let now = state.thread(threadId), now.isHandingOver else { return }
+            let taken = now.patched(["handoff": .object(handoff), "activeSessionId": .string(new), "status": .string("working")])
+            emit(.threadUpserted(taken))
+            emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [message(taken, .user, text)], sessionId: new))
+            try? await Task.sleep(for: options.replyDelay)
+            emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [message(taken, .assistantText, "Mình đã đọc phần trước. Phần sửa đã xong, còn thiếu test. Mình viết test bây giờ.")],
+                                     sessionId: new))
+            emit(.threadStatus(threadId: threadId, status: .idle))
+        }
+        return started
+    }
+
+    func undoHandoff(threadId: String) async throws -> CcxThread {
+        guard let thread = state.thread(threadId), let handoff = thread.handoff else { throw MockError.unknownThread(threadId) }
+        let back = TranscriptKey(threadId: threadId, agentId: nil, sessionId: handoff.sessionID)
+        state.transcripts[TranscriptKey(threadId: threadId, agentId: nil)] = state.transcripts[back]
+        let undone = thread.patched(["agent": handoff.from == "claude" ? nil : .string(handoff.from), "handoff": nil, "status": .string("idle"),
+                                     "activeSessionId": .string(handoff.sessionID)])
+        emit(.threadUpserted(undone))
+        return undone
+    }
+
     private func readQueue(_ threadId: String) async throws {
         guard let next = queue[threadId], !next.isEmpty else { return }
         queue[threadId] = nil
@@ -325,6 +396,11 @@ actor MockDaemonClient: DaemonClient {
 
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
                       groupId: String?) async throws -> CcxThread {
+        try await createThread(projectId: projectId, kind: kind, worktree: worktree, branch: branch, groupId: groupId, agent: nil)
+    }
+
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
+                      groupId: String?, agent: String?) async throws -> CcxThread {
         guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
         try? await Task.sleep(for: options.createDelay)
         if options.refusesNew {
@@ -359,6 +435,7 @@ actor MockDaemonClient: DaemonClient {
                                      "ownsBranch": .bool(branch.map { if case .new = $0 { true } else { false } } ?? true)])
         }
         if let groupId { thread = thread.patched(["groupId": .string(groupId)]) }
+        if let agent { thread = thread.patched(["agent": .string(agent)]) }
         emit(.threadUpserted(thread))
         return thread
     }

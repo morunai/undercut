@@ -34,6 +34,8 @@ import Foundation
 ///     -ccxMockTranscriptDelay <s>  the mock takes this long to serve a page of a transcript
 ///     -ccxMockDeepTurns YES     `thr_long` has turns of dozens of steps, and answers from one line to several screens
 ///     -ccxMockLongTurns YES     a prompt starts a long turn: many steps, screens of text
+///     -ccxMockCodex ready|old|refuses  the Mac also has Codex: threads of it, a usage limit and handoffs (`old`: it cannot
+///                               start, `refuses`: the first handoff is refused)
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
 /// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the
@@ -70,6 +72,7 @@ struct LaunchOptions: Sendable {
     var transcriptDelay: Double = 0
     var longTurns = false
     var mockChat: String?
+    var mockCodex: String?
     var phoneOffline = false
     var notificationsDenied = false
 
@@ -103,6 +106,7 @@ struct LaunchOptions: Sendable {
         o.keepDrafts = defaults.bool(forKey: "ccxKeepDrafts")
         o.uploadDelay = defaults.double(forKey: "ccxMockUploadDelay")
         o.mockChat = defaults.string(forKey: "ccxMockChat")
+        o.mockCodex = defaults.string(forKey: "ccxMockCodex")
         o.phoneOffline = defaults.bool(forKey: "ccxPhoneOffline")
         o.notificationsDenied = defaults.bool(forKey: "ccxNotificationsDenied")
         o.mockNew = defaults.string(forKey: "ccxMockNew")
@@ -119,6 +123,7 @@ struct LaunchOptions: Sendable {
         if mockRecovery { fixture.state.recovery = MockFixture.recovery(now: .now) }
         if mockAcme { MockFixture.addAcme(to: &fixture.state, now: .now) }
         if let mockChat { MockFixture.addChatRows(to: &fixture.state, waitsFor: mockChat, now: .now) }
+        if let mockCodex { MockFixture.addCodex(to: &fixture.state, ready: mockCodex != "old", now: .now) }
         return MockDaemonClient(fixture: fixture,
                          options: .init(script: mockScript == "demo" ? .demo : mockScript == "waitsOffline" ? .waitsElsewhere : .none,
                                         offlineAfter: mockScript == "offline" || mockScript == "waitsOffline" ? .seconds(1) : nil,
@@ -127,7 +132,8 @@ struct LaunchOptions: Sendable {
                                         createDelay: mockNew == "slow" ? .seconds(3) : .zero,
                                         refusesNew: mockNew == "refused",
                                         transcriptDelay: .seconds(transcriptDelay),
-                                        longTurns: longTurns))
+                                        longTurns: longTurns,
+                                        refusesHandoff: mockCodex == "refuses"))
     }
 
     /// The project the home list starts narrowed to.
