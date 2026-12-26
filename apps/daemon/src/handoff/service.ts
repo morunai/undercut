@@ -42,7 +42,7 @@ import { DEFAULT_AGENT } from "../store/rows";
 import { threadCwd } from "../threads/launch";
 import type { ThreadHands } from "../threads/service";
 import { buildHandoff, type Handoff } from "./build";
-import { type Gathered, gather, isHandoff } from "./gather";
+import { type Gathered, gather, isHandoff, PROGRAM } from "./gather";
 import { gitFacts } from "./git";
 
 export interface HandoffsDeps {
@@ -82,7 +82,11 @@ interface Back {
 
 /** Everything a text is made from. */
 interface Reading {
+  /** The conversation, then what is queued for its agent. */
   messages: TranscriptMessage[];
+  /** What the conversation has by itself: how far the user has read. */
+  digest: string;
+  queued: Said[];
   facts: Gathered;
   /** Its agent does something that a handoff ends, or waits for an answer in the middle of it. */
   busy: boolean;
@@ -92,8 +96,13 @@ interface Reading {
 
 /** What only the daemon knows of a turn that runs: it is in no transcript yet. */
 interface Unwritten {
-  prompts: string[];
+  prompts: readonly Said[];
   reply?: string;
+}
+
+interface Said {
+  text: string;
+  at: number;
 }
 
 const agentOf = (t: Pick<Thread, "agent"> | Pick<Session, "agent">): string => t.agent ?? DEFAULT_AGENT;
@@ -106,7 +115,9 @@ export class Handoffs implements HandoffService {
   /** The commit a handoff began at, until the session that took it has it. */
   private readonly heads = new Map<string, string>();
   /** What was said to an agent since it last stopped. Claude Code tells of it at once, also of what it only queues. */
-  private readonly said = new Map<string, string[]>();
+  private readonly said = new Map<string, Said[]>();
+  /** What was queued for an agent when it was stopped for a handoff that the other one has not got yet. */
+  private readonly kept = new Map<string, { agent: string; prompts: readonly Said[] }>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly unsubscribe: () => void;
   private looking = false;
@@ -150,7 +161,7 @@ export class Handoffs implements HandoffService {
       to,
       recipient: COMPANY[to] ?? this.name(to),
       text,
-      digest: digestOf(thread.activeSessionId as string, reading.messages),
+      digest: reading.digest,
       removedSecrets,
       ...(reading.back ? { resumes: true } : {}),
       warnings: this.warnings(thread, to, reading),
@@ -183,7 +194,8 @@ export class Handoffs implements HandoffService {
   private async read(thread: Thread, to: string, unwritten?: Unwritten): Promise<Reading> {
     const sessionId = thread.activeSessionId as string;
     const messages = await this.conversation(thread.id, sessionId);
-    if (unwritten) this.complete(messages, sessionId, unwritten);
+    const digest = digestOf(sessionId, messages);
+    const queued = this.complete(messages, sessionId, unwritten ?? { prompts: this.queued(thread) });
     const back = await this.earlier(thread, to);
     const facts = gather(messages, back?.since);
     if (facts.ending === "nothing" && !back) {
@@ -192,8 +204,7 @@ export class Handoffs implements HandoffService {
     // Asked at the end of a turn (what to do about a usage limit): nothing runs.
     const asks = thread.status === "needs_input" && ["working", "asked", "plan"].includes(facts.ending);
     return {
-      messages,
-      facts,
+      ...{ messages, digest, queued, facts },
       busy: thread.status === "working" || asks,
       // Its last words are only written while the daemon follows it (codex/link.ts).
       incomplete: thread.agent !== undefined && !unwritten && facts.ending === "working" && !RUNS.has(thread.status),
@@ -220,18 +231,27 @@ export class Handoffs implements HandoffService {
     }
   }
 
-  /** What was queued and never read, and the reply that was cut off: a transcript has neither. */
-  private complete(messages: TranscriptMessage[], sessionId: string, { prompts, reply }: Unwritten): void {
-    const ts = this.deps.clock.now();
-    const place = { sessionId, ts };
-    const has = (kind: "user" | "assistant_text", text: string) =>
-      messages.some((m) => m.kind === kind && m.text.trim().startsWith(text.trim()));
-    if (reply?.trim() && !has("assistant_text", reply)) {
+  /** What was said to the thread's agent, as far as it may not have read it. */
+  private queued(thread: Thread): Said[] {
+    const kept = this.kept.get(thread.id);
+    const before = kept?.agent === agentOf(thread) ? kept.prompts : [];
+    return [...new Set([...before, ...(this.said.get(thread.id) ?? [])])];
+  }
+
+  /**
+   * Adds the reply that was cut off and what was queued and never read, which a transcript has neither of. Returns the
+   * latter.
+   */
+  private complete(messages: TranscriptMessage[], sessionId: string, { prompts, reply }: Unwritten): Said[] {
+    const place = { sessionId, ts: this.deps.clock.now() };
+    const has = (text: string) =>
+      messages.some((m) => m.kind === "assistant_text" && m.text.trim().startsWith(text.trim()));
+    const queued = unread(messages, prompts);
+    if (reply?.trim() && !has(reply)) {
       messages.push({ kind: "assistant_text", uuid: randomUUID(), text: `${reply.trimEnd()} […]`, ...place });
     }
-    for (const text of prompts) {
-      if (!has("user", text)) messages.push({ kind: "user", uuid: randomUUID(), text, ...place });
-    }
+    for (const { text } of queued) messages.push({ kind: "user", uuid: randomUUID(), text, ...place });
+    return queued;
   }
 
   /**
@@ -282,7 +302,7 @@ export class Handoffs implements HandoffService {
     return { handoff, ...(git?.head ? { head: git.head } : {}) };
   }
 
-  private warnings(thread: Thread, to: string, { facts, busy, incomplete }: Reading): HandoffWarning[] {
+  private warnings(thread: Thread, to: string, { facts, busy, incomplete, queued }: Reading): HandoffWarning[] {
     const from = this.name(agentOf(thread));
     const other = this.name(to);
     const out: HandoffWarning[] = [];
@@ -291,7 +311,9 @@ export class Handoffs implements HandoffService {
         thread.status === "needs_input"
           ? `${from} is waiting for your answer. It stops without one, and ${other} is told what it asked.`
           : `${from} is still working. It will be stopped, and ${other} also gets what ${from} writes until then.`;
-      out.push({ kind: "working", text });
+      const n = queued.length;
+      const yours = `${n === 1 ? "a message" : `${n} messages`} of yours that ${from} has not read yet`;
+      out.push({ kind: "working", text: n > 0 ? text.replace(/\.$/, `, and ${yours}.`) : text });
     }
     const jobs = facts.background.length;
     if (jobs > 0) {
@@ -330,13 +352,16 @@ export class Handoffs implements HandoffService {
       const reading = await this.read(thread, to);
       if (reading.back) this.free(reading.back.sessionId, to);
       const sessionId = thread.activeSessionId as string;
-      if (!sameConversation(req.digest, sessionId, reading.messages, req.stopWork === true)) {
+      if (!sameConversation(req.digest, reading.digest, sessionId, reading.messages, req.stopWork === true)) {
         throw conflict("The conversation has gone on since you looked. This is the text now.");
       }
       if (reading.busy && !req.stopWork) {
         throw conflict(`${this.name(from)} is working. Continue in ${this.name(to)} to stop it.`);
       }
       await this.write(thread, to, reading, reading.busy, note);
+
+      if (reading.queued.length > 0) this.kept.set(threadId, { agent: from, prompts: reading.queued });
+      else this.kept.delete(threadId);
 
       let bytes = 0;
       const mark: ThreadHandoff = { from, to, at: this.deps.clock.now(), state: "starting", sessionId };
@@ -415,8 +440,7 @@ export class Handoffs implements HandoffService {
     };
     // Its end clears both. Codex's last words are written when it stops. A command is noted in another form.
     const reply = thread.agent ? undefined : this.deps.writing?.(id);
-    const prompts = (this.said.get(id) ?? []).filter((p) => !/^[/!]/.test(p.trim()));
-    const unwritten: Unwritten = { prompts, ...(reply ? { reply } : {}) };
+    const unwritten: Unwritten = { prompts: this.queued(thread), ...(reply ? { reply } : {}) };
     this.inHand.add(id);
     try {
       this.update(id, { handoff: mark });
@@ -441,9 +465,11 @@ export class Handoffs implements HandoffService {
         if (err instanceof CcxError && !cleared) throw err;
         this.deps.log?.(`${id} not handed over`, err);
         const why = err instanceof Error ? err.message : String(err);
-        throw new CcxError("conflict", `${this.name(to)} could not start: ${why}. ${from} has the thread again.`, {
-          cause: err,
-        });
+        const lost = this.kept.has(id)
+          ? " It has not read what you had queued: send that again, or hand over again."
+          : "";
+        const text = `${this.name(to)} could not start: ${why}. ${from} has the thread again.${lost}`;
+        throw new CcxError("conflict", text, { cause: err });
       }
     } finally {
       this.inHand.delete(id);
@@ -486,8 +512,15 @@ export class Handoffs implements HandoffService {
   prompted(threadId: string, prompt: string): void {
     const thread = this.deps.store.getThread(threadId);
     if (!thread) return;
-    if (!isHandoff(prompt)) this.said.set(threadId, [...(this.said.get(threadId) ?? []), prompt].slice(-20));
-    else if (underWay(thread)) this.done(thread);
+    if (isHandoff(prompt)) {
+      if (underWay(thread)) this.done(thread);
+      return;
+    }
+    this.kept.delete(threadId);
+    // A command of the program itself is nothing to hand over.
+    if (PROGRAM.test(prompt.trim())) return;
+    const one = { text: prompt, at: this.deps.clock.now() };
+    this.said.set(threadId, [...(this.said.get(threadId) ?? []), one].slice(-20));
   }
 
   private watch(): void {
@@ -541,6 +574,7 @@ export class Handoffs implements HandoffService {
       this.deps.threads.sessionStarted(live);
     }
     this.update(id, { handoff: { ...handoff, state: "done" } });
+    this.kept.delete(id);
     if (!session || store.getSessionHandoff(session.id)?.at === handoff.at) return;
     const given = (head: string | undefined) =>
       this.session(session.id, {
@@ -626,6 +660,34 @@ export async function handoffArrived(
   return messages.some((m) => m.kind === "user" && m.ts >= since && isHandoff(m.text));
 }
 
+// --- what is queued ---------------------------------------------------------------------------------
+
+/** Between what tells of a prompt and the time its message has; Codex tells some in whole seconds. */
+const SAID_SLACK_MS = 2000;
+
+/**
+ * The prompts that are not in the conversation. One is when it has a message with the same words from that time on, or
+ * as the user's newest; each message is that of one prompt.
+ */
+function unread(messages: readonly TranscriptMessage[], prompts: readonly Said[]): Said[] {
+  const read = messages.flatMap((m) => {
+    if (m.kind === "user") return [{ text: m.text.trim(), ts: m.ts, cut: m.truncated === true }];
+    // A command or skill of the user's own.
+    return m.kind === "local_command" && m.command ? [{ text: m.command.trim(), ts: m.ts, cut: false }] : [];
+  });
+  const newest = read.at(-1);
+  return prompts.filter(({ text: raw, at }) => {
+    const text = raw.trim();
+    const i = read.findLastIndex((m) => {
+      const same = m.text === text || (m.cut && text.startsWith(m.text.slice(0, 1000)));
+      const since = m.ts >= at - SAID_SLACK_MS;
+      return same ? since || m === newest : since && m.text.startsWith(text);
+    });
+    if (i >= 0) read.splice(i, 1);
+    return i < 0;
+  });
+}
+
 // --- the digest ------------------------------------------------------------------------------------
 
 /** What a text is made of. Others come without a turn: a name for the conversation, how long a turn took. */
@@ -649,11 +711,12 @@ function digestOf(sessionId: string, messages: readonly TranscriptMessage[]): st
  */
 function sameConversation(
   digest: string,
+  now: string,
   sessionId: string,
   messages: readonly TranscriptMessage[],
   goesOn: boolean,
 ): boolean {
-  if (digest === digestOf(sessionId, messages)) return true;
+  if (digest === now) return true;
   const [session, asked] = digest.split(".");
   if (!goesOn || session !== short(sessionId)) return false;
   return asked === short("") || messages.some((m) => m.kind === "user" && short(m.uuid) === asked);

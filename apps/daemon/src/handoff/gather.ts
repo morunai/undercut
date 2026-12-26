@@ -71,7 +71,7 @@ const OTHER = /^(?:Message from (?:Claude|Codex) in the thread |Report from Unde
 const GO_ON =
   /^(?:(?:please|ok|okay|yes)[, ]+)?(?:continue|go on|keep going|carry on|resume|try again|retry|weiter|mach weiter|tiếp|tiếp đi|(?:làm )?tiếp tục(?: đi| nhé)?|làm tiếp(?: đi| nhé)?|thử lại)(?: please)?[\s.!…]*$/iu;
 /** Commands of the program itself, not requests to the agent. */
-const PROGRAM =
+export const PROGRAM =
   /^\/(?:add-dir|agents|clear|compact|config|context|copy|cost|doctor|effort|exit|export|fast|help|hooks|ide|login|logout|mcp|memory|model|new|permissions|plugin|quit|rename|resume|rewind|status|statusline|tasks|theme|usage|vim)\b/;
 const REJECTED = /^(?:The user doesn't want to |Declined\.$)/;
 

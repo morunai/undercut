@@ -507,7 +507,8 @@ Under the thread's lock:
 - **Nothing more for the first agent's model.** Claude Code sends what is queued as soon as a turn is interrupted, so it
   gets no Esc: hung up on, it kills its commands, notes that, and leaves an open question open. Codex goes on with a turn
   when it is hung up on, so it is interrupted first. A reply that Claude Code did not finish and prompts that were only
-  queued are in no transcript; the daemon adds them.
+  queued are in no transcript; the daemon adds them. The preview has the prompts too. When the other agent does not get
+  the text, they are kept for the next try.
 - **`digest`** names the session, the user's last message and the last message. An agent that works writes faster than
   anybody reads, so with `stopWork` later messages are fine, as long as the user's own last one is still there. Without it
   any new message is a 409, and the client shows the new text.

@@ -389,6 +389,49 @@ describe("it goes wrong on the way", () => {
   });
 });
 
+describe("what is queued for an agent that works", () => {
+  const PATH = "/Users/me/shop/cart.ts is broken, do not touch the payment code";
+  const queue = (s: ReturnType<typeof setup>, ...texts: string[]) => {
+    s.setStatus(ID, "working");
+    for (const text of texts) s.handoffs.prompted(ID, text);
+  };
+
+  test("goes along, all of it: also what looks like a command, and what was said before in other words", async () => {
+    const s = setup();
+    s.say("s1", "user", "commit and push the fix");
+    queue(s, "Go on");
+    s.say("s1", "user", "Go on");
+    queue(s, PATH, "/review-api the new route", "commit", "/compact");
+    const p = await s.handoffs.preview(ID, "codex");
+    for (const line of [`> ${PATH}`, "> /review-api the new route", "> commit"]) {
+      expect(p.text.split("\n")).toContain(line);
+    }
+    expect(p.text).not.toContain("/compact");
+    expect(p.text.match(/> Go on/g)).toHaveLength(1);
+    expect(p.warnings[0]?.text).toContain("and 3 messages of yours that Claude has not read yet");
+    await s.handoffs.start(ID, { to: "codex", digest: p.digest, stopWork: true });
+    for (const line of p.text.split("\n")) expect(s.prompt()).toContain(line);
+  });
+
+  test("the other agent cannot start: they are not forgotten, and it is said", async () => {
+    const s = setup();
+    queue(s, PATH);
+    s.wrong.start = "no more terminals";
+    expect(await refusal(s.go("codex", { stopWork: true }))).toMatch(/Claude has the thread again.*queued/);
+    s.wrong.start = undefined;
+    s.setStatus(ID, "idle");
+    await s.go();
+    expect(s.prompt()).toContain(`> ${PATH}`);
+    // It ended before it had them: the same.
+    s.setStatus(ID, "exited");
+    await Bun.sleep(20);
+    await s.handoffs.undo(ID);
+    expect((await s.handoffs.preview(ID, "codex")).text).toContain(PATH);
+    s.handoffs.prompted(ID, "Something else");
+    expect((await s.handoffs.preview(ID, "codex")).text).not.toContain(PATH);
+  });
+});
+
 test("warnings: background jobs, somebody else in the folder, and a limit with its end", async () => {
   const s = setup();
   s.chats.get("s1")?.push(

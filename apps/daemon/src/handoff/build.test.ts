@@ -481,7 +481,7 @@ describe("secrets (bug 31)", () => {
       "task-sk-list, sk-short",
       "mật khẩu: không được để trống",
       "docker run -u 1000:1000 shop",
-      "API_KEY=<your key> API_KEY=${KEY} API_KEY=undefined",
+      "API_KEY=<your key> API_KEY=$KEY API_KEY=undefined",
       "const API_KEY=process.env.API_KEY",
       "TOKEN_LIMIT=4096 PUBLIC_URL=https://example.com OLDPWD=/tmp",
       "pass: 1024, fail: 0; the tests pass: all of them",
