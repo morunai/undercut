@@ -252,7 +252,7 @@ export class CodexLinks {
       socket,
       since: statSync(`${socket}.pid`, { throwIfNoEntry: false })?.mtimeMs ?? Date.now(),
       open: () => alive(pgid),
-      terminal: () => hasClient(pid, socket),
+      terminal: () => hasClient(pgid, socket),
       prompted: this.prompted.delete(threadId),
     });
     if (!link) return;
@@ -316,9 +316,10 @@ function readPid(socket: string): number | undefined {
 
 /**
  * Whether the terminal has connected to the server: macOS lists every connection to a socket under its name, beside the
- * socket itself. Codex gives a long path a short one to listen on.
+ * socket itself. Codex gives a long path a short one to listen on. The server is all of the group that has its words: a
+ * `codex` that is a script of its package manager waits for the one that listens.
  */
-async function hasClient(pid: number, socket: string): Promise<boolean> {
+async function hasClient(pgid: number, socket: string): Promise<boolean> {
   if (process.platform !== "darwin") return true;
   let name = socket;
   try {
@@ -326,7 +327,10 @@ async function hasClient(pid: number, socket: string): Promise<boolean> {
   } catch {
     // It listens on the path itself.
   }
-  const r = await exec(["/usr/sbin/lsof", "-a", "-w", "-n", "-P", "-p", String(pid), "-U", "-Fn"], { timeoutMs: 5000 });
+  const servers = (await processes((all) => all.filter((p) => p.pgid === pgid))).filter((p) => isServer(p, socket));
+  const pids = servers.map((p) => p.pid).join(",");
+  if (pids === "") return false;
+  const r = await exec(["/usr/sbin/lsof", "-a", "-w", "-n", "-P", "-p", pids, "-U", "-Fn"], { timeoutMs: 5000 });
   return r.stdout.split("\n").filter((line) => line.endsWith(basename(name))).length > 1;
 }
 

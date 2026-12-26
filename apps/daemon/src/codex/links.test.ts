@@ -2,11 +2,13 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fakeCodexBin, tempDir } from "../testing";
 import { waitUntil } from "../tmux/testkit";
 import { codexRunDir, codexSocket } from "./launch";
 import type { CodexLink } from "./link";
-import { CodexLinks } from "./links";
+import { CodexLinks, type CodexServer } from "./links";
+import { CodexRpc } from "./rpc";
 
 const started: ChildProcess[] = [];
 afterAll(() => {
@@ -29,10 +31,11 @@ async function server(
   id: string,
   env: Record<string, string> = {},
   listen = codexSocket(ccxHome, id),
+  bin = fakeCodexBin(),
 ) {
   const socket = codexSocket(ccxHome, id);
   const script = `"$1" app-server --listen "unix://$2" </dev/null & echo $! > "$3.pid"; exec sleep 60`;
-  const window = spawn("/bin/sh", ["-c", script, "window", fakeCodexBin(), listen, socket], {
+  const window = spawn("/bin/sh", ["-c", script, "window", bin, listen, socket], {
     detached: true,
     stdio: "ignore",
     env: { ...process.env, ...env },
@@ -135,6 +138,27 @@ describe("the end of a Codex", () => {
     await server(ccxHome, "thr_a");
     await waiting;
     await links.end("thr_a");
+  });
+
+  test("a codex that is a script of its package manager: its terminal is seen on the socket of what it started", async () => {
+    const { ccxHome } = setup();
+    let terminal: () => Promise<boolean> = async () => false;
+    const link = (s: CodexServer) => {
+      terminal = s.terminal;
+      return { start: () => {}, close: () => {} } as unknown as CodexLink;
+    };
+    const links = new CodexLinks({ ccxHome, intervalMs: 0, link });
+    const script = join(tempDir("npm-codex-"), "codex");
+    writeFileSync(script, `#!/bin/sh\n"${fakeCodexBin()}" "$@"\nexit $?\n`, { mode: 0o755 });
+    const s = await server(ccxHome, "thr_npm", {}, undefined, script);
+    await links.sweep();
+    expect(await terminal()).toBe(false);
+    const client = await CodexRpc.connect(s.socket, { message: () => {}, close: () => {} });
+    expect(await terminal()).toBe(true);
+    client.close();
+    await s.closeWindow();
+    expect(await links.end("thr_npm")).toBe(true);
+    expect(s.alive()).toBe(false);
   });
 
   test("looked at before its script has become Codex: found all the same, a moment later", async () => {
