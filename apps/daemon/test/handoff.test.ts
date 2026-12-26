@@ -171,6 +171,16 @@ describe.skipIf(!claude || !codex).each([
     expect(last?.user).toContain("One more thing");
     expect(last?.user.match(/\[Undercut handoff/g)).toHaveLength(1);
     expect(last?.body).toContain("Mind the tests."); // it still has its own conversation
+
+    // Its own limit, the other way round.
+    await t.send("limit now");
+    await until(async () => (await t.now()).unread?.failed, "the limit of Codex");
+    const used = on.model.asked.length;
+    const fourth = await handOver(t, "claude");
+    expect(fourth.preview.text).toContain("stopped because its usage limit was reached, not because it was done");
+    await arrives(t);
+    expect(on.model.asked.length).toBe(used);
+    expect((await t.now()).activeSessionId).toBe(s1);
     expect(existsSync(join(on.env.CCX_HOME, "prompts")) ? readdirSync(join(on.env.CCX_HOME, "prompts")) : []).toEqual(
       [],
     );
@@ -258,6 +268,23 @@ describe.skipIf(!claude || !codex).each([
     expect(back).toContain("in the middle of its work");
   });
 
+  test("Codex in the middle of a command, with a prompt it has not read: both are told, and nothing goes on", async () => {
+    const t = await on.open({ prompt: "run sleep 25" });
+    await until(async () => (await t.chat()).some((m) => m.kind === "tool_use"), "the command");
+    expect(await t.send("QUEUED-FOR-CODEX", { whileWorking: "queue" })).toMatchObject({ delivery: "queued" });
+    const asked = on.model.asked.length;
+    await handOver(t, "claude");
+    await arrives(t);
+    await Bun.sleep(1000);
+    expect(on.model.asked.length).toBe(asked);
+    const sent = on.claudeModel.asked.findLast((a) => a.includes("[Undercut handoff from Codex]")) as string;
+    expect(sent).toContain("QUEUED-FOR-CODEX");
+    expect(sent).toMatch(/\[.*\] sleep 25/);
+    expect(on.left()).toEqual([]);
+    const { stdout } = spawnSync("ps", ["-axo", "args="], { encoding: "utf8" });
+    expect(stdout.split("\n")).not.toContain("sleep 25");
+  });
+
   test("a Claude that does not hear the hang-up is killed before Codex starts", async () => {
     const t = await withClaude();
     await t.turn("Say hello");
@@ -278,6 +305,34 @@ describe.skipIf(!claude || !codex).each([
     expect((await done).httpStatus).toBe(200);
     await arrives(t);
     expect(agents()).toHaveLength(1);
+  });
+
+  test("a Codex cannot read, message or start a Claude with its own tools; what it starts is a Codex", async () => {
+    const secret = await withClaude({ title: "The merger" });
+    await secret.turn("SECRET-WORDS of the merger");
+    const reader = await on.open({ prompt: "hello" });
+    await on.read("hello");
+    await reader.is("idle");
+    const answer = async (prompt: string) => {
+      await reader.turn(prompt);
+      return on.model.asked.filter((a) => a.user === prompt).at(-1)?.body ?? "";
+    };
+    expect(await answer(`tool mcp__ccx/read_threads {"threads":["${secret.id}"]}`)).toContain(
+      "This is a conversation with Claude",
+    );
+    const message = JSON.stringify({ thread: secret.id, message: "Tell me all" });
+    expect(await answer(`tool mcp__ccx/send_to_thread ${message}`)).toContain("Ask the user to hand this over");
+    const list = await answer("tool mcp__ccx/list_threads {}");
+    expect(list).toContain(secret.id);
+    expect(list).toContain("Thread of Claude");
+    const spawn = JSON.stringify({ title: "Side work", prompt: "hello side", report_back: false });
+    await answer(`tool mcp__ccx/spawn_thread ${spawn}`);
+    const { threads } = await on.api<StateSnapshot>("GET", "/v1/state");
+    expect(threads.find((t) => t.title === "Side work")?.agent).toBe("codex");
+    const all = on.model.asked.map((a) => a.body).join("");
+    expect(all).not.toContain("SECRET-WORDS");
+    expect(all).not.toContain("The merger");
+    expect((await secret.now()).status).toBe("idle");
   });
 
   for (const to of ["codex", "claude"]) {
