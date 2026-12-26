@@ -38,7 +38,7 @@ struct ChatRow: View {
         case .plan(let use, let result):
             PlanCard(plan: ChatPlan(use: use, result: result))
         case .error(let m):
-            if let error = m.chatError { ErrorCard(error: error, threadId: key.threadId, isLastWord: isLastWord) }
+            if let error = m.chatError { ErrorCard(error: error, session: m.sessionID, threadId: key.threadId, isLastWord: isLastWord) }
         case .boundary(let m):
             CompactionRow(message: m)
         case .timestamp(_, let date):
@@ -455,6 +455,7 @@ private struct ErrorCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.chatScale) private var k
     let error: ChatError
+    let session: String
     let threadId: String
     let isLastWord: Bool
     @State private var isOpen = false
@@ -462,11 +463,13 @@ private struct ErrorCard: View {
     var body: some View {
         let tint = error.isUsageLimit ? CCXStatus.needsInput.fg : CCXStatus.failed.fg
         let thread = model.store.thread(threadId)
+        // An earlier conversation can be another agent's.
+        let agent = model.store.state.session(session).map { CodingAgent.name($0.agent) } ?? thread?.agentName ?? CodingAgent.name(nil)
         // Out of usage, and nothing said since: another agent can go on.
         let others = error.isUsageLimit && isLastWord ? thread.map(model.handoffTargets)?.filter(\.ready) ?? [] : []
         let isLong = error.text.count > 600 || error.text.split(separator: "\n").count > 6
         VStack(alignment: .leading, spacing: 4) {
-            Label(error.title(agent: thread?.agentName ?? CodingAgent.name(nil)), systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
+            Label(error.title(agent: agent), systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
             Text(error.text).foregroundStyle(Chrome.textSecondary).lineSpacing(3).lineLimit(isLong && !isOpen ? 6 : nil)
             if isLong {
                 Button(isOpen ? "Show less" : "Show more") { isOpen.toggle() }.buttonStyle(.plain).foregroundStyle(Chrome.textSecondary).fontWeight(.medium)

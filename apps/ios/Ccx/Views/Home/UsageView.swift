@@ -8,7 +8,10 @@ struct UsageButton: View {
     var body: some View {
         TimelineView(.aligned(every: 60)) { ctx in
             let limits = store.state.accountLimits(now: ctx.date)
-            if let w = limits.fiveHour ?? limits.sevenDay {
+            let claude = limits.fiveHour ?? limits.sevenDay
+            // Another agent's only where Claude's are not known: its button would not be there else.
+            let other = claude == nil ? store.state.agentLimits(now: ctx.date).first : nil
+            if let w = claude ?? other?.windows.first?.limit {
                 Button(action: action) {
                     ZStack {
                         Circle().stroke(Color.ccxMeterTrack, lineWidth: 3)
@@ -19,7 +22,7 @@ struct UsageButton: View {
                     .frame(width: CCXSpace.s20, height: CCXSpace.s20)
                 }
                 .accessibilityLabel("Usage")
-                .accessibilityValue("\(limits.fiveHour == nil ? "Weekly" : "5-hour") limit \(Format.pct(w.shownPct)) used")
+                .accessibilityValue("\(other.flatMap { o in o.windows.first.map { "\(CodingAgent.name(o.agent)) \($0.name)" } } ?? (limits.fiveHour == nil ? "Weekly limit" : "5-hour limit")) \(Format.pct(w.shownPct)) used")
                 .accessibilityIdentifier("home.usage")
             }
         }
@@ -35,11 +38,17 @@ struct AccountUsageSheet: View {
         NavigationStack {
             TimelineView(.aligned(every: 30)) { ctx in
                 let limits = store.state.accountLimits(now: ctx.date)
+                let others = store.state.agentLimits(now: ctx.date)
                 ScrollView {
                     VStack(alignment: .leading, spacing: CCXSpace.s12) {
+                        if !others.isEmpty, limits != (nil, nil) { AgentLabel(agent: CodingAgent.claude) }
                         if let w = limits.fiveHour { LimitCard(title: "5-hour limit", window: w, length: UsagePace.fiveHours, now: ctx.date) }
                         if let w = limits.sevenDay { LimitCard(title: "Weekly limit", window: w, length: UsagePace.sevenDays, now: ctx.date) }
-                        if let updated = [limits.fiveHour?.updatedAt, limits.sevenDay?.updatedAt].compactMap({ $0 }).max() {
+                        ForEach(others) { other in
+                            AgentLabel(agent: other.agent).padding(.top, limits == (nil, nil) ? 0 : CCXSpace.s12)
+                            ForEach(other.windows) { LimitCard(title: $0.name, window: $0.limit, length: $0.length, now: ctx.date) }
+                        }
+                        if let updated = Self.updated(claude: [limits.fiveHour, limits.sevenDay], others) {
                             Text("The line marks where even use would be. Updated \(Format.ago(updated, now: ctx.date)).")
                                 .font(.footnote)
                                 .foregroundStyle(Color.ccxTextTertiary)
@@ -65,6 +74,27 @@ struct AccountUsageSheet: View {
         }
         .presentationDetents([.medium, .large])
         .sheetSurface()
+    }
+
+    /// When the figures came. Of several accounts the one heard from longest ago: none is older than that.
+    private static func updated(claude: [LimitWindow?], _ others: [AgentLimits]) -> Date? {
+        let accounts: [[LimitWindow]] = [claude.compactMap(\.self)] + others.map { $0.windows.map(\.limit) }
+        return accounts.compactMap { $0.map(\.updatedAt).max() }.min()
+    }
+}
+
+/// Whose account the cards below are about, where there is more than one.
+private struct AgentLabel: View {
+    let agent: String
+
+    var body: some View {
+        Label(CodingAgent.name(agent), systemImage: CodingAgent.symbol(agent))
+            .labelIconToTitleSpacing(CCXSpace.s6)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color.ccxTextSecondary)
+            .padding(.horizontal, CCXSpace.s8)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("usage.agent.\(agent)")
     }
 }
 

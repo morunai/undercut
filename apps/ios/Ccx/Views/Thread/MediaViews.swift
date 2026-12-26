@@ -4,22 +4,21 @@ import UIKit
 
 /// Where an image in the transcript lives (GET /v1/threads/:id/media).
 struct MediaRef: Hashable, Identifiable, Sendable {
-    let threadId: String
-    let agentId: String?
+    let key: TranscriptKey
     let uuid: String
     let index: Int
     let source: MediaSource
 
-    var id: String { "\(threadId)|\(agentId ?? "")|\(uuid)|\(index)|\(source.rawValue)" }
+    var id: String { "\(key.threadId)|\(key.agentId ?? "")|\(key.sessionId ?? "")|\(uuid)|\(index)|\(source.rawValue)" }
 }
 
 /// Thread context for media lookups, set by the transcript view.
 private struct MediaThreadKey: EnvironmentKey {
-    static let defaultValue: (threadId: String, agentId: String?)? = nil
+    static let defaultValue: TranscriptKey? = nil
 }
 
 extension EnvironmentValues {
-    var mediaThread: (threadId: String, agentId: String?)? {
+    var mediaThread: TranscriptKey? {
         get { self[MediaThreadKey.self] }
         set { self[MediaThreadKey.self] = newValue }
     }
@@ -124,7 +123,7 @@ struct MediaThumbnail: View {
         .task(id: Load(ref: ref, epoch: store.connectionEpoch, tries: tries)) {
             guard image == nil else { return }
             failed = false
-            let data = await store.media(threadId: ref.threadId, agentId: ref.agentId, uuid: ref.uuid, index: ref.index, source: ref.source)
+            let data = await store.media(ref.key, uuid: ref.uuid, index: ref.index, source: ref.source)
             let side = max(maxHeight, Self.maxWidth) * displayScale
             var picture: UIImage?
             if let data { picture = await Task.detached(priority: .userInitiated) { ChatPicture.thumbnail(data, side: side) }.value }
@@ -168,7 +167,7 @@ private struct ImageViewer: View {
                 }
         }
         .task(id: store.connectionEpoch) {
-            guard full == nil, let data = await store.media(threadId: ref.threadId, agentId: ref.agentId, uuid: ref.uuid,
+            guard full == nil, let data = await store.media(ref.key, uuid: ref.uuid,
                                                             index: ref.index, source: ref.source) else { return }
             full = await Task.detached(priority: .userInitiated) { ChatPicture.full(data) }.value
         }
@@ -261,7 +260,7 @@ struct MessageImages: View {
         if let refs = message.images, !refs.isEmpty, let ctx = mediaThread {
             VStack(alignment: alignment, spacing: CCXSpace.s8) {
                 ForEach(refs, id: \.index) { r in
-                    MediaThumbnail(ref: MediaRef(threadId: ctx.threadId, agentId: ctx.agentId, uuid: message.uuid,
+                    MediaThumbnail(ref: MediaRef(key: ctx, uuid: message.uuid,
                                                  index: r.index, source: .block))
                 }
             }
@@ -290,7 +289,7 @@ struct SentFilesView: View {
             ForEach(Array(files.enumerated()), id: \.offset) { i, path in
                 let ext = (path as NSString).pathExtension.lowercased()
                 if Self.imageExtensions.contains(ext), let ctx = mediaThread {
-                    MediaThumbnail(ref: MediaRef(threadId: ctx.threadId, agentId: ctx.agentId, uuid: use.uuid,
+                    MediaThumbnail(ref: MediaRef(key: ctx, uuid: use.uuid,
                                                  index: i, source: .file),
                                    maxHeight: 420)
                 } else {

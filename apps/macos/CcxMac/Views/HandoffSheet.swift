@@ -1,68 +1,10 @@
-import Observation
 import SwiftUI
 
-/// Giving a thread to another agent: the text that would be sent, then the request. Nothing changes before `send`.
-@MainActor
-@Observable
-final class HandoffDraft {
-    let threadId: String
-    /// AgentInfo.id of the agent that takes over.
-    let to: String
-    private(set) var preview: HandoffPreview?
-    private(set) var problem: String?
-    private(set) var isSending = false
-    var note = ""
-    @ObservationIgnored private let store: MacStore
-
-    /// What the daemon takes, in bytes: a word in Vietnamese has more of them than letters.
-    static let noteLimit = 4096
-
-    init(threadId: String, to: String, store: MacStore) {
-        self.threadId = threadId
-        self.to = to
-        self.store = store
-    }
-
-    private var trimmedNote: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var noteIsTooLong: Bool { trimmedNote.utf8.count > Self.noteLimit }
-    var canSend: Bool { preview != nil && !isSending && !noteIsTooLong }
-
-    func load() async {
-        problem = nil
-        await fetch()
-    }
-
-    private func fetch() async {
-        do {
-            preview = try await store.api.handoffPreview(threadId: threadId, to: to)
-        } catch {
-            preview = nil
-            problem = ErrorText.humanize(error).sentence
-        }
-    }
-
-    /// True once the other agent has the thread. Refused (the conversation went on, its agent began to work): the new text
-    /// is fetched and shown with the reason, and only another click sends it.
-    func send() async -> Bool {
-        guard canSend, let preview else { return false }
-        isSending = true
-        problem = nil
-        defer { isSending = false }
-        // Only a turn the sheet spoke of is stopped.
-        let stops = preview.warnings.contains { $0.kind == "working" }
-        do {
-            let thread = try await store.api.handOff(threadId: threadId, HandoffRequest(
-                digest: preview.digest, note: trimmedNote.isEmpty ? nil : trimmedNote, stopWork: stops ? true : nil, to: to))
-            store.apply(.threadUpserted(thread))
-            return true
-        } catch {
-            let refused = if case DaemonClientError.http(409, _, _) = error { true } else { false }
-            let sentence = ErrorText.unanswered(error, "The thread's mark changes when it is done.") ?? ErrorText.humanize(error).sentence
-            if refused { await fetch() }
-            // The reason of the refusal, unless there is no text any more either.
-            if self.preview != nil { problem = sentence }
-            return false
-        }
+extension HandoffDraft {
+    convenience init(threadId: String, to: String, store: MacStore) {
+        self.init(to: to, load: { try await store.api.handoffPreview(threadId: threadId, to: to) },
+                  handOver: { store.apply(.threadUpserted(try await store.api.handOff(threadId: threadId, $0))) },
+                  sentence: { ErrorText.unanswered($0, HandoffDraft.look) ?? ErrorText.humanize($0).sentence })
     }
 }
 
@@ -89,8 +31,7 @@ struct HandoffSheet: View {
                         .lineLimit(1).truncationMode(.tail)
                 }
             }
-            Text("\(from) stops here. \(name) continues in the same tab and folder."
-                 + (draft?.preview?.resumes == true ? " It goes back to its earlier conversation and gets what happened since." : ""))
+            Text(HandoffPreview.explained(from: from, to: name, place: "tab and folder", resumes: draft?.preview?.resumes == true))
                 .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let draft { form(draft, name: name) }
@@ -190,7 +131,7 @@ private struct HandoffText: View {
                     Image(systemName: "paperplane").font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textSecondary).frame(width: 14)
                     Text("This text will be sent to \(preview.recipient)").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Chrome.textPrimary)
                     Spacer(minLength: 8)
-                    Text("\(max(1, (preview.text.utf8.count + 512) / 1024)) KB").font(.system(size: 11.5)).monospacedDigit()
+                    Text(preview.size).font(.system(size: 11.5)).monospacedDigit()
                         .foregroundStyle(Chrome.textTertiary)
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
@@ -210,19 +151,11 @@ private struct HandoffText: View {
                 .frame(height: 230)
             }
             Rectangle().fill(Chrome.hairline).frame(height: 1)
-            Text(secrets).font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).fixedSize(horizontal: false, vertical: true)
+            Text(preview.secrets).font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 10).padding(.vertical, 8)
         }
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.04)))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
-    }
-
-    private var secrets: String {
-        switch preview.removedSecrets {
-        case 0: "No passwords or keys were found in it. Some may have been missed."
-        case 1: "1 password or key was removed. Others may have been missed."
-        case let n: "\(n) passwords or keys were removed. Others may have been missed."
-        }
     }
 }

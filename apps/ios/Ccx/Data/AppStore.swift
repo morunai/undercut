@@ -49,6 +49,12 @@ final class AppStore {
     private(set) var wakes = 0
     /// Exit cards closed over the terminal: thread id → when that exit happened. The next exit shows its card again.
     private var closedExits = UserDefaults.standard.dictionary(forKey: "ccx.exits.closed") as? [String: Int] ?? [:]
+    /// What the daemon can do beyond the first version of a feature (`HealthResponse.capabilities`), asked for once it lists agents.
+    private(set) var capabilities: Set<String> = []
+    /// The agent chosen last for new threads, by project; Claude is not written down.
+    private var newThreadAgents = UserDefaults.standard.dictionary(forKey: "ccx.newThreadAgents") as? [String: String] ?? [:]
+    /// Handoffs that failed and were closed: thread id → that handoff's `at`.
+    private var dismissedHandoffs: [String: Int] = [:]
     var lastError: AppError?
     /// What was picked for a question that is still open, by request: it is there again after a look elsewhere.
     var answering: [String: QuestionAnswers] = [:]
@@ -207,8 +213,12 @@ final class AppStore {
             if t.status != .working && t.status != .needsInput {
                 settleQueue(t.id)
             }
+            leaveHandedOver(t)
         }
         settleNotices()
+        if !state.current.availableAgents.isEmpty {
+            Task { if let now = try? await client.capabilities(), now != capabilities { capabilities = now } }
+        }
     }
 
     private func reached() {
@@ -393,7 +403,10 @@ final class AppStore {
 
     /// Reduce one event. Transcript events go to their feed only.
     func apply(_ event: DaemonEvent) {
-        if hasLoaded, let attention = Attention.detect(event, in: state.current) {
+        if hasLoaded, var attention = Attention.detect(event, in: state.current) {
+            if case .threadUpserted(let t) = event, t.unread?.failed == true, ChatError.isUsageLimit(t.unread?.text ?? "") {
+                attention.handoffTo = handoffTargets(t).first(where: \.ready)?.id
+            }
             onAttention?(attention)
             notices.removeAll { $0.threadId == attention.threadId }
             notices.append(attention)
@@ -409,7 +422,7 @@ final class AppStore {
             // Sent just before the Mac heard that this chat is on screen: what was left out is on the newest page.
             loadedTranscripts.remove(key)
             guard isShown(key) else { return }
-            Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) }
+            Task { await loadTranscript(key) }
         case .deviceRevoked(let id):
             if id.isEmpty || id == client.deviceId { markRevoked() }
         case .transcriptAppended(let threadId, let agentId, let messages, let sessionId):
@@ -419,6 +432,9 @@ final class AppStore {
                 if agentId == nil, liveReplies.ended(by: messages, in: threadId) { feeds[key]?.show(live: nil) }
             }
             guard let f = feeds[key] else { return }
+            // The last words of an agent whose work was handed over: they are in the earlier conversation.
+            if let sessionId, let thread = state.current.thread(threadId), thread.handoff?.sessionID == sessionId,
+               thread.activeSessionID != sessionId { return }
             if agentId == nil, let sessionId, let held = f.sessionId, held != sessionId {
                 // Another session of this thread: the new active one (`/clear`), else an old one still written to.
                 let active = state.current.thread(threadId)?.activeSessionID
@@ -434,9 +450,15 @@ final class AppStore {
         case .threadUpserted(let t):
             state.apply(event)
             let key = TranscriptKey(threadId: t.id, agentId: nil)
-            if let active = t.activeSessionID, !active.isEmpty, let held = feeds[key]?.sessionId, held != active {
-                switchSession(key, to: active)
+            if let active = t.activeSessionID, !active.isEmpty, let feed = feeds[key] {
+                if let held = feed.sessionId {
+                    if held != active { switchSession(key, to: active) }
+                } else if feed.load == .loaded, !loadedTranscripts.contains(key), isShown(key) {
+                    // Emptied by a handoff, and now there is a conversation again.
+                    Task { await loadTranscript(key) }
+                }
             }
+            leaveHandedOver(t)
         case .threadRemoved(let id):
             dropFeeds { $0.threadId == id }
             drafts.remove(id)
@@ -456,6 +478,18 @@ final class AppStore {
         default:
             state.apply(event)
         }
+    }
+
+    /// Handed over, and the new agent has no session yet: what the chat holds is the other one's conversation.
+    private func leaveHandedOver(_ t: CcxThread) {
+        let key = TranscriptKey(threadId: t.id, agentId: nil)
+        guard let handoff = t.handoff, t.activeSessionID?.isEmpty ?? true, let feed = feeds[key], feed.sessionId == handoff.sessionID else { return }
+        liveReplies.forget(t.id)
+        feed.reset()
+        feed.show(live: nil)
+        feed.load = .loaded
+        loadGeneration[key, default: 0] += 1
+        loadedTranscripts.remove(key)
     }
 
     private func settleNotices() {
@@ -500,13 +534,14 @@ final class AppStore {
     }
 
     /// The chat model of one transcript (created empty on first use; `loadTranscript` fills it).
-    func feed(threadId: String, agentId: String?) -> TranscriptFeed {
-        let key = TranscriptKey(threadId: threadId, agentId: agentId)
+    func feed(threadId: String, agentId: String?) -> TranscriptFeed { feed(TranscriptKey(threadId: threadId, agentId: agentId)) }
+
+    func feed(_ key: TranscriptKey) -> TranscriptFeed {
         feedClock += 1
         feedUse[key] = feedClock
         if let f = feeds[key] { return f }
         let f = TranscriptFeed()
-        if agentId == nil { f.show(live: liveReplies[threadId]) }
+        if key.isMain { f.show(live: liveReplies[key.threadId]) }
         feeds[key] = f
         evictFeeds(keeping: key)
         return f
@@ -550,7 +585,7 @@ final class AppStore {
         loadGeneration[key, default: 0] += 1
         loadedTranscripts.remove(key)
         if isShown(key) {
-            Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) }
+            Task { await loadTranscript(key) }
         }
     }
 
@@ -601,12 +636,16 @@ final class AppStore {
     /// `agentId` is the Claude agent id (`Agent.agentID`); `nil` = main session.
     /// Image bytes for a transcript reference, cached in memory (the daemon also sends cache headers).
     func media(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async -> Data? {
-        let key = "\(threadId)|\(agentId ?? "")|\(uuid)|\(index)|\(source.rawValue)" as NSString
+        await media(TranscriptKey(threadId: threadId, agentId: agentId), uuid: uuid, index: index, source: source)
+    }
+
+    func media(_ transcript: TranscriptKey, uuid: String, index: Int, source: MediaSource) async -> Data? {
+        let key = "\(transcript.threadId)|\(transcript.agentId ?? "")|\(transcript.sessionId ?? "")|\(uuid)|\(index)|\(source.rawValue)" as NSString
         if let hit = mediaCache.object(forKey: key) { return hit as Data }
         // Like `loadTranscript`, the download goes on when the view that asked goes away or reconnects, and one
         // image is fetched once for every view that shows it.
         let fetch = mediaFetches[key] ?? Task { [client] in
-            try? await client.fetchMedia(threadId: threadId, agentId: agentId, uuid: uuid, index: index, source: source)
+            try? await client.fetchMedia(transcript, uuid: uuid, index: index, source: source)
         }
         mediaFetches[key] = fetch
         let data = await fetch.value
@@ -618,17 +657,20 @@ final class AppStore {
     /// Loads the newest page. It goes on when the view that asked is closed: `.task` cancels its work, and a cancelled
     /// request looks like a Mac that can't be reached.
     func loadTranscript(threadId: String, agentId: String?) async {
-        await Task { await loadNewest(threadId: threadId, agentId: agentId) }.value
+        await loadTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
+    }
+
+    func loadTranscript(_ key: TranscriptKey) async {
+        await Task { await loadNewest(key) }.value
     }
 
     /// The newest page, merged with what the feed holds. Only messages held when the fetch started can connect
     /// older history to the page (a message streamed in meanwhile may be on the page across a gap). A completion
     /// that a newer load, a session switch or an eviction overtook is dropped.
-    private func loadNewest(threadId: String, agentId: String?) async {
-        let key = TranscriptKey(threadId: threadId, agentId: agentId)
+    private func loadNewest(_ key: TranscriptKey) async {
         guard !loadedTranscripts.contains(key) else { return }
         loadedTranscripts.insert(key)
-        let f = feed(threadId: threadId, agentId: agentId)
+        let f = feed(key)
         loadGeneration[key, default: 0] += 1
         let generation = loadGeneration[key]
         let heldAtStart = Set(f.messages.map(\.uuid))
@@ -639,7 +681,7 @@ final class AppStore {
             fetching[key] = n > 0 ? n : nil
         }
         do {
-            let page = try await client.fetchTranscriptPage(threadId: threadId, agentId: agentId, cursor: nil)
+            let page = try await client.fetchTranscriptPage(key, cursor: nil)
             await MarkdownCache.prepareOffMain(page.messages)
             guard loadGeneration[key] == generation, feeds[key] === f else { return }
             flushTranscripts()
@@ -658,17 +700,20 @@ final class AppStore {
     /// The page before what the feed holds (scrolling to the top). A cursor the daemon no longer accepts (the
     /// chain changed) reloads the newest page.
     func loadOlder(threadId: String, agentId: String?) async {
-        await Task { await loadPageBefore(threadId: threadId, agentId: agentId) }.value
+        await loadOlder(TranscriptKey(threadId: threadId, agentId: agentId))
     }
 
-    private func loadPageBefore(threadId: String, agentId: String?) async {
-        let key = TranscriptKey(threadId: threadId, agentId: agentId)
-        let f = feed(threadId: threadId, agentId: agentId)
+    func loadOlder(_ key: TranscriptKey) async {
+        await Task { await loadPageBefore(key) }.value
+    }
+
+    private func loadPageBefore(_ key: TranscriptKey) async {
+        let f = feed(key)
         guard let cursor = f.olderCursor, !loadingOlder.contains(key) else { return }
         loadingOlder.insert(key)
         defer { loadingOlder.remove(key) }
         do {
-            let page = try await client.fetchTranscriptPage(threadId: threadId, agentId: agentId, cursor: cursor)
+            let page = try await client.fetchTranscriptPage(key, cursor: cursor)
             await MarkdownCache.prepareOffMain(page.messages)
             // Another load (reconnect, session change) replaced the feed meanwhile: this page no longer fits.
             guard feeds[key] === f, f.olderCursor == cursor,
@@ -677,7 +722,7 @@ final class AppStore {
         } catch let error as DaemonClientError where error.status == 400 {
             f.reset()
             loadedTranscripts.remove(key)
-            await loadTranscript(threadId: threadId, agentId: agentId)
+            await loadTranscript(key)
         } catch {
             if isShown(key) { lastError = AppError("Couldn't load earlier messages", error) }
         }
@@ -722,9 +767,9 @@ final class AppStore {
             return .sent(response.delivery)
         } catch let error as DaemonClientError where error.status == 400 && working
             && !error.localizedDescription.hasPrefix("prompt ") { // about the text itself
-            return .refused("Claude is working. Update \(Brand.name) on your Mac to send meanwhile.")
+            return .refused("\(agentName(threadId)) is working. Update \(Brand.name) on your Mac to send meanwhile.")
         } catch let error as DaemonClientError where error.status == 409 {
-            return .refused(HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId)))
+            return .refused(HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId, agent: agentName(threadId))))
         } catch where HumanError.mayHaveArrived(error) {
             if isConnected { wake() }
             if known {
@@ -765,21 +810,103 @@ final class AppStore {
             }
             return true
         } catch let error as DaemonClientError where error.status == 404 {
-            lastError = AppError(message: "Update \(Brand.name) on your Mac to stop Claude from here.")
+            lastError = AppError(message: "Update \(Brand.name) on your Mac to stop \(agentName(threadId)) from here.")
         } catch let error as DaemonClientError where error.status == 409 {
-            lastError = AppError(message: "Couldn't stop Claude: " + HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId)))
+            lastError = AppError(message: "Couldn't stop \(agentName(threadId)): " + HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId, agent: agentName(threadId))))
         } catch {
-            lastError = AppError("Couldn't stop Claude", error)
+            lastError = AppError("Couldn't stop \(agentName(threadId))", error)
         }
         stopping.remove(threadId)
         return false
     }
 
     /// "thread thr_x is working; prompts are accepted when idle" → "Claude is working; prompts are accepted when idle".
-    static func refusalText(_ message: String, threadId: String) -> String {
+    static func refusalText(_ message: String, threadId: String, agent: String = CodingAgent.name(nil)) -> String {
         let prefix = "thread \(threadId) "
         guard message.hasPrefix(prefix) else { return message }
-        return "Claude " + message.dropFirst(prefix.count)
+        return "\(agent) " + message.dropFirst(prefix.count)
+    }
+
+    // MARK: Agents
+
+    private func agentName(_ threadId: String) -> String { state.current.thread(threadId)?.agentName ?? CodingAgent.name(nil) }
+
+    /// The thread's agent can do this (`AgentInfo.features`).
+    func supports(_ feature: AgentFeature, _ thread: CcxThread) -> Bool {
+        state.availableAgents.supports(feature, agent: thread.agent)
+    }
+
+    /// The agents besides Claude a new thread can have; none with a daemon that cannot start them. One that is not ready is
+    /// shown with its reason.
+    var otherAgents: [AgentInfo] { capabilities.contains("agents.codex") ? state.availableAgents.others : [] }
+
+    /// Which agent new threads of a project start with: the last one chosen there, while it is ready.
+    func newThreadAgent(_ projectId: String) -> String {
+        guard let id = newThreadAgents[projectId], otherAgents.contains(where: { $0.id == id && $0.ready }) else { return CodingAgent.claude }
+        return id
+    }
+
+    func chooseAgent(_ agent: String, projectId: String) {
+        newThreadAgents[projectId] = agent == CodingAgent.claude ? nil : agent
+        UserDefaults.standard.set(newThreadAgents, forKey: "ccx.newThreadAgents")
+    }
+
+    /// An agent may have been installed, updated or signed in since. No answer: what is known stays.
+    func refreshAgents() async {
+        guard capabilities.contains("agents.codex"), let agents = try? await client.listAgents(), agents != state.current.availableAgents else { return }
+        state.set(availableAgents: agents)
+    }
+
+    /// What the thread's agent last reported. A figure from before a handoff is the other agent's: its model, its context.
+    func statusline(_ threadId: String) -> Statusline? {
+        guard let line = state.statusline(threadId) else { return nil }
+        if let handoff = state.thread(threadId)?.handoff, line.updatedAt < handoff.at { return nil }
+        return line
+    }
+
+    /// The agents that can go on with this thread's work.
+    func handoffTargets(_ thread: CcxThread) -> [AgentInfo] {
+        guard capabilities.contains("thread.handoff"), thread.kind != .terminal, !thread.isUnmanaged, thread.openElsewhere == nil,
+              thread.activeSessionID?.isEmpty == false, !thread.isHandingOver, supports(.handoff, thread) else { return [] }
+        let agents = state.availableAgents
+        return (agents.filter { $0.id == CodingAgent.claude } + agents.others)
+            .filter { $0.id != thread.agentId && $0.features.contains(AgentFeature.handoff.rawValue) }
+    }
+
+    /// A handoff that did not get through, until it is closed.
+    func failedHandoffToShow(_ thread: CcxThread) -> ThreadHandoff? {
+        thread.failedHandoff.flatMap { dismissedHandoffs[thread.id] == $0.at ? nil : $0 }
+    }
+
+    func dismissHandoff(_ thread: CcxThread) { dismissedHandoffs[thread.id] = thread.handoff?.at }
+
+    func handoffDraft(_ threadId: String, to agent: String) -> HandoffDraft {
+        HandoffDraft(to: agent, load: { [client] in try await client.handoffPreview(threadId: threadId, to: agent) },
+                     handOver: { [weak self, client] in
+                         let thread = try await client.handOff(threadId: threadId, $0)
+                         self?.apply(.threadUpserted(thread))
+                     },
+                     sentence: {
+                         HumanError.mayHaveArrived($0) ? "No answer yet, so it may still be under way. " + HandoffDraft.look : HumanError.describe($0).sentence
+                     })
+    }
+
+    /// Back to the agent the thread was handed over from.
+    @discardableResult
+    func undoHandoff(_ thread: CcxThread) async -> Bool {
+        guard let handoff = thread.handoff else { return false }
+        do {
+            apply(.threadUpserted(try await client.undoHandoff(threadId: thread.id)))
+            return true
+        } catch {
+            lastError = AppError("Couldn't go back to \(CodingAgent.name(handoff.from))", error)
+            return false
+        }
+    }
+
+    /// After a handoff that failed: from the agent that had the thread, as the first time. True when the sheet can ask again.
+    func canRetryHandoff(_ thread: CcxThread) async -> Bool {
+        thread.agentId == thread.handoff?.to ? await undoHandoff(thread) : true
     }
 
     /// Decide a pending request. The decision echoes threadId + inputDigest of the record (ADR 0002 D15), so it
@@ -904,9 +1031,12 @@ final class AppStore {
     /// New thread or terminal tab; returns its id (the list navigates to it).
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool = false,
                       branch: BranchChoice? = nil, groupId: String? = nil) async -> String? {
+        let agent = kind == .terminal ? CodingAgent.claude : newThreadAgent(projectId)
         do {
-            let thread = try await client.createThread(projectId: projectId, kind: kind, worktree: worktree, branch: branch,
-                                                       groupId: groupId)
+            // Claude is not named: older daemons do not know the key.
+            let thread = agent == CodingAgent.claude
+                ? try await client.createThread(projectId: projectId, kind: kind, worktree: worktree, branch: branch, groupId: groupId)
+                : try await client.createThread(projectId: projectId, kind: kind, worktree: worktree, branch: branch, groupId: groupId, agent: agent)
             apply(.threadUpserted(thread))
             return thread.id
         } catch where HumanError.mayHaveArrived(error) {

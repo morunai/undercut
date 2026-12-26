@@ -22,10 +22,12 @@ enum CodingAgent {
     static func symbol(_ id: String?) -> String { id ?? claude == claude ? "sparkle" : "chevron.left.forwardslash.chevron.right" }
 
     /// Opens a session in any terminal; nil for an agent this app does not know.
-    static func resumeCommand(_ id: String?, session: String) -> String? {
+    static func resumeCommand(_ id: String?, session: String) -> String? { resumeCommand(id).map { "\($0) \(session)" } }
+
+    static func resumeCommand(_ id: String?) -> String? {
         switch id ?? claude {
-        case claude: "claude --resume \(session)"
-        case codex: "codex resume \(session)"
+        case claude: "claude --resume"
+        case codex: "codex resume"
         default: nil
         }
     }
@@ -54,6 +56,10 @@ extension AgentInfo: Equatable, @unchecked Sendable {
         a.id == b.id && a.name == b.name && a.ready == b.ready && a.version == b.version && a.reason == b.reason && a.features == b.features
     }
 }
+
+extension HandoffPreview: @unchecked Sendable {}
+extension HandoffRequest: @unchecked Sendable {}
+extension HandoffWarning: @unchecked Sendable {}
 
 extension [AgentInfo] {
     /// Claude can do everything unless its Mac says otherwise (daemons that know only Claude list no agents); an agent the

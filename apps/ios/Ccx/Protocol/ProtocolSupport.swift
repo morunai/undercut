@@ -455,9 +455,11 @@ extension Thread {
 
 extension PendingInput {
     /// "Claude is asking in the terminal: Bash: pnpm db:migrate --env stg".
-    var sentence: String {
+    var sentence: String { sentence(agent: CodingAgent.name(nil)) }
+
+    func sentence(agent: String) -> String {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "Claude is asking in the terminal." : "Claude is asking in the terminal: \(t)"
+        return t.isEmpty ? "\(agent) is asking in the terminal." : "\(agent) is asking in the terminal: \(t)"
     }
 
     /// Short form for a list row: the first line of `text`, or the tool.

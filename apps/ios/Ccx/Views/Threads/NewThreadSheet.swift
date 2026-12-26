@@ -6,25 +6,28 @@ enum NewThreadChoice: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    var title: String {
+    var title: String { title(CodingAgent.claude) }
+
+    /// `agent`: who works in it (`AppStore.newThreadAgent`).
+    func title(_ agent: String) -> String {
         switch self {
-        case .claude: "New Claude Thread"
+        case .claude: "New \(CodingAgent.name(agent)) Thread"
         case .terminal: "New Terminal"
         case .worktree: "New Worktree…"
         }
     }
 
-    var subtitle: String {
+    func subtitle(_ agent: String) -> String {
         switch self {
-        case .claude: "Claude Code in the project folder. Chat here or in its terminal."
+        case .claude: "\(CodingAgent.product(agent)) in the project folder. Chat here or in its terminal."
         case .terminal: "A shell in the project folder. Start Claude in it any time."
         case .worktree: "Its own folder on a branch you pick, so work doesn't collide."
         }
     }
 
-    var symbol: String {
+    func symbol(_ agent: String) -> String {
         switch self {
-        case .claude: "sparkle"
+        case .claude: CodingAgent.symbol(agent)
         case .terminal: "apple.terminal"
         case .worktree: "arrow.triangle.branch"
         }
@@ -69,9 +72,11 @@ struct NewThreadSheet: View {
             // An error card or a larger text size makes the choices scroll instead of hiding the last ones.
             ScrollView {
                 VStack(spacing: CCXSpace.s10) {
+                    AgentSwitch(projectId: projectId)
+                        .disabled(creating != nil || store.isOffline)
                     ForEach(NewThreadChoice.available(isWorkspace: isWorkspace)) { choice in
                         Button { pick(choice) } label: {
-                            ChoiceRow(choice: choice, primary: choice == .claude, busy: creating == choice)
+                            ChoiceRow(choice: choice, agent: store.newThreadAgent(projectId), primary: choice == .claude, busy: creating == choice)
                         }
                         .buttonStyle(.plain)
                         .disabled(creating != nil || store.isOffline)
@@ -116,6 +121,7 @@ struct NewThreadSheet: View {
         .presentationDetents(detents(isWorkspace: isWorkspace))
         .sheetSurface()
         .accessibilityIdentifier("new.sheet")
+        .task { await store.refreshAgents() }
     }
 
     private var group: ThreadGroup? { groupId.flatMap { store.state.group($0) } }
@@ -128,7 +134,9 @@ struct NewThreadSheet: View {
     private func detents(isWorkspace: Bool) -> Set<PresentationDetent> {
         if path.last == .newGroup { return [.height(400), .large] }
         guard path.isEmpty else { return [.large] }
+        let others = store.otherAgents
         let height: CGFloat = (isWorkspace ? 300 : 380) + (group == nil ? CCXSize.touchTarget + CCXSpace.s10 : 0)
+            + (others.isEmpty ? 0 : Metrics.minTap + CCXSpace.s10) + (others.allSatisfy(\.ready) ? 0 : CCXSpace.s40)
         return [.height(height), .large]
     }
 
@@ -154,22 +162,23 @@ struct NewThreadSheet: View {
 
 private struct ChoiceRow: View {
     let choice: NewThreadChoice
+    let agent: String
     let primary: Bool
     let busy: Bool
 
     var body: some View {
         HStack(spacing: CCXSpace.s12) {
-            Image(systemName: choice.symbol)
+            Image(systemName: choice.symbol(agent))
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(primary ? Color.ccxActionPrimaryFg : Color.ccxTextPrimary)
                 .frame(width: 40, height: 40)
                 .background(primary ? Color.ccxActionPrimaryBg : Color.ccxFillSelected,
                             in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
             VStack(alignment: .leading, spacing: CCXSpace.s2) {
-                Text(choice.title)
+                Text(choice.title(agent))
                     .font(CCXFont.bodyStrong)
                     .foregroundStyle(Color.ccxTextPrimary)
-                Text(choice.subtitle)
+                Text(choice.subtitle(agent))
                     .font(CCXFont.meta)
                     .foregroundStyle(Color.ccxTextSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -219,7 +228,7 @@ private struct BranchPickerView: View {
                 List {
             Section {
                 Picker("Start", selection: $kind) {
-                    Text("Claude").tag(NewThreadKind.task)
+                    Text(CodingAgent.name(store.newThreadAgent(projectId))).tag(NewThreadKind.task)
                     Text("Terminal").tag(NewThreadKind.terminal)
                 }
                 .pickerStyle(.segmented)
@@ -412,7 +421,7 @@ private struct CreateFromView: View {
             }
             Section {
                 Picker("Start", selection: $kind) {
-                    Text("Claude").tag(NewThreadKind.task)
+                    Text(CodingAgent.name(store.newThreadAgent(projectId))).tag(NewThreadKind.task)
                     Text("Terminal").tag(NewThreadKind.terminal)
                 }
                 .pickerStyle(.segmented)

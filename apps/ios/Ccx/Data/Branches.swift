@@ -90,7 +90,7 @@ extension ListBranchesResponse {
 extension CreateThreadRequest {
     /// `POST /v1/threads` for the "+" choices and the worktree sheet.
     static func make(projectId: String, kind: NewThreadKind, worktree: Bool, branch choice: BranchChoice?,
-                     groupId: String? = nil) -> CreateThreadRequest {
+                     groupId: String? = nil, agent: String? = nil) -> CreateThreadRequest {
         var branch: String?
         var baseRef: String?
         var fetch: Bool?
@@ -120,6 +120,8 @@ extension CreateThreadRequest {
         if ownWorktree { o["worktree"] = .bool(true) }
         if let folder { o["worktreePath"] = .string(folder) }
         if let groupId { o["groupId"] = .string(groupId) }
+        // Only for another agent: older daemons refuse the key.
+        if let agent, agent != CodingAgent.claude, kind != .terminal { o["agent"] = .string(agent) }
         return try! JSONDecoder().decode(CreateThreadRequest.self, from: JSONEncoder().encode(JSONValue.object(o)))
     }
 }

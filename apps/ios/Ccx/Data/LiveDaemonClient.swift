@@ -169,8 +169,12 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
-        let data = try await send(request("v1/threads/\(escape(threadId))/transcript",
-                                          query: Self.transcriptQuery(agentId: agentId, cursor: cursor)))
+        try await fetchTranscriptPage(TranscriptKey(threadId: threadId, agentId: agentId), cursor: cursor)
+    }
+
+    func fetchTranscriptPage(_ key: TranscriptKey, cursor: String?) async throws -> TranscriptPage {
+        let data = try await send(request("v1/threads/\(escape(key.threadId))/transcript",
+                                          query: Self.transcriptQuery(agentId: key.agentId, cursor: cursor, sessionId: key.sessionId)))
         return try JSONDecoder().decode(TranscriptPage.self, from: data)
     }
 
@@ -183,10 +187,15 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data {
+        try await fetchMedia(TranscriptKey(threadId: threadId, agentId: agentId), uuid: uuid, index: index, source: source)
+    }
+
+    func fetchMedia(_ key: TranscriptKey, uuid: String, index: Int, source: MediaSource) async throws -> Data {
         var query = [URLQueryItem(name: "uuid", value: uuid), URLQueryItem(name: "index", value: String(index)),
                      URLQueryItem(name: "source", value: source.rawValue)]
-        if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
-        var req = try request("v1/threads/\(escape(threadId))/media", query: query)
+        if let agentId = key.agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        if let sessionId = key.sessionId { query.append(URLQueryItem(name: "sessionId", value: sessionId)) }
+        var req = try request("v1/threads/\(escape(key.threadId))/media", query: query)
         req.setValue("image/*", forHTTPHeaderField: "Accept")
         return try await send(req)
     }
@@ -215,6 +224,35 @@ final class LiveDaemonClient: DaemonClient {
 
     func listModels() async throws -> [ClaudeModel] {
         try JSONDecoder().decode(ListModelsResponse.self, from: await send(request("v1/models"))).models
+    }
+
+    func listModels(ofThread threadId: String) async throws -> [ClaudeModel] {
+        let query = [URLQueryItem(name: "threadId", value: threadId)]
+        return try JSONDecoder().decode(ListModelsResponse.self, from: await send(request("v1/models", query: query))).models
+    }
+
+    func capabilities() async throws -> Set<String> {
+        struct Health: Decodable { var capabilities: [String]? }
+        return Set(try JSONDecoder().decode(Health.self, from: await send(request("v1/health"))).capabilities ?? [])
+    }
+
+    func listAgents() async throws -> [AgentInfo] {
+        try JSONDecoder().decode(ListAgentsResponse.self, from: await send(request("v1/agents"))).agents
+    }
+
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview {
+        try JSONDecoder().decode(HandoffPreview.self, from: await send(request(
+            "v1/threads/\(escape(threadId))/handoff", query: [URLQueryItem(name: "to", value: agent)], timeout: Self.slowTimeout)))
+    }
+
+    func handOff(threadId: String, _ body: HandoffRequest) async throws -> CcxThread {
+        try JSONDecoder().decode(UpdateThreadResponse.self, from: await send(request(
+            "v1/threads/\(escape(threadId))/handoff", method: "POST", body: body, timeout: Self.slowTimeout))).thread
+    }
+
+    func undoHandoff(threadId: String) async throws -> CcxThread {
+        try JSONDecoder().decode(UpdateThreadResponse.self, from: await send(request(
+            "v1/threads/\(escape(threadId))/handoff/undo", method: "POST", timeout: Self.slowTimeout))).thread
     }
 
     func setModel(threadId: String, _ body: SetModelRequest) async throws -> SetModelResponse {
@@ -275,8 +313,13 @@ final class LiveDaemonClient: DaemonClient {
 
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
                       groupId: String?) async throws -> CcxThread {
+        try await createThread(projectId: projectId, kind: kind, worktree: worktree, branch: branch, groupId: groupId, agent: nil)
+    }
+
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
+                      groupId: String?, agent: String?) async throws -> CcxThread {
         let body = CreateThreadRequest.make(projectId: projectId, kind: kind, worktree: worktree, branch: branch,
-                                            groupId: groupId)
+                                            groupId: groupId, agent: agent)
         let data = try await send(request("v1/threads", method: "POST", body: body, timeout: Self.slowTimeout))
         return try JSONDecoder().decode(CreateThreadResponse.self, from: data).thread
     }
