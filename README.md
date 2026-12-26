@@ -8,7 +8,7 @@ or crashing a window never kills them.
 > Personal tool, shared as-is. Unofficial, and not affiliated with or endorsed by Anthropic.
 
 <p align="center">
-  <img src="docs/media/hero.png" width="100%" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review and two are working, one of them with two agents and a shell in the background. The open tab shows Claude Code editing a file and running tests, over the blurred desktop.">
+  <img src="docs/media/hero.webp" width="100%" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review and two are working, one of them with two agents and a shell in the background. The open tab shows Claude Code editing a file and running tests, over a wallpaper of a toy racetrack that shows blurred through the terminal.">
 </p>
 
 ### Quit the app. Claude keeps working.
@@ -44,19 +44,19 @@ experimental iPhone app.
 
 ### Workspaces and lanes
 
-<img src="docs/media/workspace-lanes.png" width="100%" alt="A workspace project with two child repositories. Its thread created a git worktree (a lane) on the same branch in each repository. The sidebar lists both lanes under the thread, with dots for uncommitted changes. A shell in one lane, on the right, shows its git status and tests.">
+<img src="docs/media/workspace-lanes.webp" width="100%" alt="A workspace project with two child repositories. Its thread created a git worktree (a lane) on the same branch in each repository. The sidebar lists both lanes under the thread, with dots for uncommitted changes. A shell in one lane, on the right, shows its git status and tests.">
 
 ### Split panes and a terminal drawer
 
-<img src="docs/media/split-and-drawer.png" width="100%" alt="Two panes side by side: Claude on the left and a shell with test results and git status on the right. Below Claude, a terminal drawer runs a dev server, and its tab shows the port chip :5173.">
+<img src="docs/media/split-and-drawer.webp" width="100%" alt="Two panes side by side: Claude on the left and a shell with test results and git status on the right. Below Claude, a terminal drawer runs a dev server, and its tab shows the port chip :5173.">
 
 ### Deleting is never a surprise
 
-<img src="docs/media/delete-sheet.png" width="100%" alt="The delete sheet for a worktree thread. It keeps the worktree folder because it holds an ignored .env.local file that Git can’t restore. It keeps the branch with the folder and confirms that the main folder is not touched.">
+<img src="docs/media/delete-sheet.webp" width="100%" alt="The delete sheet for a worktree thread. It keeps the worktree folder because it holds an ignored .env.local file that Git can’t restore. It keeps the branch with the folder and confirms that the main folder is not touched.">
 
 ### Jump anywhere with ⌘K
 
-<img src="docs/media/palette.png" width="100%" alt="The command palette lists commands with their shortcuts, then recent threads with their icon, project, group and branch.">
+<img src="docs/media/palette.webp" width="100%" alt="The command palette lists commands with their shortcuts, then recent threads with their icon, project, group and branch.">
 
 ### On your iPhone (experimental)
 
@@ -64,10 +64,7 @@ The iPhone app works, but it is no longer actively developed: you build and side
 notifications.
 
 <p>
-<img src="docs/media/ios-threads.png" width="24%" alt="The iPhone app lists a workspace’s threads in coloured groups. Two need input, those Claude works in have a terracotta tile around their icon, and a folded group still shows its waiting thread.">
-<img src="docs/media/ios-chat.png" width="24%" alt="A thread’s chat on the iPhone: Claude’s reply with grouped tool activity, two agents running, and a photo and a log file attached in the composer, which also holds the model, the context ring and Stop.">
-<img src="docs/media/ios-permission.png" width="24%" alt="A permission card on the iPhone shows the change Claude wants to make, with Deny and Allow Once, and how long is left to answer.">
-<img src="docs/media/ios-usage.png" width="24%" alt="The Usage sheet on the iPhone: the 5-hour and weekly limits with reset times, and whether use is ahead of an even pace.">
+<img src="docs/media/ios-screens.webp" width="100%" alt="Four iPhone screens. A workspace’s threads in coloured groups: two need input, and those Claude works in have a terracotta tile around their icon. A thread’s chat: Claude’s reply with grouped tool activity, two agents running, and a photo and a log file attached in the composer. A permission card with the change Claude wants to make, Deny and Allow Once, and how long is left to answer. The Usage sheet with the 5-hour and weekly limits, and whether use is ahead of an even pace.">
 </p>
 
 ## Features
