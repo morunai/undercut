@@ -28,6 +28,8 @@ actor MockDaemonClient: DaemonClient {
         var longTurns = false
         /// Refuses the first handoff, as when the conversation went on meanwhile.
         var refusesHandoff = false
+        /// The agent that takes over asks something in its terminal first, and nobody answers.
+        var asksFirst = false
     }
 
     nonisolated let label = "Mock daemon"
@@ -229,6 +231,7 @@ actor MockDaemonClient: DaemonClient {
     }
 
     func listModels() async throws -> [ClaudeModel] { MockFixture.models }
+    func listModels(ofThread threadId: String) async throws -> [ClaudeModel] { MockFixture.codexModels }
 
     /// Asks before another model, as Claude Code does once there is a conversation.
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
@@ -284,6 +287,12 @@ actor MockDaemonClient: DaemonClient {
         state.transcripts[main] = nil
         let started = thread.patched(["agent": request.to == "claude" ? nil : .string(request.to), "handoff": .object(handoff), "activeSessionId": nil, "unread": nil])
         emit(.threadUpserted(started))
+        if options.asksFirst {
+            let asks = started.patched(["status": .string("needs_input"), "pendingInput": .object([
+                "kind": .string("terminal"), "text": .string("A question before it starts, usually whether you trust this folder"), "since": .number(Double(Date.now.epochMs))])])
+            emit(.threadUpserted(asks))
+            return asks
+        }
         let text = MockFixture.handoffText(from: CodingAgent.product(thread.agent), title: thread.title)
             + (request.note.map { "\n\nThe user adds:\n\($0)" } ?? "")
         handoff["state"] = .string("done")
@@ -305,7 +314,7 @@ actor MockDaemonClient: DaemonClient {
         guard let thread = state.thread(threadId), let handoff = thread.handoff else { throw MockError.unknownThread(threadId) }
         let back = TranscriptKey(threadId: threadId, agentId: nil, sessionId: handoff.sessionID)
         state.transcripts[TranscriptKey(threadId: threadId, agentId: nil)] = state.transcripts[back]
-        let undone = thread.patched(["agent": handoff.from == "claude" ? nil : .string(handoff.from), "handoff": nil, "status": .string("idle"),
+        let undone = thread.patched(["agent": handoff.from == "claude" ? nil : .string(handoff.from), "handoff": nil, "status": .string("idle"), "pendingInput": nil,
                                      "activeSessionId": .string(handoff.sessionID)])
         emit(.threadUpserted(undone))
         return undone

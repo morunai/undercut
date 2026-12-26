@@ -100,6 +100,48 @@ final class OtherAgentUITests: XCTestCase {
         XCTAssertFalse(app.element("thread.agent").exists)
     }
 
+    /// Codex asks whether to trust the folder: its card leads back too, and the conversation with Claude is there again.
+    @MainActor
+    func testAQuestionBeforeItTakesOverLeadsBackToo() {
+        let app = open("thr_limit", codex: "asks")
+        XCTAssertTrue(app.element("chat.handoff.codex").waitForExistence(timeout: 10))
+        app.element("chat.handoff.codex").tap()
+        let confirm = app.element("handoff.confirm")
+        wait(for: confirm, "enabled == true", timeout: 10)
+        confirm.tap()
+        let back = app.element("handoff.undo")
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("pendingInput.text").label.hasSuffix("Once it is answered, Codex takes over."))
+        XCTAssertGreaterThan(back.frame.height, 43.9)
+        sleep(1)
+        screenshot(app, "agent-21-asks-first")
+        app.element("thread.menu").tap()
+        XCTAssertTrue(app.element("thread.handoff.undo").waitForExistence(timeout: 5))
+        sleep(1)
+        screenshot(app, "agent-22-asks-menu")
+        app.element("thread.handoff.undo").tap()
+        XCTAssertTrue(app.element("chat.handoff.codex").waitForExistence(timeout: 5))
+        XCTAssertFalse(app.element("thread.agent").exists)
+        XCTAssertFalse(back.exists)
+    }
+
+    @MainActor
+    func testAllLevelsOfEffortCanBeChosen() {
+        let app = open("thr_codex")
+        XCTAssertTrue(app.element("composer.model").waitForExistence(timeout: 10))
+        app.element("composer.model").tap()
+        let effort = app.element("model.effort")
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
+        sleep(1)
+        screenshot(app, "agent-23-effort")
+        effort.tap()
+        XCTAssertTrue(app.buttons["Persistent"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Low"].exists)
+        screenshot(app, "agent-24-effort-menu")
+        app.buttons["Persistent"].tap()
+        wait(for: effort, "label CONTAINS %@ OR value CONTAINS 'Persistent'", "Persistent", timeout: 5)
+    }
+
     @MainActor
     func testANewThreadCanBeCodex() {
         let app = launch(["-ccxScreen", "threads", "-ccxProject", "prj_storefront"])

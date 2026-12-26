@@ -119,6 +119,11 @@ struct MockFixture: Sendable {
         model("haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers", "claude-haiku-5-5", efforts: []),
     ]
 
+    static let codexModels: [ClaudeModel] = [
+        model("gpt-6.3-astra", "GPT-6.3-Astra", "For the hardest work", "gpt-6.3-astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]),
+        model("gpt-5.5", "GPT-5.5", "For everyday tasks", "gpt-5.5", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]),
+    ]
+
     private static func model(_ id: String, _ name: String, _ description: String, _ modelID: String,
                               efforts: [String] = ["low", "medium", "high", "xhigh", "max"]) -> ClaudeModel {
         ClaudeModel(description: description, efforts: efforts, id: id, modelID: modelID, name: name)

@@ -100,7 +100,7 @@ extension MockFixture {
 
         func line(_ thread: String, _ agent: Bool, ctx: Double) -> Statusline {
             Make.statusline(thread, model: agent ? "GPT-5.5" : "Opus 5.6", ctx: ctx, h5: agent ? nil : 100, d7: agent ? nil : 41, cost: agent ? 0 : 2.1,
-                            updatedAt: ago(5)).patched(agent ? ["costUsd": nil, "agentLimits": .array([
+                            updatedAt: ago(5)).patched(agent ? ["costUsd": nil, "modelId": .string("gpt-5.5"), "agentLimits": .array([
                                 .object(["usedPct": .number(23), "windowMin": .number(300), "resetsAt": .number(Double(ago(-9000)))]),
                                 .object(["usedPct": .number(58), "windowMin": .number(10_080), "resetsAt": .number(Double(ago(-300_000)))]),
                             ])] : [:])

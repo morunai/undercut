@@ -34,8 +34,8 @@ import Foundation
 ///     -ccxMockTranscriptDelay <s>  the mock takes this long to serve a page of a transcript
 ///     -ccxMockDeepTurns YES     `thr_long` has turns of dozens of steps, and answers from one line to several screens
 ///     -ccxMockLongTurns YES     a prompt starts a long turn: many steps, screens of text
-///     -ccxMockCodex ready|old|refuses  the Mac also has Codex: threads of it, a usage limit and handoffs (`old`: it cannot
-///                               start, `refuses`: the first handoff is refused)
+///     -ccxMockCodex ready|old|refuses|asks  the Mac also has Codex: threads of it, a usage limit and handoffs (`old`: it cannot
+///                               start, `refuses`: the first handoff is refused, `asks`: it asks something before it takes over)
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
 /// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the
@@ -133,7 +133,7 @@ struct LaunchOptions: Sendable {
                                         refusesNew: mockNew == "refused",
                                         transcriptDelay: .seconds(transcriptDelay),
                                         longTurns: longTurns,
-                                        refusesHandoff: mockCodex == "refuses"))
+                                        refusesHandoff: mockCodex == "refuses", asksFirst: mockCodex == "asks"))
     }
 
     /// The project the home list starts narrowed to.

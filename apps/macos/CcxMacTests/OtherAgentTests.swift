@@ -248,6 +248,70 @@ final class OtherAgentTests: XCTestCase {
         XCTAssertNil(model.earlierSession(for: thread))
     }
 
+    func testBackWithTheFirstAgentItsConversationIsThereAgain() async throws {
+        for (opened, state) in [(false, "starting"), (true, "starting"), (true, "failed")] {
+            let api = FakeAPI()
+            let page = Fixtures.decode(TranscriptPage.self, ["threadId": "thr_1", "sessionId": "ses_c", "messages": [
+                ["uuid": "c1", "kind": "user", "text": "Fix the cart", "sessionId": "ses_c", "ts": 1]]])
+            api.transcriptPages[nil] = page
+            let store = await model(api: api).store, key = TranscriptKey(threadId: "thr_1", agentId: nil)
+            store.transcriptShown(key)
+            await store.loadTranscript(key)
+            let handoff: [String: Any] = ["from": "claude", "to": "codex", "at": 1, "state": state, "sessionId": "ses_c"]
+            store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(extra: ["agent": "codex", "handoff": handoff]))))
+            XCTAssertTrue(store.feed(key).messages.isEmpty)
+            if opened {
+                // The chat was opened anew while Codex asked something.
+                api.transcriptPages[nil] = Fixtures.decode(TranscriptPage.self, ["threadId": "thr_1", "sessionId": "", "messages": [Any]()])
+                await store.loadTranscript(key)
+                api.transcriptPages[nil] = page
+            }
+            store.apply(.threadUpserted(Fixtures.thread(Self.claudeThread)))
+            try await until { store.feed(key).messages.map(\.uuid) == ["c1"] }
+        }
+    }
+
+    func testWhileTheOtherAgentHasNotGotTheWorkThereIsAWayBackAndNothingIsSent() async {
+        func thread(_ state: String, to: String = "codex", _ more: [String: Any] = [:]) -> CcxThread {
+            let handoff: [String: Any] = ["from": "claude", "to": to, "at": 7, "state": state, "sessionId": "ses_c"]
+            return Fixtures.thread(Fixtures.threadJSON(extra: ["agent": "codex", "handoff": handoff].merging(more) { $1 }))
+        }
+        XCTAssertEqual(["starting", "failed", "done"].map { thread($0).unfinishedHandoff?.from }, ["claude", "claude", nil])
+        XCTAssertNil(thread("failed", to: "claude").unfinishedHandoff, "the first agent has it")
+        let model = await model()
+        for (now, reason) in [
+            (thread("starting"), "Codex is taking over. You can send this in a moment."),
+            (thread("failed"), "Codex didn't get the work. Try the handoff again or go back to Claude first."),
+            (thread("done", ["activeSessionId": "ses_n"]), nil),
+        ] {
+            model.store.apply(.threadUpserted(now))
+            model.showChat(now)
+            XCTAssertEqual(model.chatDraft(for: "thr_1").blockReason(in: model), reason)
+        }
+        let asks = Fixtures.decode(PendingInput.self, ["kind": "terminal", "text": "Usually whether you trust this folder", "since": 1])
+        XCTAssertEqual(asks.beforeHandoff(to: "Codex"), "Usually whether you trust this folder. Once it is answered, Codex takes over.")
+    }
+
+    func testTheNoteOfAHandoffThatDidNotGetThroughIsThereForTheNextTry() async {
+        let api = FakeAPI()
+        api.handoffPreviews = [Self.preview(), Self.preview(), Self.preview()]
+        let handoff: [String: Any] = ["from": "claude", "to": "codex", "at": 1, "state": "starting", "sessionId": "ses_c"]
+        api.handedOver = Fixtures.thread(Fixtures.threadJSON(extra: ["agent": "codex", "handoff": handoff]))
+        let store = await model(api: api).store
+        let first = HandoffDraft(threadId: "thr_1", to: "codex", store: store)
+        await first.load()
+        first.note = "Mind the tests"
+        _ = await first.send()
+        XCTAssertEqual(HandoffDraft(threadId: "thr_1", to: "codex", store: store).note, "Mind the tests")
+        store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(extra: ["agent": "codex", "handoff": handoff.merging(["state": "done"]) { $1 }]))))
+        XCTAssertEqual(HandoffDraft(threadId: "thr_1", to: "codex", store: store).note, "")
+    }
+
+    func testMoreLevelsOfEffortThanFitBesideEachOtherAreAMenu() {
+        XCTAssertTrue(ModelChoice.fitsInARow(["low", "medium", "high", "xhigh", "max"]))
+        XCTAssertFalse(ModelChoice.fitsInARow(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]))
+    }
+
     func testAFailedHandoffIsUndoneBeforeItIsTriedAgain() async throws {
         let handoff: [String: Any] = ["from": "claude", "to": "codex", "at": 7, "state": "failed", "sessionId": "ses_c", "error": "Codex ended before it took over."]
         let api = FakeAPI()

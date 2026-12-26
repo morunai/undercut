@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ccx
 
@@ -192,6 +193,49 @@ struct OtherAgentTests {
         // Back again: Claude's conversation is loaded anew.
         store.apply(.threadUpserted(thread))
         try await until { !store.feed(key).messages.isEmpty }
+    }
+
+    /// Whatever the chat did meanwhile: stayed, was opened anew, or was left and is opened later.
+    @Test(arguments: ["stays", "opened anew", "left"]) func backWithTheFirstAgentItsConversationIsThereAgain(_ how: String) async throws {
+        let (store, _) = try await store()
+        let key = TranscriptKey(threadId: C.limit, agentId: nil)
+        store.feedShown(key)
+        await store.loadTranscript(key)
+        let held = store.feed(key).messages.map(\.uuid)
+        let thread = try #require(store.state.thread(C.limit)), session = try #require(thread.activeSessionID)
+        store.apply(.threadUpserted(thread.patched(["agent": .string("codex"), "activeSessionId": nil, "handoff": .object([
+            "from": .string("claude"), "to": .string("codex"), "at": .number(1), "state": .string("starting"), "sessionId": .string(session)])])))
+        #expect(store.feed(key).messages.isEmpty)
+        if how != "stays" {
+            // The mock has the conversation still: what Codex has is nothing.
+            await store.loadTranscript(key)
+            store.feed(key).reset()
+        }
+        if how == "left" { store.feedHidden(key) }
+        store.apply(.threadUpserted(thread))
+        if how == "left" {
+            store.feedShown(key)
+            await store.loadTranscript(key)
+        }
+        try await until { store.feed(key).messages.map(\.uuid) == held }
+    }
+
+    @Test func whileTheOtherAgentHasNotGotTheWorkNothingIsSent() async throws {
+        let (store, _) = try await store()
+        let failed = try #require(store.state.thread(C.failed)), done = try #require(store.state.thread(C.handed))
+        func block(_ t: CcxThread) -> String? { SendBlock.reason(t, offline: false, permission: false) }
+        #expect(block(failed) == "Codex didn't get the work. Try the handoff again or go back to Claude first.")
+        #expect(block(done) == nil)
+        #expect(failed.unfinishedHandoff?.from == "claude")
+        #expect(done.unfinishedHandoff == nil)
+        let handoff: JSONValue = .object(["from": .string("claude"), "to": .string("codex"), "at": .number(1), "state": .string("starting"), "sessionId": .string("s")])
+        #expect(block(failed.patched(["handoff": handoff])) == "Codex is taking over. You can send this in a moment.")
+        #expect(block(failed.patched(["handoff": handoff, "agent": nil])) == nil, "still with Claude")
+    }
+
+    @Test func aCardShowsTheTimeOnlyWhenItRunsOut() {
+        #expect(Answer<EmptyView>.note(left: 86_398) == "You can also answer in the terminal.")
+        #expect(Answer<EmptyView>.note(left: 581) == "9:41 left to answer here. The terminal can answer too.")
     }
 
     @Test func aFailedHandoffIsUndoneBeforeItIsTriedAgain() async throws {
