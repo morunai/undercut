@@ -81,7 +81,8 @@ private struct QuestionBanner: View {
 
     var body: some View {
         let more = questions.count > 1 ? " (+\(questions.count - 1) more)" : ""
-        Banner(symbol: ask.symbol, tint: .ccxStatusNeedsInputDot, title: ask.title,
+        let agent = model.store.thread(request.threadID)?.agentName ?? CodingAgent.name(nil)
+        Banner(symbol: ask.symbol, tint: .ccxStatusNeedsInputDot, title: ask.title(agent: agent),
                detail: (questions.first?.text ?? "") + more, onDetail: { reading = true }) {
             button(takesAnswers: model.daemon.supports("permission.answers"))
         }
