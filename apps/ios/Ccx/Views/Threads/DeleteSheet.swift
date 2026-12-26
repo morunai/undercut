@@ -116,7 +116,7 @@ struct DeleteSheet: View {
 
     @ViewBuilder
     private func threadBody(_ preview: ThreadDeletePreview, _ plan: DeletePlan, _ choices: DeleteChoices) -> some View {
-        Text(choices.summary(stops: DeletePlan.stopParts(preview), removeFolder: removeFolder, deleteBranch: deleteBranch))
+        Text(choices.summary(stops: DeletePlan.stopParts(preview, agent: store.state.thread(preview.threadID)?.agent), removeFolder: removeFolder, deleteBranch: deleteBranch))
             .font(.body)
             .foregroundStyle(Color.ccxTextPrimary)
             .fixedSize(horizontal: false, vertical: true)
@@ -297,14 +297,14 @@ struct DeleteSheet: View {
                 let preview = try await store.threadDeletePreview(id)
                 let titles = Dictionary(store.state.threads.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
                 let repo = store.state.thread(id).flatMap { store.state.project($0.projectID)?.repoPath }
-                let plan = DeletePlan.thread(preview, repoPath: repo, titles: titles)
+                let plan = DeletePlan.thread(preview, repoPath: repo, titles: titles, agent: store.state.thread(id)?.agent)
                 let choices = DeleteChoices.from(preview)
                 removeFolder = choices.folder?.defaultOn ?? false
                 deleteBranch = choices.branch?.defaultOn ?? false
                 phase = .thread(preview, plan, choices)
             case .project(let id, _):
                 let preview = try await store.projectDeletePreview(id)
-                phase = .project(preview, DeletePlan.project(preview))
+                phase = .project(preview, DeletePlan.project(preview, agent: { store.state.thread($0)?.agent }))
             case .group:
                 break
             }

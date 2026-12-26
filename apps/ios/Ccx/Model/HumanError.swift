@@ -156,20 +156,20 @@ struct ExitState: Equatable {
                                  buttonTitle: "Restart Shell", symbol: "arrow.clockwise", action: .reopen)
             case .claude where t.resumable == true:
                 let terminal = t.kind == .terminal
-                let resume = t.activeSessionID.map { "claude --resume \($0)" } ?? "claude --continue"
-                return ExitState(title: "Claude ended",
+                let resume = t.activeSessionID.flatMap { CodingAgent.resumeCommand(t.agent, session: $0) } ?? "claude --continue"
+                return ExitState(title: "\(t.agentName) ended",
                                  message: terminal
                                     ? "You're back at the shell. The conversation is saved; resuming picks it up where it stopped."
                                     : "The conversation is saved. Resuming picks it up where it stopped.",
                                  buttonTitle: "Resume Conversation", symbol: "play.fill",
                                  action: terminal ? .type(resume) : .reopen)
             case .claude:
-                var why = "Claude stopped before the conversation started"
+                var why = "\(t.agentName) stopped before the conversation started"
                 if let reason = last.reason, !reason.isEmpty, !reason.contains("_") { why += ": \(reason)" }
                 else if let code = last.code, code != 0 { why += " (code \(code))" }
-                return ExitState(title: "Claude didn't start",
+                return ExitState(title: "\(t.agentName) didn't start",
                                  message: HumanError.sentence(why) + " Nothing was lost; try again.",
-                                 buttonTitle: "Retry Claude", symbol: "arrow.clockwise",
+                                 buttonTitle: "Retry \(t.agentName)", symbol: "arrow.clockwise",
                                  action: t.kind == .terminal ? .type("claude") : .reopen)
             }
         }
@@ -180,7 +180,7 @@ struct ExitState: Equatable {
                              message: "Restarting opens a new shell in the same folder.",
                              buttonTitle: "Restart Shell", symbol: "arrow.clockwise", action: .reopen)
         }
-        return ExitState(title: "Claude exited\(t.exitCode.map { " (code \($0))" } ?? "")",
+        return ExitState(title: "\(t.agentName) exited\(t.exitCode.map { " (code \($0))" } ?? "")",
                          message: "Sending a message starts it again, or resume now.",
                          buttonTitle: "Resume", symbol: "play.fill", action: .reopen)
     }

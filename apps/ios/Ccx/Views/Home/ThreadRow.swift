@@ -34,7 +34,15 @@ struct ThreadRow: View {
                             .foregroundStyle(t.status == .done && t.unread == nil ? Color.ccxTextSecondary : Color.ccxTextPrimary)
                             .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        RowTime(thread: t, activity: activity)
+                        if let agent = t.otherAgent {
+                            // Beside the time, where a long title does not push it out of sight.
+                            HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s6) {
+                                AgentMark(agent: agent)
+                                RowTime(thread: t, activity: activity)
+                            }
+                        } else {
+                            RowTime(thread: t, activity: activity)
+                        }
                     }
                     if ThreadSections.needsYou(t), let asked = ThreadRequest(t, permission: store.state.pendingPermission(forThread: id)) {
                         RequestPreview(asked: asked)
@@ -45,7 +53,7 @@ struct ThreadRow: View {
                     if said != nil || badged {
                         line {
                             if t.status == .working, !ThreadSections.needsYou(t), !store.isOffline {
-                                ClaudeSpark(size: 13)
+                                WorkingMark(agent: t.otherAgent, size: 13)
                                     .padding(.trailing, -CCXSpace.s2)
                                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1.5 }
                             }
@@ -134,7 +142,7 @@ struct ThreadRow: View {
     /// The last line of a reply nobody read yet, of a thread at rest.
     static func news(_ t: CcxThread) -> String? {
         guard [.idle, .done, .dormant].contains(t.status), let text = t.unread?.text, !text.isEmpty else { return nil }
-        return t.unread?.failed == true ? ChatError.notice(text) : text
+        return t.unread?.failed == true ? ChatError.notice(text, agent: t.agentName) : text
     }
 
     /// What needs saying about its status (patterns §1.2); nil at rest: the branch says more.
