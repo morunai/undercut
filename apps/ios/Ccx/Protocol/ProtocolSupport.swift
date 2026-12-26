@@ -386,8 +386,8 @@ extension StateSnapshot {
     static func make(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest],
                      projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline],
                      threads: [Thread], terminals: [AuxTerminal]? = nil, groups: [ThreadGroup]? = nil,
-                     pullRequests: [ThreadPullRequests]? = nil) -> StateSnapshot {
-        StateSnapshot(activities: activities, agents: agents, groups: groups, lanes: lanes, permissions: permissions,
+                     pullRequests: [ThreadPullRequests]? = nil, availableAgents: [AgentInfo]? = nil) -> StateSnapshot {
+        StateSnapshot(activities: activities, agents: agents, availableAgents: availableAgents, groups: groups, lanes: lanes, permissions: permissions,
                       projects: projects, pullRequests: pullRequests, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
                       terminals: terminals, threads: threads, worktrees: nil)
     }

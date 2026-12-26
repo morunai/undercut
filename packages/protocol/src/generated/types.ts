@@ -536,6 +536,13 @@ export type Thread = {
      */
     activeSessionId?: string;
     /**
+     * The coding agent in this thread's terminal: an AgentInfo.id (`claude`, `codex`). Absent =
+     * `claude`. A plain string, not an enum: an app must open a state with an agent it does not
+     * know. Wire values that say `claude` for the process in the tab (`lastExit.what`,
+     * `claudeRunning`, …) mean this agent.
+     */
+    agent?: string;
+    /**
      * The folder-trust dialog is on screen (ADR 0001 D30). Never auto-accepted; the human
      * answers with POST /v1/threads/:id/trust (Q12). Absent = false.
      */
@@ -597,6 +604,10 @@ export type Thread = {
      * another puts it in that tree's group).
      */
     groupId?: string;
+    /**
+     * The last handoff of this thread from one agent to another. Absent: never handed over.
+     */
+    handoff?: ThreadHandoff;
     /**
      * The icon chosen for this thread. Absent: apps derive one from its title and branch.
      */
@@ -737,6 +748,42 @@ export type Thread = {
      * workspace threads (no ccx worktree, ADR 0003); unmanaged threads record the session cwd.
      */
     worktreePath?: string;
+}
+
+/**
+ * The last handoff of this thread from one agent to another. Absent: never handed over.
+ *
+ * A thread's work given to another agent, in the same tab and folder (POST
+ * /v1/threads/:id/handoff).
+ */
+export type ThreadHandoff = {
+    /**
+     * When the first agent was stopped for it (epoch ms).
+     */
+    at: number;
+    /**
+     * `failed`: one sentence to show.
+     */
+    error?: string;
+    /**
+     * AgentInfo.id of the agent that had the thread.
+     */
+    from: string;
+    /**
+     * The session of `from` that was handed over: what undo resumes, and the earlier
+     * conversation (GET …/transcript?sessionId=).
+     */
+    sessionId: string;
+    /**
+     * `starting`: the new agent starts and has not taken the text yet (it may ask something in
+     * its terminal first). `done`: it has. `failed`: it ended before that, or the handoff was
+     * undone after a restart; see `error`. Show a value you do not know as `done`.
+     */
+    state: string;
+    /**
+     * AgentInfo.id of the agent that takes over.
+     */
+    to: string;
 }
 
 /**
@@ -1189,11 +1236,15 @@ export type SessionStartedEventPayload = {
 }
 
 /**
- * One Claude Code session (one .jsonl transcript) belonging to a thread. A thread spans
- * several sessions through /clear, compaction and forks. Timestamps are Unix epoch
- * milliseconds.
+ * One session of a coding agent (one .jsonl transcript) belonging to a thread. A thread
+ * spans several sessions through /clear, compaction, forks and handoffs. Timestamps are
+ * Unix epoch milliseconds.
  */
 export type Session = {
+    /**
+     * AgentInfo.id of the agent whose session it is. Absent = `claude`.
+     */
+    agent?: string;
     /**
      * Working directory from the hook payload or the jsonl `cwd` (never decoded from the
      * project dir name, D2).
@@ -1213,11 +1264,16 @@ export type Session = {
      */
     forkPointMessageUuid?: string;
     /**
+     * Session of another agent whose work was handed over to this one. The same thread's; show
+     * the divider between the two before this session's first message.
+     */
+    handoffFrom?: string;
+    /**
      * Its transcript has at least one user or assistant message (it can be resumed or forked).
      */
     hasMessages?: boolean;
     /**
-     * Claude session_id.
+     * The agent's own session id (Claude Code's session_id, Codex's thread id).
      */
     id: string;
     /**
@@ -1460,6 +1516,11 @@ export type StatuslineEventPayload = {
  */
 export type Statusline = {
     /**
+     * Usage limits of an agent other than Claude (Thread.agent). Never in limit5hPct /
+     * limit7dPct, which clients take over all threads as the Claude account's.
+     */
+    agentLimits?: AgentLimit[];
+    /**
      * 0..100
      */
     contextPct?:    number;
@@ -1501,6 +1562,25 @@ export type Statusline = {
      * Unix epoch milliseconds.
      */
     updatedAt: number;
+}
+
+/**
+ * One usage window of the agent's account.
+ */
+export type AgentLimit = {
+    /**
+     * Epoch ms the window resets.
+     */
+    resetsAt?: number;
+    /**
+     * 0..100
+     */
+    usedPct: number;
+    /**
+     * Length of the window in minutes: 300 = 5 hours, 10080 = a week. Name a window by this,
+     * never by its place in the list.
+     */
+    windowMin: number;
 }
 
 /**
@@ -2825,6 +2905,11 @@ export type StateSnapshot = {
     activities?: ThreadActivity[];
     agents:      Agent[];
     /**
+     * The coding agents this Mac knows (also GET /v1/agents); `agents` above are subagents.
+     * Absent from daemons that only know Claude Code.
+     */
+    availableAgents?: AgentInfo[];
+    /**
      * Thread groups of every project (ordered by project, then `order`). Absent from daemons
      * without the `groups` capability.
      */
@@ -2867,6 +2952,39 @@ export type StateSnapshot = {
      * the `worktrees` capability.
      */
     worktrees?: ProjectWorktree[];
+}
+
+/**
+ * A coding agent a thread can run (Thread.agent).
+ */
+export type AgentInfo = {
+    /**
+     * What its threads can do: `chat`, `prompt`, `interrupt`, `approvals`, `questions`, `plan`,
+     * `fork`, `handoff`, `model`, `titleSync`, `viewAgent`, `agents` (a list of subagents),
+     * `takeover`, `outsideSessions`, `trustButton`, `skipPermissions`. Hide what is missing;
+     * ask for the feature, never for the agent's id.
+     */
+    features: string[];
+    /**
+     * `claude`, `codex`.
+     */
+    id: string;
+    /**
+     * Name to show: `Claude`, `Codex`.
+     */
+    name: string;
+    /**
+     * A thread can start with it now. false: see `reason`.
+     */
+    ready: boolean;
+    /**
+     * Why it is not ready, one sentence to show.
+     */
+    reason?: string;
+    /**
+     * Installed version. Absent: not installed, or it did not say.
+     */
+    version?: string;
 }
 
 /**
@@ -3367,6 +3485,13 @@ export type JobAccepted = {
  */
 export type CreateThreadRequest = {
     /**
+     * AgentInfo.id of the agent to start (default `claude`; 400 for one the daemon does not
+     * know, 409 with a sentence to show when it is not ready). Not with kind `terminal`. Send
+     * it only for another agent than Claude, to daemons with that agent's capability
+     * (`agents.codex`): older ones refuse the key.
+     */
+    agent?: string;
+    /**
      * Ref the new branch starts from (default: the project folder's HEAD; with `fetch`:
      * `origin/<default branch>`). Not with `useExistingBranch`.
      */
@@ -3844,8 +3969,98 @@ export type ListWorktreesResponse = {
 }
 
 /**
+ * GET /v1/agents: the same list as StateSnapshot.availableAgents, looked up again now.
+ */
+export type ListAgentsResponse = {
+    agents: AgentInfo[];
+}
+
+/**
+ * GET /v1/threads/:id/handoff (capability `thread.handoff`): what handing the thread over
+ * would send, for the user to read first. Changes nothing.
+ */
+export type HandoffPreview = {
+    /**
+     * Identifies the conversation this text was made from; send it back in HandoffRequest.
+     */
+    digest: string;
+    /**
+     * AgentInfo.id of the agent that has the thread.
+     */
+    from: string;
+    /**
+     * The company the text goes to (`OpenAI`, `Anthropic`): "This text will be sent to …".
+     */
+    recipient: string;
+    /**
+     * Passwords, keys and tokens replaced by `[removed]`. A best effort: say so.
+     */
+    removedSecrets: number;
+    /**
+     * The other agent continues its earlier session of this thread, and `text` holds only what
+     * happened since. Absent = false: it starts a new one.
+     */
+    resumes?: boolean;
+    /**
+     * Exactly the text that is sent. Only HandoffRequest.note is added to it, and what the
+     * agent still writes until it is stopped.
+     */
+    text:     string;
+    threadId: string;
+    /**
+     * AgentInfo.id of the agent that would take over.
+     */
+    to:       string;
+    warnings: HandoffWarning[];
+}
+
+/**
+ * Something to know before a handoff. None of them stops it.
+ */
+export type HandoffWarning = {
+    /**
+     * `working`: the agent is in the middle of a turn (HandoffRequest.stopWork is needed).
+     * `background`: it has background jobs, which may stop. `sameFolder`: another thread works
+     * in this folder. `limit`: the other agent's usage limit is reached. `incomplete`: the end
+     * of the conversation may be missing. Show `text` for one you do not know.
+     */
+    kind: string;
+    /**
+     * One sentence to show.
+     */
+    text: string;
+}
+
+/**
+ * POST /v1/threads/:id/handoff: stop the thread's agent and let another one go on in the
+ * same tab and folder. Only on the user's own request, each time. Answers
+ * UpdateThreadResponse with Thread.handoff `starting`; again for a thread that is already
+ * with `to`. 409 with a sentence to show when it cannot, and nothing was stopped then.
+ */
+export type HandoffRequest = {
+    /**
+     * HandoffPreview.digest of the text the user saw. 409 when the conversation is another one
+     * now: show the new preview.
+     */
+    digest: string;
+    /**
+     * What the user adds for the other agent; at most 4 KB of UTF-8.
+     */
+    note?: string;
+    /**
+     * Stop the turn that is running. Without it a thread that is working answers 409.
+     */
+    stopWork?: boolean;
+    /**
+     * AgentInfo.id.
+     */
+    to: string;
+}
+
+/**
  * GET /v1/models (capability `thread.model`): the models Claude Code offers this account,
- * in its order.
+ * in its order; with `?threadId=` those of that thread's agent (409 while a Codex thread is
+ * not running).
  */
 export type ListModelsResponse = {
     models: ClaudeModel[];

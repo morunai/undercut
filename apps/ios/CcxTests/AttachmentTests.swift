@@ -143,7 +143,7 @@ final class UploadStub: URLProtocol, @unchecked Sendable {
 @Suite("Usage sheet figures")
 struct UsageFigureTests {
     private func line(ctx: Double?, tokens: Int?, raw: [String: JSONValue] = [:]) -> Statusline {
-        Statusline(contextPct: ctx, contextTokens: tokens, costUsd: nil, effort: nil, limit5HPct: nil, limit5HResetsAt: nil,
+        Statusline(agentLimits: nil, contextPct: ctx, contextTokens: tokens, costUsd: nil, effort: nil, limit5HPct: nil, limit5HResetsAt: nil,
                    limit7DPct: nil, limit7DResetsAt: nil, model: nil, modelID: nil, raw: raw.jsonAny, threadID: "t", updatedAt: 0)
     }
 

@@ -18,6 +18,8 @@ import type {
   ForkThreadRequest,
   ForkThreadResponse,
   GroupResponse,
+  HandoffPreview,
+  HandoffRequest,
   HealthResponse,
   HistorySearchResponse,
   HookEventName,
@@ -26,6 +28,7 @@ import type {
   Job,
   JobAccepted,
   LaneShellResponse,
+  ListAgentsResponse,
   ListBranchesResponse,
   ListDevicesResponse,
   ListGroupsResponse,
@@ -200,6 +203,12 @@ export const UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 /** Uploads are removed this many days after they were saved. */
 export const UPLOAD_KEEP_DAYS = 7;
 
+/** GET /v1/models query parameter: the models of this thread's agent (absent: Claude Code's). */
+export const MODEL_PARAMS = { threadId: "threadId" } as const;
+
+/** GET /v1/threads/:id/handoff query parameter: AgentInfo.id of the agent that would take over (required). */
+export const HANDOFF_PARAMS = { to: "to" } as const;
+
 /** GET /v1/lanes query parameters (both optional, combined with AND). */
 export const LANE_PARAMS = { threadId: "threadId", projectId: "projectId" } as const;
 
@@ -369,7 +378,15 @@ export const ROUTES = {
   interruptThread: { method: "POST", path: "/v1/threads/:id/interrupt" },
   /** Switch the terminal to one of Claude's running agents, or back (ViewAgentRequest). 409 when it cannot get there. */
   viewAgent: { method: "POST", path: "/v1/threads/:id/view-agent" },
-  /** The models and effort levels Claude Code offers. */
+  /** The coding agents a thread can run, and whether each is ready (also StateSnapshot.availableAgents). */
+  agents: { method: "GET", path: "/v1/agents" },
+  /** What a handoff to another agent would send. Query: HANDOFF_PARAMS. */
+  handoffPreview: { method: "GET", path: "/v1/threads/:id/handoff" },
+  /** Give the thread to another agent. For the user only: 403 for an agent's own tools (X-Ccx-Thread-Id). */
+  handoff: { method: "POST", path: "/v1/threads/:id/handoff" },
+  /** Back to the agent and session the thread was handed over from (Thread.handoff). For the user only. */
+  undoHandoff: { method: "POST", path: "/v1/threads/:id/handoff/undo" },
+  /** The models and effort levels Claude Code, or a thread's agent, offers. Query: MODEL_PARAMS. */
   models: { method: "GET", path: "/v1/models" },
   /** Model and effort of the running session. */
   setModel: { method: "POST", path: "/v1/threads/:id/model" },
@@ -485,6 +502,10 @@ export interface RouteBodies {
   prompt: { request: PromptRequest; response: PromptResponse };
   interruptThread: { request: undefined; response: OkResponse };
   viewAgent: { request: ViewAgentRequest; response: OkResponse };
+  agents: { request: undefined; response: ListAgentsResponse };
+  handoffPreview: { request: undefined; response: HandoffPreview };
+  handoff: { request: HandoffRequest; response: UpdateThreadResponse };
+  undoHandoff: { request: undefined; response: UpdateThreadResponse };
   models: { request: undefined; response: ListModelsResponse };
   setModel: { request: SetModelRequest; response: SetModelResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };

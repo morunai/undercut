@@ -1,14 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Session",
-  "description": "One Claude Code session (one .jsonl transcript) belonging to a thread. A thread spans several sessions through /clear, compaction and forks. Timestamps are Unix epoch milliseconds.",
+  "description": "One session of a coding agent (one .jsonl transcript) belonging to a thread. A thread spans several sessions through /clear, compaction, forks and handoffs. Timestamps are Unix epoch milliseconds.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "threadId", "transcriptPath", "cwd", "startedAt", "source"],
   "properties": {
     "id": {
       "type": "string",
-      "description": "Claude session_id."
+      "description": "The agent's own session id (Claude Code's session_id, Codex's thread id)."
+    },
+    "agent": {
+      "type": "string",
+      "description": "AgentInfo.id of the agent whose session it is. Absent = `claude`."
+    },
+    "handoffFrom": {
+      "type": "string",
+      "description": "Session of another agent whose work was handed over to this one. The same thread's; show the divider between the two before this session's first message."
     },
     "threadId": {
       "type": "string"

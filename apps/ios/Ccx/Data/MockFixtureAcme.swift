@@ -90,7 +90,7 @@ extension MockFixture {
         state.threads += threads
 
         state.sessions += threads.filter { $0.kind != .terminal }.map { t in
-            Session(cwd: root, endedAt: nil, endReason: nil, forkPointMessageUUID: t.forkPointMessageUUID, hasMessages: true,
+            Session(agent: nil, cwd: root, endedAt: nil, endReason: nil, forkPointMessageUUID: t.forkPointMessageUUID, handoffFrom: nil, hasMessages: true,
                     id: t.activeSessionID ?? "ses_\(t.id)", parentCandidates: nil,
                     parentSessionID: t.parentThreadID.map { "ses_\($0)" }, parentVia: t.parentThreadID.map { _ in .fork },
                     source: t.kind == .fork ? .fork : .startup, startedAt: t.createdAt, threadID: t.id,

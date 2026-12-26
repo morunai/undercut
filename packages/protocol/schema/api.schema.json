@@ -842,6 +842,12 @@
           "$ref": "#/$defs/NewThreadKind",
           "description": "Default `task`."
         },
+        "agent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "AgentInfo.id of the agent to start (default `claude`; 400 for one the daemon does not know, 409 with a sentence to show when it is not ready). Not with kind `terminal`. Send it only for another agent than Claude, to daemons with that agent's capability (`agents.codex`): older ones refuse the key."
+        },
         "branch": {
           "type": "string",
           "description": "New branch for the worktree (validated with `git check-ref-format --branch`; 409 when it already exists). Default: `<CCX_BRANCH_PREFIX><title slug>` (no prefix unless configured), numbered when taken. With `useExistingBranch`: the existing local branch (`feature-x`) or remote-tracking branch (`origin/feature-x`) to check out.",
@@ -1665,9 +1671,118 @@
         }
       }
     },
+    "ListAgentsResponse": {
+      "title": "ListAgentsResponse",
+      "description": "GET /v1/agents: the same list as StateSnapshot.availableAgents, looked up again now.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agents"],
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "state.schema.json#/$defs/AgentInfo"
+          }
+        }
+      }
+    },
+    "HandoffWarning": {
+      "title": "HandoffWarning",
+      "description": "Something to know before a handoff. None of them stops it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "`working`: the agent is in the middle of a turn (HandoffRequest.stopWork is needed). `background`: it has background jobs, which may stop. `sameFolder`: another thread works in this folder. `limit`: the other agent's usage limit is reached. `incomplete`: the end of the conversation may be missing. Show `text` for one you do not know."
+        },
+        "text": {
+          "type": "string",
+          "description": "One sentence to show."
+        }
+      }
+    },
+    "HandoffPreview": {
+      "title": "HandoffPreview",
+      "description": "GET /v1/threads/:id/handoff (capability `thread.handoff`): what handing the thread over would send, for the user to read first. Changes nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "from", "to", "recipient", "text", "digest", "removedSecrets", "warnings"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string",
+          "description": "AgentInfo.id of the agent that has the thread."
+        },
+        "to": {
+          "type": "string",
+          "description": "AgentInfo.id of the agent that would take over."
+        },
+        "recipient": {
+          "type": "string",
+          "description": "The company the text goes to (`OpenAI`, `Anthropic`): \"This text will be sent to …\"."
+        },
+        "text": {
+          "type": "string",
+          "description": "Exactly the text that is sent. Only HandoffRequest.note is added to it, and what the agent still writes until it is stopped."
+        },
+        "digest": {
+          "type": "string",
+          "description": "Identifies the conversation this text was made from; send it back in HandoffRequest."
+        },
+        "removedSecrets": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Passwords, keys and tokens replaced by `[removed]`. A best effort: say so."
+        },
+        "resumes": {
+          "type": "boolean",
+          "description": "The other agent continues its earlier session of this thread, and `text` holds only what happened since. Absent = false: it starts a new one."
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HandoffWarning"
+          }
+        }
+      }
+    },
+    "HandoffRequest": {
+      "title": "HandoffRequest",
+      "description": "POST /v1/threads/:id/handoff: stop the thread's agent and let another one go on in the same tab and folder. Only on the user's own request, each time. Answers UpdateThreadResponse with Thread.handoff `starting`; again for a thread that is already with `to`. 409 with a sentence to show when it cannot, and nothing was stopped then.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["to", "digest"],
+      "properties": {
+        "to": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "AgentInfo.id."
+        },
+        "digest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "HandoffPreview.digest of the text the user saw. 409 when the conversation is another one now: show the new preview."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "What the user adds for the other agent; at most 4 KB of UTF-8."
+        },
+        "stopWork": {
+          "type": "boolean",
+          "description": "Stop the turn that is running. Without it a thread that is working answers 409."
+        }
+      }
+    },
     "ListModelsResponse": {
       "title": "ListModelsResponse",
-      "description": "GET /v1/models (capability `thread.model`): the models Claude Code offers this account, in its order.",
+      "description": "GET /v1/models (capability `thread.model`): the models Claude Code offers this account, in its order; with `?threadId=` those of that thread's agent (409 while a Codex thread is not running).",
       "type": "object",
       "additionalProperties": false,
       "required": ["models"],

@@ -89,12 +89,55 @@
         "$ref": "thread.schema.json#/$defs/ThreadPullRequests"
       }
     },
+    "availableAgents": {
+      "type": "array",
+      "description": "The coding agents this Mac knows (also GET /v1/agents); `agents` above are subagents. Absent from daemons that only know Claude Code.",
+      "items": {
+        "$ref": "#/$defs/AgentInfo"
+      }
+    },
     "recovery": {
       "$ref": "#/$defs/RecoveryInfo",
       "description": "The last recovery of this daemon run (at start-up, or after the tmux server was lost): what stopped and which conversations can be resumed. Absent when nothing needed recovering."
     }
   },
   "$defs": {
+    "AgentInfo": {
+      "title": "AgentInfo",
+      "description": "A coding agent a thread can run (Thread.agent).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "ready", "features"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "`claude`, `codex`."
+        },
+        "name": {
+          "type": "string",
+          "description": "Name to show: `Claude`, `Codex`."
+        },
+        "ready": {
+          "type": "boolean",
+          "description": "A thread can start with it now. false: see `reason`."
+        },
+        "version": {
+          "type": "string",
+          "description": "Installed version. Absent: not installed, or it did not say."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why it is not ready, one sentence to show."
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What its threads can do: `chat`, `prompt`, `interrupt`, `approvals`, `questions`, `plan`, `fork`, `handoff`, `model`, `titleSync`, `viewAgent`, `agents` (a list of subagents), `takeover`, `outsideSessions`, `trustButton`, `skipPermissions`. Hide what is missing; ask for the feature, never for the agent's id."
+        }
+      }
+    },
     "RecoveryProcess": {
       "title": "RecoveryProcess",
       "type": "string",

@@ -28,6 +28,8 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `thread.viewAgent` | `POST /v1/threads/:id/view-agent` `{"agentId"?}`: the terminal shows that running subagent, or Claude itself without one; 409 when it cannot get there |
 | `thread.changes` | `GET /v1/threads/:id/changes` (§17) |
 | `thread.model` | `GET /v1/models`, `POST /v1/threads/:id/model`, `Statusline.modelId` and `effort` ("Model and effort") |
+| `agents.codex` | threads that run Codex: `Thread.agent`, `CreateThreadRequest.agent`, `GET /v1/agents` ("Threads of another agent") |
+| `thread.handoff` | give a thread to another agent: `GET` and `POST /v1/threads/:id/handoff`, `…/undo` ("Handoff") |
 
 ---
 
@@ -1888,3 +1890,29 @@ question to its answer, which is the label of the chosen option, several joined 
   with 403 and the error code `peer_forbidden`, before any route. A phone can say "signed in to Tailscale with a
   different account" instead of "That code didn't match". An older daemon sends `forbidden`; an older iPhone app, which
   cannot decode the new code, treats it as any 403, as before.
+
+## Threads of another agent (capability `agents.codex`)
+
+- `Thread.agent` and `Session.agent` name the coding agent (`codex`). Absent means Claude Code. They are plain strings:
+  show an agent you do not know by its id.
+- `StateSnapshot.availableAgents` and `GET /v1/agents` list the agents this Mac knows: `ready`, and if not the `reason` as a
+  sentence. (`StateSnapshot.agents` is, as before, the list of subagents.)
+- `features` says what an agent's threads can do. Hide what is missing, and ask for the feature, never for the id.
+- `POST /v1/threads { "agent": "codex" }` starts one. Leave the key out for Claude: older daemons refuse it.
+- `Statusline.agentLimits` holds the usage windows of the other agent, named by their length in minutes. They never appear
+  in `limit5hPct` and `limit7dPct`, which are the Claude account's.
+- Fields that say `claude` for the process in the tab (`lastExit.what`, `claudeRunning`, `icon.setBy`, …) keep that value and
+  mean the thread's agent.
+- `GET /v1/models?threadId=` lists the models of that thread's agent.
+- Older apps show such a thread as an ordinary one that says "Claude".
+
+## Handoff (capability `thread.handoff`)
+
+- `GET /v1/threads/:id/handoff?to=codex` answers the text that would be sent, to which company, how many secrets were
+  removed, and warnings. It changes nothing. Show the text before you ask.
+- `POST /v1/threads/:id/handoff { "to", "digest", "note"?, "stopWork"? }` stops the agent and starts the other one in the same
+  tab. `digest` is the preview's. A repeated call for a thread that is already there gets the same answer.
+- `Thread.handoff.state` goes from `starting` to `done` or `failed`. `POST …/handoff/undo` goes back to the agent and the
+  session before it. No session is ever deleted: the earlier conversation is `GET …/transcript?sessionId=` with
+  `handoff.sessionId`, and `Session.handoffFrom` says where the divider goes.
+- For the user only: an agent's own tools get 403.

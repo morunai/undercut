@@ -6,7 +6,7 @@ import XCTest
 final class UsageMetersTests: XCTestCase {
     private func line(_ thread: String, at ms: Int, h5: Double? = nil, h5Reset: Int? = nil, d7: Double? = nil,
                       d7Reset: Int? = nil) -> Statusline {
-        Statusline(contextPct: nil, contextTokens: nil, costUsd: nil, effort: nil, limit5HPct: h5, limit5HResetsAt: h5Reset,
+        Statusline(agentLimits: nil, contextPct: nil, contextTokens: nil, costUsd: nil, effort: nil, limit5HPct: h5, limit5HResetsAt: h5Reset,
                    limit7DPct: d7, limit7DResetsAt: d7Reset, model: nil, modelID: nil, raw: [:], threadID: thread, updatedAt: ms)
     }
 

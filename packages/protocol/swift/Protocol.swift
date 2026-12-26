@@ -75,6 +75,10 @@
 //   let moveWorktreeResponse = try? JSONDecoder().decode(MoveWorktreeResponse.self, from: jsonData)
 //   let listWorktreesResponse = try? JSONDecoder().decode(ListWorktreesResponse.self, from: jsonData)
 //   let claudeModel = try? JSONDecoder().decode(ClaudeModel.self, from: jsonData)
+//   let listAgentsResponse = try? JSONDecoder().decode(ListAgentsResponse.self, from: jsonData)
+//   let handoffWarning = try? JSONDecoder().decode(HandoffWarning.self, from: jsonData)
+//   let handoffPreview = try? JSONDecoder().decode(HandoffPreview.self, from: jsonData)
+//   let handoffRequest = try? JSONDecoder().decode(HandoffRequest.self, from: jsonData)
 //   let listModelsResponse = try? JSONDecoder().decode(ListModelsResponse.self, from: jsonData)
 //   let viewAgentRequest = try? JSONDecoder().decode(ViewAgentRequest.self, from: jsonData)
 //   let setModelRequest = try? JSONDecoder().decode(SetModelRequest.self, from: jsonData)
@@ -1817,11 +1821,13 @@ public struct RecoveryTerminal: Codable {
     }
 }
 
-/// One Claude Code session (one .jsonl transcript) belonging to a thread. A thread spans
-/// several sessions through /clear, compaction and forks. Timestamps are Unix epoch
-/// milliseconds.
+/// One session of a coding agent (one .jsonl transcript) belonging to a thread. A thread
+/// spans several sessions through /clear, compaction, forks and handoffs. Timestamps are
+/// Unix epoch milliseconds.
 // MARK: - Session
 public struct Session: Codable {
+    /// AgentInfo.id of the agent whose session it is. Absent = `claude`.
+    public let agent: String?
     /// Working directory from the hook payload or the jsonl `cwd` (never decoded from the
     /// project dir name, D2).
     public let cwd: String
@@ -1832,9 +1838,12 @@ public struct Session: Codable {
     public let endReason: String?
     /// Last message uuid shared with parentSessionId (ADR 0001 D6).
     public let forkPointMessageUUID: String?
+    /// Session of another agent whose work was handed over to this one. The same thread's; show
+    /// the divider between the two before this session's first message.
+    public let handoffFrom: String?
     /// Its transcript has at least one user or assistant message (it can be resumed or forked).
     public let hasMessages: Bool?
-    /// Claude session_id.
+    /// The agent's own session id (Claude Code's session_id, Codex's thread id).
     public let id: String
     /// Set instead of parentSessionId when the D5.2 fallback stays tied (no usable birth time):
     /// candidate parent session ids, oldest first.
@@ -1853,10 +1862,12 @@ public struct Session: Codable {
     public let transcriptPath: String
 
     public enum CodingKeys: String, CodingKey {
+        case agent = "agent"
         case cwd = "cwd"
         case endedAt = "endedAt"
         case endReason = "endReason"
         case forkPointMessageUUID = "forkPointMessageUuid"
+        case handoffFrom = "handoffFrom"
         case hasMessages = "hasMessages"
         case id = "id"
         case parentCandidates = "parentCandidates"
@@ -1868,11 +1879,13 @@ public struct Session: Codable {
         case transcriptPath = "transcriptPath"
     }
 
-    public init(cwd: String, endedAt: Int?, endReason: String?, forkPointMessageUUID: String?, hasMessages: Bool?, id: String, parentCandidates: [String]?, parentSessionID: String?, parentVia: SessionLineageVia?, source: SessionSource, startedAt: Int, threadID: String, transcriptPath: String) {
+    public init(agent: String?, cwd: String, endedAt: Int?, endReason: String?, forkPointMessageUUID: String?, handoffFrom: String?, hasMessages: Bool?, id: String, parentCandidates: [String]?, parentSessionID: String?, parentVia: SessionLineageVia?, source: SessionSource, startedAt: Int, threadID: String, transcriptPath: String) {
+        self.agent = agent
         self.cwd = cwd
         self.endedAt = endedAt
         self.endReason = endReason
         self.forkPointMessageUUID = forkPointMessageUUID
+        self.handoffFrom = handoffFrom
         self.hasMessages = hasMessages
         self.id = id
         self.parentCandidates = parentCandidates
@@ -1915,6 +1928,9 @@ public struct StateSnapshot: Codable {
     /// before 2026-12.
     public let activities: [ThreadActivity]?
     public let agents: [Agent]
+    /// The coding agents this Mac knows (also GET /v1/agents); `agents` above are subagents.
+    /// Absent from daemons that only know Claude Code.
+    public let availableAgents: [AgentInfo]?
     /// Thread groups of every project (ordered by project, then `order`). Absent from daemons
     /// without the `groups` capability.
     public let groups: [ThreadGroup]?
@@ -1946,6 +1962,7 @@ public struct StateSnapshot: Codable {
     public enum CodingKeys: String, CodingKey {
         case activities = "activities"
         case agents = "agents"
+        case availableAgents = "availableAgents"
         case groups = "groups"
         case lanes = "lanes"
         case permissions = "permissions"
@@ -1960,9 +1977,10 @@ public struct StateSnapshot: Codable {
         case worktrees = "worktrees"
     }
 
-    public init(activities: [ThreadActivity]?, agents: [Agent], groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], pullRequests: [ThreadPullRequests]?, recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], worktrees: [ProjectWorktree]?) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], availableAgents: [AgentInfo]?, groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], pullRequests: [ThreadPullRequests]?, recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], worktrees: [ProjectWorktree]?) {
         self.activities = activities
         self.agents = agents
+        self.availableAgents = availableAgents
         self.groups = groups
         self.lanes = lanes
         self.permissions = permissions
@@ -1975,6 +1993,44 @@ public struct StateSnapshot: Codable {
         self.terminals = terminals
         self.threads = threads
         self.worktrees = worktrees
+    }
+}
+
+/// A coding agent a thread can run (Thread.agent).
+// MARK: - AgentInfo
+public struct AgentInfo: Codable {
+    /// What its threads can do: `chat`, `prompt`, `interrupt`, `approvals`, `questions`, `plan`,
+    /// `fork`, `handoff`, `model`, `titleSync`, `viewAgent`, `agents` (a list of subagents),
+    /// `takeover`, `outsideSessions`, `trustButton`, `skipPermissions`. Hide what is missing;
+    /// ask for the feature, never for the agent's id.
+    public let features: [String]
+    /// `claude`, `codex`.
+    public let id: String
+    /// Name to show: `Claude`, `Codex`.
+    public let name: String
+    /// A thread can start with it now. false: see `reason`.
+    public let ready: Bool
+    /// Why it is not ready, one sentence to show.
+    public let reason: String?
+    /// Installed version. Absent: not installed, or it did not say.
+    public let version: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case features = "features"
+        case id = "id"
+        case name = "name"
+        case ready = "ready"
+        case reason = "reason"
+        case version = "version"
+    }
+
+    public init(features: [String], id: String, name: String, ready: Bool, reason: String?, version: String?) {
+        self.features = features
+        self.id = id
+        self.name = name
+        self.ready = ready
+        self.reason = reason
+        self.version = version
     }
 }
 
@@ -2001,6 +2057,9 @@ public struct ThreadPullRequests: Codable {
 /// Code did not report them.
 // MARK: - Statusline
 public struct Statusline: Codable {
+    /// Usage limits of an agent other than Claude (Thread.agent). Never in limit5hPct /
+    /// limit7dPct, which clients take over all threads as the Claude account's.
+    public let agentLimits: [AgentLimit]?
     /// 0..100
     public let contextPct: Double?
     public let contextTokens: Int?
@@ -2027,6 +2086,7 @@ public struct Statusline: Codable {
     public let updatedAt: Int
 
     public enum CodingKeys: String, CodingKey {
+        case agentLimits = "agentLimits"
         case contextPct = "contextPct"
         case contextTokens = "contextTokens"
         case costUsd = "costUsd"
@@ -2042,7 +2102,8 @@ public struct Statusline: Codable {
         case updatedAt = "updatedAt"
     }
 
-    public init(contextPct: Double?, contextTokens: Int?, costUsd: Double?, effort: String?, limit5HPct: Double?, limit5HResetsAt: Int?, limit7DPct: Double?, limit7DResetsAt: Int?, model: String?, modelID: String?, raw: [String: JSONAny], threadID: String, updatedAt: Int) {
+    public init(agentLimits: [AgentLimit]?, contextPct: Double?, contextTokens: Int?, costUsd: Double?, effort: String?, limit5HPct: Double?, limit5HResetsAt: Int?, limit7DPct: Double?, limit7DResetsAt: Int?, model: String?, modelID: String?, raw: [String: JSONAny], threadID: String, updatedAt: Int) {
+        self.agentLimits = agentLimits
         self.contextPct = contextPct
         self.contextTokens = contextTokens
         self.costUsd = costUsd
@@ -2056,6 +2117,30 @@ public struct Statusline: Codable {
         self.raw = raw
         self.threadID = threadID
         self.updatedAt = updatedAt
+    }
+}
+
+/// One usage window of the agent's account.
+// MARK: - AgentLimit
+public struct AgentLimit: Codable {
+    /// Epoch ms the window resets.
+    public let resetsAt: Int?
+    /// 0..100
+    public let usedPct: Double
+    /// Length of the window in minutes: 300 = 5 hours, 10080 = a week. Name a window by this,
+    /// never by its place in the list.
+    public let windowMin: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case resetsAt = "resetsAt"
+        case usedPct = "usedPct"
+        case windowMin = "windowMin"
+    }
+
+    public init(resetsAt: Int?, usedPct: Double, windowMin: Int) {
+        self.resetsAt = resetsAt
+        self.usedPct = usedPct
+        self.windowMin = windowMin
     }
 }
 
@@ -2166,6 +2251,11 @@ public struct LastExit: Codable {
 public struct Thread: Codable {
     /// Latest session (tracked via SessionStart); absent until the first session starts.
     public let activeSessionID: String?
+    /// The coding agent in this thread's terminal: an AgentInfo.id (`claude`, `codex`). Absent =
+    /// `claude`. A plain string, not an enum: an app must open a state with an agent it does not
+    /// know. Wire values that say `claude` for the process in the tab (`lastExit.what`,
+    /// `claudeRunning`, …) mean this agent.
+    public let agent: String?
     /// The folder-trust dialog is on screen (ADR 0001 D30). Never auto-accepted; the human
     /// answers with POST /v1/threads/:id/trust (Q12). Absent = false.
     public let awaitingTrust: Bool?
@@ -2206,6 +2296,8 @@ public struct Thread: Codable {
     /// threads follow their root (moving a root moves its whole tree, nesting a thread under
     /// another puts it in that tree's group).
     public let groupID: String?
+    /// The last handoff of this thread from one agent to another. Absent: never handed over.
+    public let handoff: ThreadHandoff?
     /// The icon chosen for this thread. Absent: apps derive one from its title and branch.
     public let icon: ThreadIcon?
     /// Daemon-assigned id, e.g. thr_01j...; also the tmux window name.
@@ -2301,6 +2393,7 @@ public struct Thread: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case activeSessionID = "activeSessionId"
+        case agent = "agent"
         case awaitingTrust = "awaitingTrust"
         case branch = "branch"
         case canFork = "canFork"
@@ -2313,6 +2406,7 @@ public struct Thread: Codable {
         case forkPointMessageIndex = "forkPointMessageIndex"
         case forkPointMessageUUID = "forkPointMessageUuid"
         case groupID = "groupId"
+        case handoff = "handoff"
         case icon = "icon"
         case id = "id"
         case kind = "kind"
@@ -2344,8 +2438,9 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, icon: ThreadIcon?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingInput: PendingInput?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, unread: ThreadUnread?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, agent: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, handoff: ThreadHandoff?, icon: ThreadIcon?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingInput: PendingInput?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, unread: ThreadUnread?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
+        self.agent = agent
         self.awaitingTrust = awaitingTrust
         self.branch = branch
         self.canFork = canFork
@@ -2358,6 +2453,7 @@ public struct Thread: Codable {
         self.forkPointMessageIndex = forkPointMessageIndex
         self.forkPointMessageUUID = forkPointMessageUUID
         self.groupID = groupID
+        self.handoff = handoff
         self.icon = icon
         self.id = id
         self.kind = kind
@@ -2387,6 +2483,47 @@ public struct Thread: Codable {
         self.updatedAt = updatedAt
         self.userDetached = userDetached
         self.worktreePath = worktreePath
+    }
+}
+
+/// The last handoff of this thread from one agent to another. Absent: never handed over.
+///
+/// A thread's work given to another agent, in the same tab and folder (POST
+/// /v1/threads/:id/handoff).
+// MARK: - ThreadHandoff
+public struct ThreadHandoff: Codable {
+    /// When the first agent was stopped for it (epoch ms).
+    public let at: Int
+    /// `failed`: one sentence to show.
+    public let error: String?
+    /// AgentInfo.id of the agent that had the thread.
+    public let from: String
+    /// The session of `from` that was handed over: what undo resumes, and the earlier
+    /// conversation (GET …/transcript?sessionId=).
+    public let sessionID: String
+    /// `starting`: the new agent starts and has not taken the text yet (it may ask something in
+    /// its terminal first). `done`: it has. `failed`: it ended before that, or the handoff was
+    /// undone after a restart; see `error`. Show a value you do not know as `done`.
+    public let state: String
+    /// AgentInfo.id of the agent that takes over.
+    public let to: String
+
+    public enum CodingKeys: String, CodingKey {
+        case at = "at"
+        case error = "error"
+        case from = "from"
+        case sessionID = "sessionId"
+        case state = "state"
+        case to = "to"
+    }
+
+    public init(at: Int, error: String?, from: String, sessionID: String, state: String, to: String) {
+        self.at = at
+        self.error = error
+        self.from = from
+        self.sessionID = sessionID
+        self.state = state
+        self.to = to
     }
 }
 
@@ -3496,6 +3633,11 @@ public struct JobAccepted: Codable {
 /// registers the project if unknown.
 // MARK: - CreateThreadRequest
 public struct CreateThreadRequest: Codable {
+    /// AgentInfo.id of the agent to start (default `claude`; 400 for one the daemon does not
+    /// know, 409 with a sentence to show when it is not ready). Not with kind `terminal`. Send
+    /// it only for another agent than Claude, to daemons with that agent's capability
+    /// (`agents.codex`): older ones refuse the key.
+    public let agent: String?
     /// Ref the new branch starts from (default: the project folder's HEAD; with `fetch`:
     /// `origin/<default branch>`). Not with `useExistingBranch`.
     public let baseRef: String?
@@ -3549,6 +3691,7 @@ public struct CreateThreadRequest: Codable {
     public let worktreePath: String?
 
     public enum CodingKeys: String, CodingKey {
+        case agent = "agent"
         case baseRef = "baseRef"
         case branch = "branch"
         case fetch = "fetch"
@@ -3566,7 +3709,8 @@ public struct CreateThreadRequest: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, home: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, reportBack: Bool?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
+    public init(agent: String?, baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, home: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, reportBack: Bool?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
+        self.agent = agent
         self.baseRef = baseRef
         self.branch = branch
         self.fetch = fetch
@@ -4127,8 +4271,124 @@ public struct ListWorktreesResponse: Codable {
     }
 }
 
+/// GET /v1/agents: the same list as StateSnapshot.availableAgents, looked up again now.
+// MARK: - ListAgentsResponse
+public struct ListAgentsResponse: Codable {
+    public let agents: [AgentInfo]
+
+    public enum CodingKeys: String, CodingKey {
+        case agents = "agents"
+    }
+
+    public init(agents: [AgentInfo]) {
+        self.agents = agents
+    }
+}
+
+/// GET /v1/threads/:id/handoff (capability `thread.handoff`): what handing the thread over
+/// would send, for the user to read first. Changes nothing.
+// MARK: - HandoffPreview
+public struct HandoffPreview: Codable {
+    /// Identifies the conversation this text was made from; send it back in HandoffRequest.
+    public let digest: String
+    /// AgentInfo.id of the agent that has the thread.
+    public let from: String
+    /// The company the text goes to (`OpenAI`, `Anthropic`): "This text will be sent to …".
+    public let recipient: String
+    /// Passwords, keys and tokens replaced by `[removed]`. A best effort: say so.
+    public let removedSecrets: Int
+    /// The other agent continues its earlier session of this thread, and `text` holds only what
+    /// happened since. Absent = false: it starts a new one.
+    public let resumes: Bool?
+    /// Exactly the text that is sent. Only HandoffRequest.note is added to it, and what the
+    /// agent still writes until it is stopped.
+    public let text: String
+    public let threadID: String
+    /// AgentInfo.id of the agent that would take over.
+    public let to: String
+    public let warnings: [HandoffWarning]
+
+    public enum CodingKeys: String, CodingKey {
+        case digest = "digest"
+        case from = "from"
+        case recipient = "recipient"
+        case removedSecrets = "removedSecrets"
+        case resumes = "resumes"
+        case text = "text"
+        case threadID = "threadId"
+        case to = "to"
+        case warnings = "warnings"
+    }
+
+    public init(digest: String, from: String, recipient: String, removedSecrets: Int, resumes: Bool?, text: String, threadID: String, to: String, warnings: [HandoffWarning]) {
+        self.digest = digest
+        self.from = from
+        self.recipient = recipient
+        self.removedSecrets = removedSecrets
+        self.resumes = resumes
+        self.text = text
+        self.threadID = threadID
+        self.to = to
+        self.warnings = warnings
+    }
+}
+
+/// Something to know before a handoff. None of them stops it.
+// MARK: - HandoffWarning
+public struct HandoffWarning: Codable {
+    /// `working`: the agent is in the middle of a turn (HandoffRequest.stopWork is needed).
+    /// `background`: it has background jobs, which may stop. `sameFolder`: another thread works
+    /// in this folder. `limit`: the other agent's usage limit is reached. `incomplete`: the end
+    /// of the conversation may be missing. Show `text` for one you do not know.
+    public let kind: String
+    /// One sentence to show.
+    public let text: String
+
+    public enum CodingKeys: String, CodingKey {
+        case kind = "kind"
+        case text = "text"
+    }
+
+    public init(kind: String, text: String) {
+        self.kind = kind
+        self.text = text
+    }
+}
+
+/// POST /v1/threads/:id/handoff: stop the thread's agent and let another one go on in the
+/// same tab and folder. Only on the user's own request, each time. Answers
+/// UpdateThreadResponse with Thread.handoff `starting`; again for a thread that is already
+/// with `to`. 409 with a sentence to show when it cannot, and nothing was stopped then.
+// MARK: - HandoffRequest
+public struct HandoffRequest: Codable {
+    /// HandoffPreview.digest of the text the user saw. 409 when the conversation is another one
+    /// now: show the new preview.
+    public let digest: String
+    /// What the user adds for the other agent; at most 4 KB of UTF-8.
+    public let note: String?
+    /// Stop the turn that is running. Without it a thread that is working answers 409.
+    public let stopWork: Bool?
+    /// AgentInfo.id.
+    public let to: String
+
+    public enum CodingKeys: String, CodingKey {
+        case digest = "digest"
+        case note = "note"
+        case stopWork = "stopWork"
+        case to = "to"
+    }
+
+    public init(digest: String, note: String?, stopWork: Bool?, to: String) {
+        self.digest = digest
+        self.note = note
+        self.stopWork = stopWork
+        self.to = to
+    }
+}
+
 /// GET /v1/models (capability `thread.model`): the models Claude Code offers this account,
-/// in its order.
+/// in its order; with `?threadId=` those of that thread's agent (409 while a Codex thread is
+/// not running).
 // MARK: - ListModelsResponse
 public struct ListModelsResponse: Codable {
     public let models: [ClaudeModel]

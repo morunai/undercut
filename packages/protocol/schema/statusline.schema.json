@@ -46,6 +46,13 @@
       "type": "integer",
       "description": "Epoch ms the 7-day window resets (rate_limits.seven_day.resets_at). Kept like limit7dPct."
     },
+    "agentLimits": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentLimit"
+      },
+      "description": "Usage limits of an agent other than Claude (Thread.agent). Never in limit5hPct / limit7dPct, which clients take over all threads as the Claude account's."
+    },
     "raw": {
       "type": "object",
       "description": "What a client gets of the statusline JSON: context_window.context_window_size, or {} when that is unknown. The daemon keeps all of it."
@@ -53,6 +60,30 @@
     "updatedAt": {
       "type": "integer",
       "description": "Unix epoch milliseconds."
+    }
+  },
+  "$defs": {
+    "AgentLimit": {
+      "title": "AgentLimit",
+      "description": "One usage window of the agent's account.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["usedPct", "windowMin"],
+      "properties": {
+        "usedPct": {
+          "type": "number",
+          "description": "0..100"
+        },
+        "windowMin": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Length of the window in minutes: 300 = 5 hours, 10080 = a week. Name a window by this, never by its place in the list."
+        },
+        "resetsAt": {
+          "type": "integer",
+          "description": "Epoch ms the window resets."
+        }
+      }
     }
   }
 }
