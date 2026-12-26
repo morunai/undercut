@@ -154,6 +154,43 @@ describe.skipIf(!codex)("a Codex thread over time", () => {
   });
 });
 
+describe.skipIf(!codex)("an earlier conversation shown again", () => {
+  test("[session] /resume to one that is still open: prompts go into what the terminal shows, also after a restart", async () => {
+    const on = await startRealCodex(codex, "codex-resume");
+    try {
+      const t = await on.open();
+      await t.turn("in the first");
+      const first = (await t.now()).activeSessionId as string;
+      await t.send("/new", { asCommand: true });
+      await Bun.sleep(1200);
+      await t.turn("in the second");
+      const second = (await t.now()).activeSessionId as string;
+      expect(second).not.toBe(first);
+      const shows = (id: string) =>
+        until(async () => (await t.now()).activeSessionId === id, `conversation ${id}`, 5000);
+
+      await t.send(`/resume ${first}`, { asCommand: true });
+      await shows(first);
+      await t.turn("back in the first");
+      expect(await said(t)).toEqual(["> in the first", "> back in the first"]);
+      expect(t.screen()).toContain("back in the first");
+
+      await t.send(`/resume ${second}`, { asCommand: true });
+      await shows(second);
+      // Nothing was said in it since, and the other one is newer.
+      await on.stopDaemon();
+      await on.start();
+      await Bun.sleep(1500);
+      expect((await t.now()).activeSessionId).toBe(second);
+      await t.turn("after the restart");
+      expect(await said(t)).toEqual(["> in the second", "> after the restart"]);
+      expect(t.screen()).toContain("after the restart");
+    } finally {
+      await on.close();
+    }
+  });
+});
+
 describe.skipIf(!codex)("tmux is lost", () => {
   test("bug 1: the thread waits, and opens with the same conversation; one that worked goes on by itself", async () => {
     const on = await startRealCodex(codex, "codex-recovery");

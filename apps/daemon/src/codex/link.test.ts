@@ -21,6 +21,7 @@ const ID = "thr_a";
 const TIMES = {
   question: 60,
   waiting: 40,
+  echo: 40,
   over: 60,
   check: 150,
   retry: 20,
@@ -249,6 +250,43 @@ describe("following", () => {
     await idle(s);
     expect(s.failures).toEqual(["You've hit your usage limit."]);
     expect(await s.file()).toEqual(["user: limit", "system: You've hit your usage limit."]);
+  });
+
+  test("back to a conversation that is still open: the terminal shows it, prompts go there, also after a restart", async () => {
+    const s = setup();
+    const first = s.server.open().id;
+    const link = s.make();
+    await waitUntil(() => s.now().activeSessionId === first);
+    await link.prompt("one");
+    const second = s.server.open().id;
+    await waitUntil(() => s.now().activeSessionId === second);
+    await link.prompt("two");
+    // A goal that is worked on in the background is none of the terminal's.
+    s.server.say("thread/goal/updated", { threadId: first, turnId: "t", goal: {} });
+    await Bun.sleep(TIMES.echo * 2);
+    expect(s.now().activeSessionId).toBe(second);
+
+    s.server.say("thread/goal/cleared", { threadId: first });
+    await waitUntil(() => s.now().activeSessionId === first);
+    await link.prompt("three");
+    await waitUntil(async () => (await s.file(first)).at(-1) === "assistant: Echo: three");
+    await Bun.sleep(TIMES.echo);
+    s.server.say("thread/goal/updated", { threadId: second, turnId: null, goal: {} });
+    await waitUntil(() => s.now().activeSessionId === second);
+    await Bun.sleep(TIMES.echo);
+    s.server.say("thread/goal/cleared", { threadId: first });
+    await waitUntil(() => s.now().activeSessionId === first);
+    link.close();
+    (s.server.threads.get(first) as { updatedAt: number }).updatedAt = 1;
+    s.make();
+    const joined = s.server.calls.length;
+    await waitUntil(() => s.server.calls.slice(joined).some((c) => c.method === "thread/resume"));
+    await Bun.sleep(TIMES.echo * 2);
+    expect(s.now().activeSessionId).toBe(first);
+    // One that began while nobody looked is what the terminal shows.
+    s.server.hangUp();
+    const third = s.server.open({ createdAt: Math.floor(Date.now() / 1000) + 1 }).id;
+    await waitUntil(() => s.now().activeSessionId === third);
   });
 
   test("the end of a turn that got lost is found, also when nothing more comes", async () => {

@@ -189,6 +189,10 @@ export function fakeCodexServer(socket: string) {
           const result = answer(params);
           if (method === "thread/start") ws.data.follows.add((result as { thread: FakeThread }).thread.id);
           if (result !== undefined) ws.send(JSON.stringify({ id, result }));
+          // Whoever resumes it, and though it was loaded already: everybody hears of its goal.
+          if (method === "thread/resume") {
+            for (let i = 0; i < 2; i++) say("thread/goal/cleared", { threadId: params.threadId });
+          }
         } catch (err) {
           ws.send(JSON.stringify({ id, error: { code: -32600, message: (err as Error).message } }));
         }

@@ -408,7 +408,10 @@ window ── codex --remote unix://SOCK ──┐
 - **The first client names the program** in Codex's requests to its provider, so the link connects only once the terminal
   has (`lsof` shows a second end of the socket; after 15 s without that it connects anyway).
 - **Which conversation.** The one that began or got busy last, without agents (`parentThreadId`) and hidden ones
-  (`ephemeral`). So `/new`, `/fork` and `/resume` in the terminal change the thread's session as with Claude.
+  (`ephemeral`). So `/new`, `/fork` and `/resume` in the terminal change the thread's session as with Claude. Going back
+  to one that is still loaded is only told by its goal (`thread/goal/cleared` or `updated`, which every client gets when
+  one of them opens a conversation). After a restart of the daemon, one that the terminal had left counts only if
+  something happened in it since.
 - **Joining** is the same at the start, after a lost connection and after a daemon restart: `thread/resume`, then
   `thread/turns/list` back to a turn the file has, then the status from the newest turn. What the server says meanwhile
   waits. A conversation without a message cannot be resumed yet; its first turn starts the join.

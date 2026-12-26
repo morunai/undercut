@@ -84,6 +84,8 @@ const TIMES = {
   question: 3000,
   /** Codex waits for an answer nobody made a card for. */
   waiting: 1000,
+  /** What the server says to everybody because this client resumed a conversation. */
+  echo: 300,
   /** Idle without a word that the turn is over. */
   over: 1000,
   /** How long the terminal may take to ask about a plan, or to stop asking; and between looks whether it still does. */
@@ -162,9 +164,6 @@ interface CollaborationMode {
 
 const isRoot = (t: CodexThread): boolean => !t.ephemeral && !t.parentThreadId;
 const asks = (s: CodexThread["status"]): boolean => s?.type === "active" && (s.activeFlags ?? []).length > 0;
-/** After `/new` the old conversation stays loaded. */
-const recency = (t: CodexThread): number =>
-  t.status?.type === "active" ? Number.POSITIVE_INFINITY : Math.max(t.createdAt ?? 0, t.updatedAt ?? 0);
 
 export class CodexLink {
   private readonly t: typeof TIMES;
@@ -185,6 +184,8 @@ export class CodexLink {
   private subscribed = false;
   private unloaded = false;
   private readonly roots = new Map<string, boolean>();
+  /** When this client resumed a conversation: its goal is told then, as when the terminal opens it. */
+  private readonly resumed = new Map<string, number>();
 
   private turn: Turn | undefined;
   private readonly over = new Set<string>();
@@ -291,7 +292,7 @@ export class CodexLink {
       const threads = await Promise.all((data ?? []).map((id) => this.read(id)));
       this.waiting.clear();
       for (const t of threads) if (asks(t.status)) this.waiting.add(t.id);
-      const shown = threads.filter(isRoot).sort((a, b) => recency(b) - recency(a))[0];
+      const shown = threads.filter(isRoot).sort((a, b) => this.recency(b) - this.recency(a))[0];
       if (shown) await this.join(shown.id);
       else {
         this.after("question", this.t.question, () => void this.startQuestion().catch(() => {}));
@@ -311,6 +312,14 @@ export class CodexLink {
     }
   }
 
+  /** After `/new` the old conversation stays loaded. One the terminal left, and where nothing happened since, is last. */
+  private recency(t: CodexThread): number {
+    if (t.status?.type === "active") return Number.POSITIVE_INFINITY;
+    const at = Math.max(t.createdAt ?? 0, t.updatedAt ?? 0);
+    const left = this.deps.store.getSession(t.id)?.endedAt;
+    return left !== undefined && left >= at * 1000 ? at - Number.MAX_SAFE_INTEGER : at;
+  }
+
   /** From now on until it is followed (again). */
   private unreached(): void {
     this.after("lost", this.t.lost, () => this.ask("Undercut cannot follow this Codex; use its terminal"));
@@ -328,6 +337,10 @@ export class CodexLink {
   }
 
   private take(m: ServerMessage): void {
+    if (m.method.startsWith("thread/goal/")) {
+      const at = this.resumed.get(String(m.params.threadId));
+      if (at !== undefined && Date.now() - at < this.t.echo) return;
+    }
     if (this.held) {
       this.held.push(m);
       return;
@@ -400,12 +413,14 @@ export class CodexLink {
   private async subscribe(id: string): Promise<{ thread: CodexThread; subscribed: boolean; settings: Settings }> {
     for (const until = Date.now() + this.t.arrival; ; await Bun.sleep(50)) {
       try {
+        this.resumed.set(id, Number.POSITIVE_INFINITY);
         const settings = await this.call<Settings & { thread: CodexThread }>("thread/resume", {
           threadId: id,
           excludeTurns: true,
           initialTurnsPage: { limit: 1, sortDirection: "desc", itemsView: "full" },
         });
         this.roots.set(id, isRoot(settings.thread));
+        this.resumed.set(id, Date.now());
         return { thread: settings.thread, subscribed: true, settings };
       } catch (err) {
         if (!(err instanceof RpcRefused)) throw err;
@@ -579,6 +594,12 @@ export class CodexLink {
       case "thread/closed":
         this.flags(of, undefined);
         return;
+      case "thread/goal/cleared":
+      case "thread/goal/updated":
+        // All that is said when the terminal goes back to a conversation that is still loaded (`/resume`, its list of
+        // agents). With a turn it is the goal of one that works, maybe in the background.
+        if (!p.turnId) this.shown(of);
+        return;
       case "serverRequest/resolved": {
         const id = p.requestId as string | number;
         const request = this.requests.get(id);
@@ -664,13 +685,20 @@ export class CodexLink {
       }
       return;
     }
+    // `/resume` in the terminal says no more than this of a conversation that was not loaded.
+    if (active || !this.roots.has(id)) this.shown(id);
+  }
+
+  /** The terminal has this conversation now, unless it is one that no thread can be. */
+  private shown(id: string): void {
     const root = this.roots.get(id);
-    if (root === undefined) {
-      // `/resume` in the terminal says no more than this.
+    if (id === this.root || root === false) return;
+    if (root) void this.join(id).catch(() => {});
+    else {
       void this.read(id)
         .then((t) => (isRoot(t) && id !== this.root ? this.join(id) : undefined))
         .catch(() => {});
-    } else if (root && active) void this.join(id).catch(() => {});
+    }
   }
 
   private begin(turn: CodexTurn): void {
