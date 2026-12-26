@@ -71,6 +71,9 @@ export interface Transcripts {
 }
 
 const NOTE_BYTES = 4096;
+/** How often, and how far apart, an empty conversation is read again. */
+const UNWRITTEN_LOOKS = 5;
+const UNWRITTEN_MS = 100;
 const COMPANY: Record<string, string> = { claude: "Anthropic", codex: "OpenAI" };
 
 /** The earlier session the agent that takes over goes on with, and what it knows. */
@@ -193,7 +196,7 @@ export class Handoffs implements HandoffService {
 
   private async read(thread: Thread, to: string, unwritten?: Unwritten): Promise<Reading> {
     const sessionId = thread.activeSessionId as string;
-    const messages = await this.conversation(thread.id, sessionId);
+    const messages = await this.begun(thread.id, sessionId);
     const digest = digestOf(sessionId, messages);
     const queued = this.complete(messages, sessionId, unwritten ?? { prompts: this.queued(thread) });
     const back = await this.earlier(thread, to);
@@ -211,6 +214,15 @@ export class Handoffs implements HandoffService {
       incomplete: thread.agent !== undefined && !unwritten && facts.ending === "working" && !RUNS.has(thread.status),
       ...(back ? { back } : {}),
     };
+  }
+
+  /** The conversation; one that has nothing yet gets a moment, as an agent tells of a turn before it writes it down. */
+  private async begun(threadId: string, sessionId: string): Promise<TranscriptMessage[]> {
+    for (let look = 0; ; look++) {
+      const messages = await this.conversation(threadId, sessionId);
+      if (messages.length > 0 || look === UNWRITTEN_LOOKS) return messages;
+      await Bun.sleep(UNWRITTEN_MS);
+    }
   }
 
   /** All of the main conversation, oldest first. */

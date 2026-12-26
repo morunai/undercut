@@ -260,6 +260,15 @@ describe("refused, and nothing was touched", () => {
     untouched(s);
   });
 
+  test("a first turn that is written down a moment after it was told is waited for", async () => {
+    const s = setup();
+    const written = s.chats.get("s1") ?? [];
+    s.chats.clear();
+    setTimeout(() => s.chats.set("s1", written), 150);
+    expect((await s.handoffs.preview(ID, "codex")).text).toContain("Build the shop");
+    untouched(s);
+  });
+
   test("an unknown agent, and a note that is too long in bytes", async () => {
     const s = setup();
     expect(await refusal(s.handoffs.preview(ID, "gemini"))).toMatch(/unknown agent/);
