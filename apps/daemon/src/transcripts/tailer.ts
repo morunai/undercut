@@ -1,7 +1,8 @@
 /**
  * TranscriptTailer (ADR 0001 D2, D7, D23, D24).
  *
- * Watches the projects root (`$CCX_CLAUDE_PROJECTS_DIR`, default `~/.claude/projects`):
+ * Watches the projects root (`$CCX_CLAUDE_PROJECTS_DIR`, default `~/.claude/projects`), and what the daemon writes of
+ * other agents in the same form (codex/history.ts):
  *   <slug>/<sid>.jsonl, <slug>/<sid>/subagents/**\/agent-<id>.jsonl, …/agent-<id>.meta.json
  * plus background-shell `.output` files registered from `toolUseResult.backgroundOutputPath`.
  *
@@ -26,7 +27,7 @@ import {
   watch,
 } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   TRANSCRIPT_PAGE_DEFAULT,
   TRANSCRIPT_PAGE_MAX,
@@ -105,6 +106,11 @@ export interface ShellTrailer {
 export interface TailerOptions {
   /** resolveClaudeProjectsDir(env). */
   projectsDir: string;
+  /**
+   * Folders of transcripts the daemon writes itself, laid out in the same way (codex/history.ts). Their sessions are
+   * all known: none is discovered there.
+   */
+  ownDirs?: readonly string[];
   /** Thread/session lookups for page() and the "claimed" check. */
   store: Pick<Store, "getThread" | "getSession">;
   clock?: Clock;
@@ -176,6 +182,7 @@ const unref = (t: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>
 
 export class DefaultTranscriptTailer implements TranscriptTailer {
   readonly projectsDir: string;
+  private readonly roots: readonly string[];
   readonly cache: TranscriptFileCache;
   private readonly normalizer: TranscriptNormalizer;
   private readonly clock: Clock;
@@ -212,7 +219,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
   private readonly metaListeners = new Set<(m: AgentMetaUpdate) => void>();
   private readonly shellListeners = new Set<(t: ShellTrailer) => void>();
 
-  private watcher?: FSWatcher;
+  private watchers: FSWatcher[] = [];
   private poller?: ReturnType<typeof setInterval>;
   private running = false;
   private scanning = false;
@@ -221,6 +228,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
 
   constructor(opts: TailerOptions) {
     this.projectsDir = opts.projectsDir;
+    this.roots = [opts.projectsDir, ...(opts.ownDirs ?? [])];
     this.store = opts.store;
     this.clock = opts.clock ?? systemClock;
     this.log = opts.log ?? (() => {});
@@ -247,16 +255,17 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     this.startedAt = this.clock.now();
     this.scan();
     this.initialScanDone = true;
-    if (this.opts.watch) {
+    for (const root of this.opts.watch ? this.roots : []) {
       try {
-        this.watcher = watch(this.projectsDir, { recursive: true }, (_event, filename) => {
+        const watcher = watch(root, { recursive: true }, (_event, filename) => {
           if (!filename) return;
-          this.touch(join(this.projectsDir, filename.toString()));
+          this.touch(join(root, filename.toString()));
         });
-        this.watcher.on("error", (err) => this.log("transcript watcher error; relying on rescans", err));
+        watcher.on("error", (err) => this.log("transcript watcher error; relying on rescans", err));
+        this.watchers.push(watcher);
       } catch (err) {
         // Projects dir missing (claude never ran) or watch unsupported: the rescan still works.
-        this.log(`cannot watch ${this.projectsDir}; relying on rescans`, err);
+        this.log(`cannot watch ${root}; relying on rescans`, err);
       }
     }
     if (this.opts.pollIntervalMs > 0) {
@@ -264,7 +273,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       this.poller = setInterval(() => {
         const now = this.clock.now();
         // Without a working watch, every tick is a full rescan (as before).
-        if (!this.watcher || now - lastFull >= this.opts.fullScanIntervalMs) {
+        if (this.watchers.length < this.roots.length || now - lastFull >= this.opts.fullScanIntervalMs) {
           lastFull = now;
           this.scanInTurns().catch((err) => this.log("transcript rescan failed", err));
         } else this.quickScan();
@@ -275,8 +284,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
 
   async stop(): Promise<void> {
     this.running = false;
-    this.watcher?.close();
-    this.watcher = undefined;
+    for (const w of this.watchers.splice(0)) w.close();
     if (this.poller) clearInterval(this.poller);
     this.poller = undefined;
     for (const f of this.files.values()) if (f.timer) clearTimeout(f.timer);
@@ -319,10 +327,10 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     if (!isSafeId(sessionId)) return;
     this.trackedSessions.add(sessionId);
     if (hint.transcriptPath) {
-      const ref = classifyTranscriptPath(this.projectsDir, hint.transcriptPath);
+      const ref = this.classify(hint.transcriptPath);
       if (ref?.kind === "main" && ref.sessionId === sessionId) {
         this.touch(hint.transcriptPath);
-        this.scanSessionDir(join(this.projectsDir, ref.slug), sessionId);
+        this.scanSessionDir(dirname(hint.transcriptPath), sessionId);
         return;
       }
     }
@@ -357,8 +365,8 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     const cached = this.located.get(sessionId);
     if (cached && isFile(cached)) return cached;
     const hits: string[] = [];
-    for (const slug of listDirs(this.projectsDir)) {
-      const p = join(this.projectsDir, slug, `${sessionId}.jsonl`);
+    for (const dir of this.folders()) {
+      const p = join(dir, `${sessionId}.jsonl`);
       if (isFile(p)) hits.push(p);
     }
     if (hits.length > 1) {
@@ -385,8 +393,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       await slice.pause();
     }
     if (missing.size === 0) return out;
-    for (const slug of listDirs(this.projectsDir)) {
-      const dir = join(this.projectsDir, slug);
+    for (const dir of this.folders()) {
       for (const name of await readdir(dir).catch(() => [])) missing.get(name)?.push(join(dir, name));
     }
     for (const [name, paths] of missing) {
@@ -495,7 +502,20 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
 
   private async pathFor(sessionId: string, known: string | undefined, agentId: string | undefined) {
     if (agentId !== undefined) return this.locateSubagent(sessionId, agentId);
-    return known && isFile(known) && classifyTranscriptPath(this.projectsDir, known) ? known : this.locate(sessionId);
+    return known && isFile(known) && this.classify(known) ? known : this.locate(sessionId);
+  }
+
+  private classify(path: string): TranscriptFileRef | undefined {
+    for (const root of this.roots) {
+      const ref = classifyTranscriptPath(root, path);
+      if (ref) return ref;
+    }
+    return undefined;
+  }
+
+  /** The folders that have main transcripts. */
+  private *folders(): Generator<string> {
+    for (const root of this.roots) for (const slug of listDirs(root)) yield join(root, slug);
   }
 
   // --- scanning ----------------------------------------------------------------------------------
@@ -524,8 +544,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
   /** A rescan that can be paused after every transcript. */
   private *scanSteps(): Generator<void> {
     const now = this.clock.now();
-    for (const slug of listDirs(this.projectsDir)) {
-      const slugDir = join(this.projectsDir, slug);
+    for (const slugDir of this.folders()) {
       for (const ent of readDirEntries(slugDir)) {
         if (ent.isFile() && ent.name.endsWith(".jsonl")) {
           const path = join(slugDir, ent.name);
@@ -587,7 +606,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       }
       if (f.ref.kind === "meta" && f.metaSig === `${st.size}:${st.mtimeMs}`) return st;
     } else {
-      const ref = classifyTranscriptPath(this.projectsDir, path);
+      const ref = this.classify(path);
       if (!ref) return undefined;
       st = safeStat(path);
       if (!st?.isFile()) return undefined;
@@ -747,6 +766,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
   private maybeDiscover(f: Tracked, batch: Pick<TailBatch, "cwd" | "meta">): void {
     const sessionId = f.ref.sessionId;
     if (this.discovered.has(sessionId) || this.pendingDiscovery.has(sessionId)) return;
+    if (!classifyTranscriptPath(this.projectsDir, f.ref.path)) return;
     const fire = () => {
       this.pendingDiscovery.delete(sessionId);
       if (this.discovered.has(sessionId) || this.isClaimed(sessionId)) {
