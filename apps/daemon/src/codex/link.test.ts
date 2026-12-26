@@ -380,7 +380,10 @@ describe("following", () => {
 describe("waiting for the user", () => {
   test("bug 26: nothing is open after a while: what the terminal asks, or that it wants an account", async () => {
     for (const [account, text] of [
-      [{ account: { type: "chatgpt" }, requiresOpenaiAuth: true }, "Codex is asking something in its terminal"],
+      [
+        { account: { type: "chatgpt" }, requiresOpenaiAuth: true },
+        "A question before it starts, usually whether you trust this folder",
+      ],
       [{ account: null, requiresOpenaiAuth: true }, "Sign in to Codex in its terminal"],
     ] as const) {
       const s = setup();
@@ -741,6 +744,7 @@ describe("a finished plan", () => {
     const s = await planned();
     expect(s.cards()[0]).toMatchObject({ toolName: "ExitPlanMode", toolInput: { plan: "# Plan" } });
     expect(s.replies).toEqual([]); // the card is the news
+    expect(s.now().permissionMode).toBe("plan");
     s.decide(s.cards()[0] as PermissionRequest, {});
     await waitUntil(() => s.begun().length === 1);
     expect(s.box).toMatchObject({ up: false, escapes: ["working"] });

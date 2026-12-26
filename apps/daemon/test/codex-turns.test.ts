@@ -464,7 +464,9 @@ describe.skipIf(!codex)("a Codex that was not followed all the time", () => {
       const t = await on.open({ prompt: "after the question" });
       await t.shows(/trust/i);
       await t.is("needs_input", 10_000);
-      expect((await t.now()).pendingInput?.text).toBe("Codex is asking something in its terminal");
+      expect((await t.now()).pendingInput?.text).toBe(
+        "A question before it starts, usually whether you trust this folder",
+      );
       const refused = await t.send("another");
       expect(refused.httpStatus).toBe(409);
       expect(refused.error?.message).toContain("waiting for an answer");

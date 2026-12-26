@@ -922,8 +922,16 @@ export class CodexLink {
     if (mode) {
       this.mode = mode;
       if (mode.mode !== "plan") this.usual = mode.settings;
+      this.showMode(mode.mode === "plan" ? "plan" : null);
     }
     void this.report();
+  }
+
+  private showMode(permissionMode: string | null): void {
+    const { threadId, store, bus } = this.deps;
+    const row = store.getThread(threadId);
+    if (!row || !this.deps.open() || (row.permissionMode ?? null) === permissionMode) return;
+    bus.publish("thread.updated", { thread: store.updateThread(threadId, { permissionMode }) }, threadId);
   }
 
   /** The daemon keeps the last ones of a thread. */
@@ -1101,7 +1109,7 @@ export class CodexLink {
     this.ask(
       a.requiresOpenaiAuth && !a.account
         ? "Sign in to Codex in its terminal"
-        : "Codex is asking something in its terminal",
+        : "A question before it starts, usually whether you trust this folder",
     );
   }
 

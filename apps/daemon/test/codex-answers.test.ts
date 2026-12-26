@@ -179,9 +179,15 @@ describe.skipIf(!codex)("what Codex asks", () => {
     expect(card).toMatchObject({ toolName: "ExitPlanMode", toolInput: { plan: "# Test plan\n- step A\n- step B\n" } });
     expect((await t.now()).unread).toBeUndefined();
     expect(t.screen()).toContain(BOX);
+    expect((await t.now()).permissionMode).toBe("plan");
     expect((await t.answer(card, { decision: "allow" })).httpStatus).toBe(200);
     await until(async () => (await said(t)).includes("Implement the plan."), "it is implemented");
     await t.is("idle");
+    expect((await t.now()).permissionMode).toBeUndefined();
+    await t.send("/plan", { asCommand: true });
+    await until(async () => (await t.now()).permissionMode === "plan", "the mode", 3000);
+    t.key("BTab");
+    await until(async () => (await t.now()).permissionMode === undefined, "the usual mode", 3000);
     expect(t.screen()).not.toContain(BOX);
     // Whoever comes to the terminal now and presses Enter begins nothing.
     t.key("Enter");
