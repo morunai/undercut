@@ -931,3 +931,57 @@ describe("live text (MessageDisplay)", () => {
     expect(store.listThreads()).toHaveLength(2);
   });
 });
+
+describe("a thread of another agent", () => {
+  const codex = (event: HookEventName, payload: Record<string, unknown> = {}) =>
+    ingest.ingest(
+      { hookEvent: event, threadId: "thr_a", payload: { session_id: "c1", ...payload } },
+      { receivedAt: clock.now(), agent: "codex" },
+    );
+
+  test("bugs 10 and 11: Claude's hooks change nothing there: a late goodbye, a `claude -p` that inherits the thread", async () => {
+    await hook("SessionStart", { source: "startup" });
+    store.updateThread("thr_a", { agent: "codex" });
+    await codex("SessionStart", { source: "startup" });
+    await codex("UserPromptSubmit", { prompt: "work" });
+    const before = thread();
+    expect(before).toMatchObject({ status: "working", activeSessionId: "c1" });
+    expect(store.getSession("c1")?.agent).toBe("codex");
+    const seen = events.length;
+    expect(await hook("SessionEnd", { reason: "other" })).toEqual({ ok: true, hookOutput: {} });
+    await hook("SessionStart", { session_id: "p1", source: "startup" });
+    await hook("UserPromptSubmit", { session_id: "p1", prompt: "from the shell" });
+    await hook("Stop", { session_id: "p1", last_assistant_message: "done" });
+    const ask = { session_id: "p1", tool_name: "Bash", tool_input: { command: "ls" } };
+    expect(await hook("PermissionRequest", ask)).toEqual({ ok: true, hookOutput: {} });
+    expect(events.length).toBe(seen);
+    expect(thread()).toEqual(before);
+    expect(store.getSession("p1")).toBeUndefined();
+  });
+
+  test("nor does another agent's word change a thread of Claude", async () => {
+    await codex("UserPromptSubmit", { prompt: "x" });
+    expect(thread().status).toBe("idle");
+    expect(events).toEqual([]);
+  });
+
+  test("what the daemon reads of an agent itself is never too much", async () => {
+    setup({ rateLimit: { capacity: 1, refillPerSec: 0 } });
+    store.updateThread("thr_a", { agent: "codex" });
+    await codex("SessionStart", { source: "startup" });
+    for (let i = 0; i < 5; i++) await codex("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" } });
+    await codex("UserPromptSubmit", { prompt: "x" });
+    await codex("Stop");
+    expect(thread().status).toBe("idle");
+  });
+
+  test("a fork in its terminal leaves the old conversation in a thread of the same agent", async () => {
+    store.updateThread("thr_a", { agent: "codex" });
+    await codex("SessionStart", { source: "startup" });
+    await codex("SessionEnd", { reason: "resume" });
+    await codex("SessionStart", { session_id: "c2", source: "fork" });
+    const old = store.listThreads().find((t) => t.activeSessionId === "c1");
+    expect(old).toMatchObject({ agent: "codex", status: "exited" });
+    expect(thread().activeSessionId).toBe("c2");
+  });
+});

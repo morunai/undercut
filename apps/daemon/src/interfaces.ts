@@ -973,6 +973,8 @@ export interface HandoffService {
 /** Per-request context the server adds to a hook. */
 export interface HookContext {
   receivedAt: number;
+  /** Whose event it is (Thread.agent). Absent: Claude Code's, whose hooks are the only ones that come over HTTP. */
+  agent?: string;
   /**
    * Aborted when the hook's HTTP connection closes. For PermissionRequest that means Claude Code
    * SIGTERMed the hook (terminal No/Esc, or its 600 s timeout): the request becomes `cancelled` (D16).
