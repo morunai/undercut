@@ -17,6 +17,8 @@ export interface Asked {
   /** The newest thing the user said. */
   user: string;
   model: string;
+  /** The program Codex says it is. */
+  originator: string | null;
   /** All of the request. */
   body: string;
 }
@@ -112,7 +114,7 @@ export function startFakeCodexModel(): FakeCodexModel {
       // What Codex adds itself (the environment, AGENTS.md) comes as the user's too, in tags.
       const at = input.findLastIndex((i) => i.type === "message" && i.role === "user" && !textOf(i).startsWith("<"));
       const user = at < 0 ? "" : textOf(input[at] as Item);
-      asked.push({ user, model, body });
+      asked.push({ user, model, originator: req.headers.get("originator"), body });
       if (/\blimit\b/.test(user)) {
         const error = {
           type: "usage_limit_reached",

@@ -8,7 +8,15 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import type { StateSnapshot, Thread } from "@ccx/protocol";
+import type {
+  EventPayload,
+  PromptRequest,
+  StateSnapshot,
+  Thread,
+  ThreadStatus,
+  TranscriptMessage,
+  TranscriptPage,
+} from "@ccx/protocol";
 import { codexSocket } from "../../src/codex/launch";
 import { tempDir, testTmuxSocket } from "../../src/testing";
 import { startFakeCodexModel } from "./fake-codex-model";
@@ -70,7 +78,7 @@ export async function startRealCodex(
     ].join("\n"),
   );
   const daemon = realDaemon({ url, log: join(root, "daemon.log"), env });
-  const { api, tmux } = daemon;
+  const { api, tmux, clients, mac, phone } = daemon;
 
   /** Pid of a thread's own server, once its window has started one. */
   function serverPid(id: string): number | undefined {
@@ -130,6 +138,51 @@ export async function startRealCodex(
           }),
         now: async () => (await api<StateSnapshot>("GET", "/v1/state")).threads.find((t) => t.id === id) as Thread,
         delete: () => api("DELETE", `/v1/threads/${id}`),
+        /** Both clients have been told; how long that took. */
+        is: (s: ThreadStatus, ms?: number) =>
+          until(() => clients.every((c) => c.thread(id)?.status === s), s, ms).catch((err) => {
+            throw new Error(`${err.message}, is ${clients.map((c) => c.thread(id)?.status)}\n${screen()}`);
+          }),
+        statuses: (from = 0) => phone.statuses(id, from),
+        /** What the working line said, in order. */
+        line: () =>
+          mac.events.flatMap((e) =>
+            e.type === "thread.activity" && e.threadId === id && e.payload.activity ? [e.payload.activity] : [],
+          ),
+        send: (text: string, extra: Partial<PromptRequest> = {}) =>
+          api<{ delivery?: string; error?: { message: string } }>("POST", `/v1/threads/${id}/prompt`, {
+            text,
+            ...extra,
+          }),
+        /** Sends a prompt and waits for the end of its turn. */
+        turn: async (text: string) => {
+          const at = Date.now();
+          const sent = await api("POST", `/v1/threads/${id}/prompt`, { text });
+          if (sent.httpStatus !== 200) throw new Error(`"${text}" refused: ${JSON.stringify(sent)}\n${screen()}`);
+          await until(() => {
+            const s = phone.statuses(id, at);
+            return s.includes("working") && s.at(-1) === "idle";
+          }, `the turn of "${text}"`).catch((err) => {
+            throw new Error(`${err.message}: ${phone.statuses(id, at)}\n${screen()}`);
+          });
+        },
+        stop: () => api("POST", `/v1/threads/${id}/interrupt`),
+        /** The chat as an app loads it. */
+        chat: async (query = ""): Promise<TranscriptMessage[]> =>
+          (await api<TranscriptPage>("GET", `/v1/threads/${id}/transcript${query}`)).messages,
+        /** The chat as an app that only listens has it: every message once, in the order they came. */
+        heard: () => {
+          const seen = new Map<string, TranscriptMessage>();
+          for (const e of phone.events) {
+            if (e.type !== "transcript.appended" || e.threadId !== id) continue;
+            for (const m of e.payload.messages) seen.set(`${m.uuid} ${m.kind}`, m);
+          }
+          return [...seen.values()];
+        },
+        live: () =>
+          phone.events.flatMap((e): EventPayload<"transcript.partial">[] =>
+            e.type === "transcript.partial" && e.threadId === id ? [e.payload] : [],
+          ),
       };
     },
     /** The model was asked this by a user (not for a title). */
@@ -144,6 +197,26 @@ export async function startRealCodex(
       model.stop();
     },
   };
+}
+
+/** One line per message, for a look at a whole chat. */
+export function outline(messages: readonly TranscriptMessage[]): string[] {
+  return messages.map((m) => {
+    switch (m.kind) {
+      case "user":
+        return `> ${m.text}`;
+      case "assistant_text":
+        return m.text;
+      case "tool_use":
+        return `${m.name} ${JSON.stringify(m.input)}`;
+      case "tool_result":
+        return `= ${m.isError ? "error " : ""}${m.content.trim()}`;
+      case "system":
+        return `${m.subtype}: ${m.text ?? ""}`;
+      default:
+        return m.kind;
+    }
+  });
 }
 
 export type RealCodex = Awaited<ReturnType<typeof startRealCodex>>;
