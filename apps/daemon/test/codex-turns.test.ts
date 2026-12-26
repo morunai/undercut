@@ -60,6 +60,33 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
     expect(outline(t.heard())).toEqual(chat);
   });
 
+  test.concurrent("[prompt] queued while a reply is written: the reply is finished first; typed there, it is cut off", async () => {
+    const t = await on.open();
+    await t.turn("hello");
+    await t.send("slow 3 whole");
+    await t.shows("word3");
+    expect(await t.send("queued words", { whileWorking: "queue" })).toMatchObject({ delivery: "queued" });
+    expect(await t.send("and more", { whileWorking: "queue" })).toMatchObject({ delivery: "queued" });
+    await on.read("and more");
+    await t.is("idle");
+    const chat = outline(await t.chat()).slice(2);
+    expect(chat.filter((l) => l.startsWith(">"))).toEqual(["> slow 3 whole", "> queued words", "> and more"]);
+    expect(chat[1]).toMatch(/^word0 .*word11 $/);
+
+    await t.send("slow 9 cut");
+    await t.shows("word7");
+    t.type("typed there");
+    await Bun.sleep(400);
+    t.key("Enter");
+    await on.read("typed there");
+    await t.is("idle");
+    const cut = outline(await t.chat()).slice(-4);
+    expect(cut[0]).toBe("> slow 9 cut");
+    expect(cut[1]).toStartWith("word0 word1 ");
+    expect(cut[2]).toBe("> typed there");
+    expect(cut[3]).toContain("Echo");
+  });
+
   test.concurrent("[stop] from an app and with Esc: idle at once, no news, and what was written stays", async () => {
     const t = await on.open();
     // The words of a very first reply may begin before the conversation can be followed.

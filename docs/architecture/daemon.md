@@ -434,7 +434,8 @@ window ── codex --remote unix://SOCK ──┐
 If `turn/completed` gets lost, an idle status (after 1 s) or a look every 15 s finds the end.
 
 **Prompts** go to the server, so a draft in the terminal stays: `turn/start` when idle, `turn/steer` for `queue`,
-`turn/interrupt` and then `turn/start` for `interrupt`. If the turn ended just before, the prompt starts the next one. If
+`turn/interrupt` and then `turn/start` for `interrupt`. A message sent into a turn makes Codex drop the reply it is
+writing, so a queued one waits in the link until that reply is complete. If the turn ended just before, the prompt starts the next one. If
 the answer to a send gets lost, the message is looked for by its `clientUserMessageId` and sent again only when it is not
 there; one sent into a running turn, or to a Codex that is only slow, is never sent twice, the user is told instead. While Codex waits for an answer, prompts
 get a 409: a message sent then is lost when the user answers with Esc. `asCommand` and `submit: false` are pasted into the

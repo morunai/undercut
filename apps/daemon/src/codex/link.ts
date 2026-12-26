@@ -197,6 +197,9 @@ export class CodexLink {
   private readonly over = new Set<string>();
   /** Replies being written that were seen from their first word. */
   private readonly writing = new Map<string, { text: string; parts: number }>();
+  /** Queued while a reply is written: Codex would drop the reply for it. */
+  private later: string[] = [];
+  private sending = false;
   private tokens = { all: 0, before: 0 };
 
   /** Conversations that wait for an answer, the server's open requests, and what the user was told about them. */
@@ -374,6 +377,7 @@ export class CodexLink {
       .then(() => this.enter(id, again))
       .finally(() => {
         if (--this.joins === 0) this.release();
+        void this.sendLater();
       });
     this.joining = work.catch((err) => {
       if (this.closed) return;
@@ -739,12 +743,21 @@ export class CodexLink {
     }
   }
 
-  /** The first message of a turn began it; others were sent into it. */
+  /** The first message of a turn began it; others were sent into it, and end a reply that is being written. */
   private said(item: CodexItem): void {
+    this.keepWriting(item.completedAtMs ?? this.deps.clock.now());
     this.history?.add(linesOf(item));
     if (!this.turn || this.turn.told) return;
     this.turn.told = true;
     this.tell("UserPromptSubmit", { prompt: promptOf(item) });
+  }
+
+  /** Codex forgets a reply that is cut off. */
+  private keepWriting(at: number): void {
+    for (const [id, { text }] of this.writing) {
+      if (text) this.history?.add(linesOf({ type: "agentMessage", id, text, completedAtMs: at }));
+    }
+    this.writing.clear();
   }
 
   private written(id: string, delta: string): void {
@@ -769,6 +782,7 @@ export class CodexLink {
     for (const c of callsOf(item)) {
       this.tell("PostToolUse", { tool_name: c.name, tool_input: c.input, tool_use_id: c.id });
     }
+    void this.sendLater();
   }
 
   private finish(turn: CodexTurn): void {
@@ -778,12 +792,7 @@ export class CodexLink {
     const mine = this.turn;
     this.turn = undefined;
     const lines = endLines(turn);
-    // Codex forgets a reply that was cut off.
-    if (lines.length > 0) {
-      for (const [id, { text }] of this.writing) {
-        if (text) this.history?.add(linesOf({ type: "agentMessage", id, text, completedAtMs: lines[0]?.at ?? null }));
-      }
-    }
+    if (lines[0]) this.keepWriting(lines[0].at);
     this.writing.clear();
     this.history?.add(lines);
 
@@ -805,6 +814,7 @@ export class CodexLink {
     }
     // An agent of its own may still ask something.
     if (this.waiting.size > 0) this.awaitAnswer();
+    void this.sendLater();
   }
 
   // -- waiting for the user ----------------------------------------------------------------------
@@ -1192,9 +1202,22 @@ export class CodexLink {
     const text = sanitizePaste(raw);
     if (text.trim() === "") throw new CcxError("bad_request", "prompt is empty");
     await this.ready(whileWorking);
-    if (this.turn && whileWorking === "interrupt" && !(await this.interrupt())) {
-      throw new CcxError("conflict", "Codex did not stop its turn; the prompt was not sent.");
+    if (this.turn && whileWorking === "queue" && (this.writing.size > 0 || this.later.length > 0)) {
+      this.later.push(text);
+      return "queued";
     }
+    if (this.turn && whileWorking === "interrupt") {
+      const before = this.later.splice(0);
+      if (!(await this.interrupt())) {
+        this.later.unshift(...before);
+        throw new CcxError("conflict", "Codex did not stop its turn; the prompt was not sent.");
+      }
+      return this.send([...before, text].join("\n\n"), settings);
+    }
+    return this.send(text, settings);
+  }
+
+  private async send(text: string, settings: object = {}): Promise<PromptDelivery> {
     const id = randomUUID();
     const message = {
       threadId: this.root,
@@ -1218,6 +1241,42 @@ export class CodexLink {
       if (err instanceof RpcLost) throw new CcxError("conflict", `Codex: ${UNCONFIRMED}`, { cause: err });
       throw new CcxError("conflict", `Codex did not take the prompt: ${(err as Error).message}`, { cause: err });
     }
+  }
+
+  /** What waited for the end of a reply. What Codex cannot take right now waits for its next step. */
+  private async sendLater(): Promise<void> {
+    if (this.sending || this.later.length === 0 || !this.deps.open()) return;
+    this.sending = true;
+    try {
+      while (this.later.length > 0 && this.writing.size === 0) {
+        await this.ready("queue");
+        const text = this.later.shift();
+        if (text === undefined) break;
+        await this.send(text).catch((err) => {
+          const content = `This may not have reached Codex: ${text}`;
+          this.history?.add([
+            { uuid: randomUUID(), at: Date.now(), type: "system", subtype: "informational", content },
+          ]);
+          this.deps.log?.("a queued prompt did not reach Codex", err);
+        });
+      }
+    } catch (err) {
+      this.deps.log?.("Codex takes no queued prompt now", err);
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  /** The daemon ends: what still waits is sent now, though the reply is lost for it. */
+  async leave(): Promise<void> {
+    if (!this.turn || this.later.length === 0 || !this.following) return;
+    await this.send(this.later.splice(0).join("\n\n")).catch(() => {});
+  }
+
+  /** Its window goes: nothing more is said to it, and its turn is over if it can be told within `waitMs`. */
+  async halt(waitMs: number): Promise<void> {
+    this.later = [];
+    await this.interrupt(waitMs);
   }
 
   /** As the next turn. */

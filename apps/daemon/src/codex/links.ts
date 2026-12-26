@@ -112,6 +112,7 @@ export class CodexLinks {
     clearInterval(this.timer);
     this.watcher?.close();
     await this.sweeping;
+    await Promise.race([Promise.all([...this.links.values()].map(({ link }) => link.leave())), Bun.sleep(1000)]);
     for (const { link } of this.links.values()) link.close();
     this.links.clear();
   }
@@ -191,7 +192,7 @@ export class CodexLinks {
   /** Its turn is over, if Codex can be told within `waitMs`. */
   async halt(threadId: string, waitMs: number): Promise<void> {
     const link = this.links.get(threadId)?.link;
-    if (link?.following) await link.interrupt(waitMs).catch(() => {});
+    if (link?.following) await link.halt(waitMs).catch(() => {});
   }
 
   /**

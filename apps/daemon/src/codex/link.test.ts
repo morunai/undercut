@@ -539,6 +539,56 @@ describe("prompts and Stop", () => {
     expect(s.sent()).toEqual(["turn/steer"]);
   });
 
+  test("while a reply is written, what is queued waits for its end, in its order; Stop and send now do not", async () => {
+    const s = await ready("work");
+    const reply = () => {
+      const item = s.server.item(s.id, { type: "agentMessage", text: "" }, false);
+      s.server.say("item/agentMessage/delta", { threadId: s.id, itemId: item.id, delta: "half a" }, s.id);
+      return item;
+    };
+    const first = reply();
+    await waitUntil(() => s.activity.length > 1);
+    await Bun.sleep(20);
+    expect(await s.link.prompt("slow one", "queue")).toBe("queued");
+    expect(await s.link.prompt("slow two", "queue")).toBe("queued");
+    await Bun.sleep(50);
+    expect(s.sent()).toEqual([]);
+    s.server.finishItem(s.id, { ...first, text: "half a reply" });
+    await waitUntil(() => s.sent().length === 2);
+    await waitUntil(async () => (await s.file()).length === 4);
+    expect(await s.file()).toEqual(["user: work", "assistant: half a reply", "user: slow one", "user: slow two"]);
+
+    // The turn ends with the reply: they begin the next one.
+    const last = reply();
+    await Bun.sleep(20);
+    await s.link.prompt("slow three", "queue");
+    s.server.finishItem(s.id, { ...last, text: "Done." });
+    s.server.end(s.id);
+    await waitUntil(async () => (await s.file()).at(-1) === "user: slow three");
+    expect(s.now().status).toBe("working");
+
+    reply();
+    await Bun.sleep(20);
+    await s.link.prompt("four", "queue");
+    expect(await s.link.prompt("five", "interrupt")).toBe("submitted");
+    await waitUntil(async () => (await s.file()).at(-1) === "assistant: Echo: four\n\nfive");
+
+    // Typed in the terminal it cuts the reply off: what was on the screen stays.
+    s.server.begin(s.id, "again");
+    reply();
+    s.server.user(s.id, "stop that");
+    await waitUntil(async () => (await s.file()).at(-1) === "user: stop that");
+    expect((await s.file()).at(-2)).toBe("assistant: half a");
+    // The window closes, or its thread is handed over: nothing more is said to it.
+    const sent = s.sent().length;
+    reply();
+    await Bun.sleep(20);
+    await s.link.prompt("six", "queue");
+    await s.link.halt(TIMES.stop);
+    await Bun.sleep(100);
+    expect(s.sent()).toHaveLength(sent);
+  });
+
   test("Stop: idle when Codex says so; what was written so far is kept, though Codex forgets it", async () => {
     const s = await ready("work");
     const reply = s.server.item(s.id, { type: "agentMessage", text: "" }, false);
