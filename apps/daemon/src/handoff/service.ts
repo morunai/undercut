@@ -413,9 +413,9 @@ export class Handoffs implements HandoffService {
       activeSessionId: thread.activeSessionId ?? null,
       handoff: thread.handoff ?? null,
     };
-    // Its end clears both. Codex writes its last words itself. A command is noted in another form.
+    // Its end clears both. Codex's last words are written when it stops. A command is noted in another form.
     const reply = thread.agent ? undefined : this.deps.writing?.(id);
-    const prompts = thread.agent ? [] : (this.said.get(id) ?? []).filter((p) => !/^[/!]/.test(p.trim()));
+    const prompts = (this.said.get(id) ?? []).filter((p) => !/^[/!]/.test(p.trim()));
     const unwritten: Unwritten = { prompts, ...(reply ? { reply } : {}) };
     this.inHand.add(id);
     try {

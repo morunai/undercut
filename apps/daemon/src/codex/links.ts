@@ -175,6 +175,12 @@ export class CodexLinks {
     for (const id of sessionIds) dropHistory(this.deps.ccxHome, id);
   }
 
+  /** Its turn is over, if Codex can be told within `waitMs`. */
+  async halt(threadId: string, waitMs: number): Promise<void> {
+    const link = this.links.get(threadId)?.link;
+    if (link?.following) await link.interrupt(waitMs).catch(() => {});
+  }
+
   /**
    * The thread's window was just closed for good, or has something else in it: resolves when nothing of its Codex runs,
    * and removes its files. False: something did not end.
@@ -260,8 +266,7 @@ export class CodexLinks {
    */
   private async finish(threadId: string, socket: string, pgid: number, termAt: number): Promise<boolean> {
     // Told to stop, it has nothing to finish, and Codex notes the turn as interrupted.
-    const link = this.links.get(threadId)?.link;
-    if (link?.following) await link.interrupt(INTERRUPT_MS).catch(() => {});
+    await this.halt(threadId, INTERRUPT_MS);
     const mine = async () =>
       (await processes((all) => all.filter((p) => p.pgid === pgid))).filter((p) => p.args.includes(`unix://${socket}`));
     let left = await mine();

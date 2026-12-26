@@ -198,7 +198,7 @@ export interface ThreadServiceDeps {
   /** The running Codex of threads that have one, and what it leaves behind (codex/links.ts). */
   codex?: Pick<
     CodexLinks,
-    "launching" | "prompt" | "ready" | "interrupt" | "models" | "choose" | "shows" | "end" | "forget"
+    "launching" | "prompt" | "ready" | "interrupt" | "models" | "choose" | "shows" | "halt" | "end" | "forget"
   >;
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
@@ -257,8 +257,9 @@ export interface ThreadHands {
   /** Refuses when an agent cannot start here: the folder is gone, or the conversation runs in another terminal. */
   check(): Promise<void>;
   /**
-   * Ends the agent by hanging up on it, and keeps the window from starting one. No Esc before that: Claude Code sends
-   * what is queued as soon as a turn is interrupted. False: something did not end, not even when it was killed.
+   * Ends the agent by hanging up on it, and keeps the window from starting one. False: something did not end, not even
+   * when it was killed. Nothing reaches its model any more: Claude Code gets no Esc before that, because it sends what is
+   * queued as soon as a turn is interrupted; Codex, which goes on with a turn when it is hung up on, is stopped first.
    */
   clear(message: string): Promise<boolean>;
   /** Starts the agent the thread has now, in the conversation it has now. */
@@ -961,7 +962,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     req: PromptRequest,
   ): Promise<PromptResponse> {
     if (req.submit !== false && !req.asCommand) {
-      return { ok: true, delivery: await codex.prompt(thread.id, req.text, req.whileWorking) };
+      const delivery = await codex.prompt(thread.id, req.text, req.whileWorking);
+      // Codex shows it only once it is read, which a handoff may prevent.
+      if (delivery === "queued") this.deps.prompted?.(thread.id, req.text);
+      return { ok: true, delivery };
     }
     const text = promptText(req.text, { asCommand: req.asCommand === true });
     await codex.ready(thread.id, req.submit === false ? "queue" : req.whileWorking);
@@ -1118,6 +1122,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const pids = new Set([...(pid === undefined ? [] : [pid]), ...(snap ? terminalClaudes(snap) : [])]);
       // Should the daemon end now, the window opens what it had.
       const back = buildThreadLaunch(this.launchCtx(), thread, await this.launchMode(thread));
+      if (thread.agent) await this.deps.codex?.halt(threadId, 3000);
       await this.deps.tmux.parkPane(thread.tmuxWindow, win.paneId, back, message);
       gone = await ended([...pids], this.deps.hangUpMs ?? 5000, this.deps.signals);
     }
