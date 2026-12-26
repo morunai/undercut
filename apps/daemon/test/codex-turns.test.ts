@@ -5,6 +5,7 @@
  *   bun run check:codex
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { outline, type RealCodex, startRealCodex } from "./fixtures/real-codex";
@@ -60,6 +61,9 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
 
   test.concurrent("[stop] from an app and with Esc: idle at once, no news, and what was written stays", async () => {
     const t = await on.open();
+    // The words of a very first reply may begin before the conversation can be followed.
+    await t.turn("hello");
+    await on.api("PATCH", `/v1/threads/${t.id}`, { read: true });
     for (const stop of [t.stop, () => t.key("Escape")]) {
       await t.send("slow 9 words");
       await t.is("working");
@@ -76,6 +80,22 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
     }
     expect((await t.stop()).httpStatus).toBe(200); // nothing to stop
     await t.turn("still there");
+  });
+
+  test.concurrent("[stop] a command in the background goes on, as with Esc in the terminal; `/stop` ends it", async () => {
+    const t = await on.open();
+    await t.turn('tool exec_command {"cmd":"sleep 71","yield_time_ms":1000}');
+    const runs = (cmd: string) => spawnSync("pgrep", ["-f", `^${cmd}$`]).status === 0;
+    for (const stop of [t.stop, () => t.key("Escape")]) {
+      await t.send('tool exec_command {"cmd":"sleep 72","yield_time_ms":30000}');
+      await until(() => runs("sleep 72"), "it runs");
+      await Bun.sleep(700); // one that has only just begun is ended with the turn
+      await stop();
+      await t.is("idle", 2000);
+      expect([runs("sleep 71"), runs("sleep 72")]).toEqual([true, true]);
+    }
+    expect(await t.send("/stop", { asCommand: true })).toMatchObject({ delivery: "submitted" });
+    await until(() => !runs("sleep 71") && !runs("sleep 72"), "all of them ended", 5000);
   });
 
   test.concurrent("[prompt] send now: the turn is stopped and the prompt read", async () => {
@@ -116,8 +136,9 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
     const t = await on.open();
     await t.send("esc echo outside");
     await t.is("needs_input");
-    expect((await t.now()).pendingInput).toMatchObject({ text: "Bash: echo outside", toolName: "Bash" });
+    expect((await t.card()).summary).toBe("Bash: echo outside");
     expect((await t.send("now?", { whileWorking: "queue" })).httpStatus).toBe(409);
+    await t.asks();
     t.type("y");
     await t.is("idle");
     expect((await t.now()).pendingInput).toBeUndefined();
@@ -269,7 +290,8 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
     expect(chat.filter((l) => l.startsWith(">"))).toHaveLength(2);
     await spawn("esc echo child");
     await t.is("needs_input");
-    expect((await t.now()).pendingInput?.text).toBe("Bash: echo child");
+    expect((await t.card()).summary).toBe("Bash: echo child");
+    await t.asks();
     t.type("y");
     await t.is("idle");
   });
@@ -348,8 +370,9 @@ describe.skipIf(!codex)("a Codex that was not followed all the time", () => {
       await t.is("needs_input");
       await on.stopDaemon();
       await on.start();
-      await until(async () => (await t.now()).pendingInput?.text === "Bash: echo away", "what is asked", 5000);
+      expect((await t.card(5000)).summary).toBe("Bash: echo away");
       expect((await t.now()).status).toBe("needs_input");
+      await t.asks();
       t.type("y");
       await t.is("idle");
 

@@ -10,6 +10,8 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import type {
   EventPayload,
+  PermissionDecisionRequest,
+  PermissionRequest,
   PromptRequest,
   StateSnapshot,
   Thread,
@@ -28,6 +30,9 @@ export async function startRealCodex(
   opts: {
     /** false: the folder question comes first, as for a new user. Default: the test's folder is trusted. */
     trusted?: boolean;
+    /** More of config.toml: top-level settings, then `[tables]`. */
+    settings?: readonly string[];
+    tables?: readonly string[];
   } = {},
 ) {
   const socket = `${testTmuxSocket()}-${name}`;
@@ -65,6 +70,7 @@ export async function startRealCodex(
       'model = "gpt-5.5"',
       'model_provider = "test"',
       "check_for_update_on_startup = false",
+      ...(opts.settings ?? []),
       "[model_providers.test]",
       'name = "test"',
       `base_url = "${model.url}"`,
@@ -74,6 +80,7 @@ export async function startRealCodex(
       "[notice.model_migrations]",
       '"gpt-5.5" = "gpt-6-sol"',
       ...(opts.trusted === false ? [] : [`[projects.${JSON.stringify(repo)}]`, 'trust_level = "trusted"']),
+      ...(opts.tables ?? []),
       "",
     ].join("\n"),
   );
@@ -91,6 +98,102 @@ export async function startRealCodex(
     spawnSync("ps", ["-ww", "-axo", "pid=,args="], { encoding: "utf8" })
       .stdout.split("\n")
       .filter((line) => line.includes(`unix://${env.CCX_HOME}`));
+
+  /** A thread there is, with its window as it is now. */
+  function follow(thread: Thread) {
+    const { id, tmuxPaneId } = thread;
+    const pane = tmuxPaneId as string;
+    const screen = () => tmux("capture-pane", "-p", "-t", pane);
+    return {
+      id,
+      pane,
+      screen,
+      key: (...keys: string[]) => tmux("send-keys", "-t", pane, ...keys),
+      type: (text: string) => tmux("send-keys", "-t", pane, "-l", text),
+      shows: (text: string | RegExp, ms?: number) =>
+        until(() => (typeof text === "string" ? screen().includes(text) : text.test(screen())), String(text), ms).catch(
+          (err) => {
+            throw new Error(`${err.message}\n${screen()}`);
+          },
+        ),
+      /** The terminal asks for an approval and takes a key: the card is there sooner. */
+      asks: async () => {
+        await until(() => screen().includes("Press enter to confirm"), "the terminal's question");
+        await Bun.sleep(300);
+      },
+      /** The card apps have for what Codex asks. */
+      card: async (ms?: number): Promise<PermissionRequest> => {
+        let found: PermissionRequest | undefined;
+        await until(
+          async () => {
+            const { permissions } = await api<StateSnapshot>("GET", "/v1/state");
+            found = permissions.find((p) => p.threadId === id && p.status === "pending");
+            return found;
+          },
+          "a card",
+          ms,
+        ).catch((err) => {
+          throw new Error(`${err.message}\n${screen()}`);
+        });
+        return found as PermissionRequest;
+      },
+      /** What became of it. */
+      outcome: (p: PermissionRequest) =>
+        phone.events.flatMap((e) =>
+          e.type === "permission.resolved" && e.payload.permission.id === p.id ? [e.payload.permission] : [],
+        )[0],
+      answer: (p: PermissionRequest, body: Partial<PermissionDecisionRequest>) =>
+        api("POST", `/v1/permissions/${p.id}`, { threadId: id, inputDigest: p.inputDigest, ...body }),
+      now: async () => (await api<StateSnapshot>("GET", "/v1/state")).threads.find((t) => t.id === id) as Thread,
+      delete: () => api("DELETE", `/v1/threads/${id}`),
+      /** Both clients have been told; how long that took. */
+      is: (s: ThreadStatus, ms?: number) =>
+        until(() => clients.every((c) => c.thread(id)?.status === s), s, ms).catch((err) => {
+          throw new Error(`${err.message}, is ${clients.map((c) => c.thread(id)?.status)}\n${screen()}`);
+        }),
+      statuses: (from = 0) => phone.statuses(id, from),
+      /** What the working line said, in order. */
+      line: () =>
+        mac.events.flatMap((e) =>
+          e.type === "thread.activity" && e.threadId === id && e.payload.activity ? [e.payload.activity] : [],
+        ),
+      send: (text: string, extra: Partial<PromptRequest> = {}) =>
+        api<{ delivery?: string; error?: { message: string } }>("POST", `/v1/threads/${id}/prompt`, {
+          text,
+          ...extra,
+        }),
+      /** Sends a prompt and waits for the end of its turn. */
+      turn: async (text: string) => {
+        // Counted, not timed: the end of the turn before may be of the same millisecond.
+        const before = phone.statuses(id).length;
+        const since = () => phone.statuses(id).slice(before);
+        const sent = await api("POST", `/v1/threads/${id}/prompt`, { text });
+        if (sent.httpStatus !== 200) throw new Error(`"${text}" refused: ${JSON.stringify(sent)}\n${screen()}`);
+        await until(() => {
+          return since().includes("working") && since().at(-1) === "idle";
+        }, `the turn of "${text}"`).catch((err) => {
+          throw new Error(`${err.message}: ${since()}\n${screen()}`);
+        });
+      },
+      stop: () => api("POST", `/v1/threads/${id}/interrupt`),
+      /** The chat as an app loads it. */
+      chat: async (query = ""): Promise<TranscriptMessage[]> =>
+        (await api<TranscriptPage>("GET", `/v1/threads/${id}/transcript${query}`)).messages,
+      /** The chat as an app that only listens has it: every message once, in the order they came. */
+      heard: () => {
+        const seen = new Map<string, TranscriptMessage>();
+        for (const e of phone.events) {
+          if (e.type !== "transcript.appended" || e.threadId !== id) continue;
+          for (const m of e.payload.messages) seen.set(`${m.uuid} ${m.kind}`, m);
+        }
+        return [...seen.values()];
+      },
+      live: () =>
+        phone.events.flatMap((e): EventPayload<"transcript.partial">[] =>
+          e.type === "transcript.partial" && e.threadId === id ? [e.payload] : [],
+        ),
+    };
+  }
 
   await daemon.start();
   const { project } = await api<{ project: { id: string } }>("POST", "/v1/projects", { repoPath: repo });
@@ -119,72 +222,9 @@ export async function startRealCodex(
         ...body,
       });
       if (made.httpStatus !== 201) throw new Error(`no thread: ${JSON.stringify(made)}`);
-      const { id, tmuxPaneId } = made.thread;
-      const pane = tmuxPaneId as string;
-      const screen = () => tmux("capture-pane", "-p", "-t", pane);
-      return {
-        id,
-        pane,
-        screen,
-        key: (...keys: string[]) => tmux("send-keys", "-t", pane, ...keys),
-        type: (text: string) => tmux("send-keys", "-t", pane, "-l", text),
-        shows: (text: string | RegExp, ms?: number) =>
-          until(
-            () => (typeof text === "string" ? screen().includes(text) : text.test(screen())),
-            String(text),
-            ms,
-          ).catch((err) => {
-            throw new Error(`${err.message}\n${screen()}`);
-          }),
-        now: async () => (await api<StateSnapshot>("GET", "/v1/state")).threads.find((t) => t.id === id) as Thread,
-        delete: () => api("DELETE", `/v1/threads/${id}`),
-        /** Both clients have been told; how long that took. */
-        is: (s: ThreadStatus, ms?: number) =>
-          until(() => clients.every((c) => c.thread(id)?.status === s), s, ms).catch((err) => {
-            throw new Error(`${err.message}, is ${clients.map((c) => c.thread(id)?.status)}\n${screen()}`);
-          }),
-        statuses: (from = 0) => phone.statuses(id, from),
-        /** What the working line said, in order. */
-        line: () =>
-          mac.events.flatMap((e) =>
-            e.type === "thread.activity" && e.threadId === id && e.payload.activity ? [e.payload.activity] : [],
-          ),
-        send: (text: string, extra: Partial<PromptRequest> = {}) =>
-          api<{ delivery?: string; error?: { message: string } }>("POST", `/v1/threads/${id}/prompt`, {
-            text,
-            ...extra,
-          }),
-        /** Sends a prompt and waits for the end of its turn. */
-        turn: async (text: string) => {
-          const at = Date.now();
-          const sent = await api("POST", `/v1/threads/${id}/prompt`, { text });
-          if (sent.httpStatus !== 200) throw new Error(`"${text}" refused: ${JSON.stringify(sent)}\n${screen()}`);
-          await until(() => {
-            const s = phone.statuses(id, at);
-            return s.includes("working") && s.at(-1) === "idle";
-          }, `the turn of "${text}"`).catch((err) => {
-            throw new Error(`${err.message}: ${phone.statuses(id, at)}\n${screen()}`);
-          });
-        },
-        stop: () => api("POST", `/v1/threads/${id}/interrupt`),
-        /** The chat as an app loads it. */
-        chat: async (query = ""): Promise<TranscriptMessage[]> =>
-          (await api<TranscriptPage>("GET", `/v1/threads/${id}/transcript${query}`)).messages,
-        /** The chat as an app that only listens has it: every message once, in the order they came. */
-        heard: () => {
-          const seen = new Map<string, TranscriptMessage>();
-          for (const e of phone.events) {
-            if (e.type !== "transcript.appended" || e.threadId !== id) continue;
-            for (const m of e.payload.messages) seen.set(`${m.uuid} ${m.kind}`, m);
-          }
-          return [...seen.values()];
-        },
-        live: () =>
-          phone.events.flatMap((e): EventPayload<"transcript.partial">[] =>
-            e.type === "transcript.partial" && e.threadId === id ? [e.payload] : [],
-          ),
-      };
+      return follow(made.thread);
     },
+    follow,
     /** The model was asked this by a user (not for a title). */
     read: (text: string) => until(() => model.asked.some((a) => a.user === text), `"${text.slice(0, 60)}" read`),
     close: async () => {
