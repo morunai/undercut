@@ -436,7 +436,7 @@ If `turn/completed` gets lost, an idle status (after 1 s) or a look every 15 s f
 **Prompts** go to the server, so a draft in the terminal stays: `turn/start` when idle, `turn/steer` for `queue`,
 `turn/interrupt` and then `turn/start` for `interrupt`. If the turn ended just before, the prompt starts the next one. If
 the answer to a send gets lost, the message is looked for by its `clientUserMessageId` and sent again only when it is not
-there; one sent into a running turn is never sent twice, the user is told instead. While Codex waits for an answer, prompts
+there; one sent into a running turn, or to a Codex that is only slow, is never sent twice, the user is told instead. While Codex waits for an answer, prompts
 get a 409: a message sent then is lost when the user answers with Esc. `asCommand` and `submit: false` are pasted into the
 terminal, a command only when its input box is empty; a Codex that is not running is started for it first, because on its
 command line a command is something said. The prompt a thread starts with goes before one sent right after. **Stop** is

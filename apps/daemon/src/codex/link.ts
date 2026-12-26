@@ -100,8 +100,12 @@ const TIMES = {
   lost: 20_000,
   /** How long until a turn that runs is among the others. */
   listed: 2000,
-  /** How long a prompt waits for Codex to be ready, a stop for its end, and an unanswered message to show up. */
+  /**
+   * How long a prompt waits for Codex to be ready and for its answer, a stop for its end, and an unanswered message to
+   * show up.
+   */
   ready: 10_000,
+  answer: 10_000,
   stop: 10_000,
   arrival: 5000,
 };
@@ -153,6 +157,8 @@ interface Request {
 const LATER = "asked again after the next connection";
 /** What the terminal sends when its user says yes to a plan. */
 const IMPLEMENT = "Implement the plan.";
+const UNCONFIRMED = "no confirmation came; look in its terminal before you send it again";
+export const SERVER_ENDED = "Codex's server ended; quit Codex in its terminal and open the thread again";
 const PLAN_ASKED = "Codex asks whether to carry out its plan";
 /** Codex waits for its user as long as it takes. */
 const CARD_MS = 24 * 3600_000;
@@ -243,7 +249,7 @@ export class CodexLink {
   serverGone(): void {
     this.close();
     const t = setTimeout(() => {
-      this.ask("Codex's server ended; quit Codex in its terminal and open the thread again");
+      this.ask(SERVER_ENDED);
       this.deps.activity?.(this.deps.threadId, undefined);
     }, this.t.waiting);
     t.unref?.();
@@ -1199,17 +1205,31 @@ export class CodexLink {
           // The turn ended just now: it begins the next one.
         }
       }
-      try {
-        await this.call("turn/start", { ...message, ...settings });
-      } catch (err) {
-        if (!(err instanceof RpcLost)) throw err;
-        await this.ready("queue");
-        if (!(await this.arrived(id))) await this.call("turn/start", { ...message, ...settings });
-      }
+      await this.begun({ ...message, ...settings }, id);
       return "submitted";
     } catch (err) {
       if (err instanceof CcxError) throw err;
+      if (err instanceof RpcLost) throw new CcxError("conflict", `Codex: ${UNCONFIRMED}`, { cause: err });
       throw new CcxError("conflict", `Codex did not take the prompt: ${(err as Error).message}`, { cause: err });
+    }
+  }
+
+  /** As the next turn. */
+  private async begun(params: object, id: string): Promise<void> {
+    const { rpc } = this;
+    try {
+      await this.call("turn/start", params, this.t.answer);
+    } catch (err) {
+      if (!(err instanceof RpcLost)) throw err;
+      // Codex is only slow and reads it yet: a second one would do its work twice.
+      const slow = rpc !== undefined && this.rpc === rpc;
+      if (!slow) await this.ready("queue");
+      for (const until = Date.now() + (slow ? this.t.arrival : this.t.listed); ; await Bun.sleep(100)) {
+        if (await this.arrived(id).catch(() => false)) return;
+        if (Date.now() > until) break;
+      }
+      if (slow) throw new Error(UNCONFIRMED);
+      await this.call("turn/start", params, this.t.answer);
     }
   }
 
@@ -1224,7 +1244,7 @@ export class CodexLink {
       for (const until = Date.now() + this.t.arrival; ; await Bun.sleep(250)) {
         if (await this.arrived(id)) return;
         if (!this.turn) throw new RpcRefused("the turn ended");
-        if (Date.now() > until) throw new Error("no confirmation came; look in its terminal before you send it again");
+        if (Date.now() > until) throw new Error(UNCONFIRMED);
       }
     }
   }

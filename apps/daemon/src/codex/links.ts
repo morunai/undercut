@@ -30,7 +30,7 @@ import { processReader } from "../system/processes";
 import { exec } from "../tmux/exec";
 import { dropHistory } from "./history";
 import { codexRunDir, codexSocket, serverArgs } from "./launch";
-import type { CodexLink, CodexLinkDeps } from "./link";
+import { type CodexLink, type CodexLinkDeps, SERVER_ENDED } from "./link";
 
 /** What only the server's process tells its link. */
 export type CodexServer = Pick<CodexLinkDeps, "threadId" | "socket" | "since" | "open" | "terminal" | "prompted">;
@@ -165,7 +165,13 @@ export class CodexLinks {
       const found = this.links.get(threadId);
       // Not that of the window before.
       if (found && found.pid === readPid(codexSocket(this.deps.ccxHome, threadId))) return found.link;
-      if (Date.now() > until) throw new CcxError("conflict", "Codex is still starting; try again in a moment.");
+      if (Date.now() > until) {
+        const starting = readPid(codexSocket(this.deps.ccxHome, threadId)) !== undefined;
+        throw new CcxError(
+          "conflict",
+          starting ? "Codex is still starting; try again in a moment." : `${SERVER_ENDED}.`,
+        );
+      }
       this.look();
     }
   }
@@ -231,14 +237,23 @@ export class CodexLinks {
           this.deps.log?.(`ending the Codex server of a closed window (pid ${pid})`);
           await this.finish(threadId, socket, server.pgid, 0);
         }
-        if (this.links.get(threadId)?.pid === pid) {
-          this.links.get(threadId)?.link.serverGone();
+        const now = this.links.get(threadId);
+        if (now?.pid === pid) {
+          now.link.serverGone();
           this.links.delete(threadId);
-        }
+        } else if (!now && this.before.get(threadId) !== pid) await this.lost(threadId, socket);
         // Unless the window was opened again meanwhile.
         if (readPid(socket) === pid) rmSync(`${socket}.pid`, { force: true });
       }),
     );
+  }
+
+  /** It died while the daemon was away. A terminal that is still there is of no use, and its thread may say it works. */
+  private async lost(threadId: string, socket: string): Promise<void> {
+    const terminal = (await processes((all) => all)).find((p) => p.args.includes(`--remote unix://${socket}`));
+    if (!terminal) return;
+    const server = { threadId, socket, since: 0, open: () => alive(terminal.pid), terminal: async () => false };
+    this.deps.link?.(server)?.serverGone();
   }
 
   private follow(threadId: string, socket: string, { pid, pgid }: Entry): void {

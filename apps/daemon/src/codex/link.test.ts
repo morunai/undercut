@@ -28,6 +28,7 @@ const TIMES = {
   retryMax: 60,
   lost: 300,
   ready: 400,
+  answer: 200,
   stop: 400,
   arrival: 400,
   listed: 200,
@@ -516,6 +517,19 @@ describe("prompts and Stop", () => {
       expect((await s.file()).filter((l) => l === `user: ${text}`)).toHaveLength(1);
     }
     expect(s.sent()).toHaveLength(3);
+  });
+
+  test("Codex answers late: the prompt is waited for, never sent twice; without a sign of it the user is told", async () => {
+    const s = await ready();
+    s.server.answers.set("turn/start", (p) => {
+      setTimeout(() => s.server.own["turn/start"]?.(p), TIMES.answer + 150);
+      return undefined;
+    });
+    expect(await s.link.prompt("take your time")).toBe("submitted");
+    await waitUntil(async () => (await s.file()).at(-1) === "assistant: Echo: take your time");
+    s.server.answers.set("turn/start", () => undefined);
+    await expect(s.link.prompt("into the void")).rejects.toThrow("look in its terminal");
+    expect(s.sent()).toEqual(["turn/start", "turn/start"]);
   });
 
   test("bug 17, into a turn: without a sign of it nothing is sent again, and the user is told", async () => {

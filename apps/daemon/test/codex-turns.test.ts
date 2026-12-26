@@ -109,6 +109,22 @@ describe.skipIf(!codex)("a Codex thread as the apps see it", () => {
     expect(outline(await t.chat()).slice(-2)).toEqual(["> instead", expect.stringContaining("Echo")]);
   });
 
+  test.concurrent("[prompt] a Codex that hangs for a while gets it once", async () => {
+    const t = await on.open();
+    await t.turn("before");
+    const server = on.serverPid(t.id) as number;
+    process.kill(server, "SIGSTOP");
+    const sent = t.send("only once");
+    await Bun.sleep(12_000);
+    process.kill(server, "SIGCONT");
+    expect(await sent).toMatchObject({ delivery: "submitted" });
+    await on.read("only once");
+    await t.is("idle");
+    await Bun.sleep(1000);
+    expect(on.model.asked.filter((a) => a.user === "only once")).toHaveLength(1);
+    expect(outline(await t.chat()).filter((l) => l === "> only once")).toHaveLength(1);
+  });
+
   test.concurrent("[prompt] a draft in the terminal stays; text with a slash is said, not run", async () => {
     const t = await on.open();
     await t.shows("Ask Codex");
@@ -391,6 +407,17 @@ describe.skipIf(!codex)("a Codex that was not followed all the time", () => {
       await t.turn("two");
       const said = outline(await t.chat()).filter((l) => l.startsWith(">"));
       expect(said).toEqual(["> one", "> esc echo away", "> slow 9 cut", expect.any(String), "> two"]);
+
+      // The same while the daemon is away.
+      await t.send("slow 9 again");
+      await t.is("working");
+      await on.stopDaemon();
+      process.kill(on.serverPid(t.id) as number, "SIGKILL");
+      await on.start();
+      await t.is("needs_input", 8000);
+      expect((await t.now()).pendingInput?.text).toContain("open the thread again");
+      const refused = await t.send("hello?");
+      expect(refused.error?.message).not.toContain("try again in a moment");
     } finally {
       await on.close();
     }

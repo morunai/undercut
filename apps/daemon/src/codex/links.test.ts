@@ -161,6 +161,30 @@ describe("the end of a Codex", () => {
     expect(s.alive()).toBe(false);
   });
 
+  test("a server that died while the daemon was away: its thread is told, if the terminal is still there", async () => {
+    const { ccxHome } = setup();
+    const told: string[] = [];
+    const link = (s: CodexServer) =>
+      ({
+        start: () => {},
+        close: () => {},
+        serverGone: () => s.open() && told.push(s.threadId),
+      }) as unknown as CodexLink;
+    const links = new CodexLinks({ ccxHome, intervalMs: 0, link });
+    for (const id of ["thr_open", "thr_closed"]) {
+      writeFileSync(`${codexSocket(ccxHome, id)}.pid`, `${spawnSync("/usr/bin/true").pid}\n`);
+    }
+    const words = ["--remote", `unix://${codexSocket(ccxHome, "thr_open")}`];
+    const terminal = spawn("/bin/sh", ["-c", "sleep 60; :", "codex", ...words], { detached: true, stdio: "ignore" });
+    started.push(terminal);
+    await links.sweep();
+    expect(told).toEqual(["thr_open"]);
+    await links.sweep();
+    expect(told).toHaveLength(1);
+    expect(readdirSync(codexRunDir(ccxHome))).toEqual([]);
+    process.kill(-(terminal.pid as number), "SIGKILL");
+  });
+
   test("looked at before its script has become Codex: found all the same, a moment later", async () => {
     const { ccxHome } = setup();
     const followed: string[] = [];
