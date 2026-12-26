@@ -24,7 +24,7 @@ import {
   watch,
 } from "node:fs";
 import { basename, join } from "node:path";
-import type { PromptDelivery, PromptWhileWorking } from "@ccx/protocol";
+import type { ClaudeModel, PromptDelivery, PromptWhileWorking } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import { processReader } from "../system/processes";
 import { exec } from "../tmux/exec";
@@ -33,7 +33,7 @@ import { codexRunDir, codexSocket, serverArgs } from "./launch";
 import type { CodexLink, CodexLinkDeps } from "./link";
 
 /** What only the server's process tells its link. */
-export type CodexServer = Pick<CodexLinkDeps, "threadId" | "socket" | "since" | "open" | "terminal">;
+export type CodexServer = Pick<CodexLinkDeps, "threadId" | "socket" | "since" | "open" | "terminal" | "prompted">;
 
 export interface CodexLinksDeps {
   /** Config.home. */
@@ -67,6 +67,10 @@ export class CodexLinks {
   private watcher: FSWatcher | undefined;
   /** By thread, with the pid of the server it follows. */
   private readonly links = new Map<string, { pid: number; link: CodexLink }>();
+  /** Threads whose next server starts with a prompt. */
+  private readonly prompted = new Set<string>();
+  /** The server a thread had before its window was started again: it may take a moment to end. */
+  private readonly before = new Map<string, number>();
 
   constructor(private readonly deps: CodexLinksDeps) {}
 
@@ -114,6 +118,15 @@ export class CodexLinks {
 
   // -- for the threads ---------------------------------------------------------------------------
 
+  /** Its window is about to start Codex, with a prompt or without. */
+  launching(threadId: string, prompted: boolean): void {
+    if (prompted) this.prompted.add(threadId);
+    else this.prompted.delete(threadId);
+    const old = readPid(codexSocket(this.deps.ccxHome, threadId));
+    if (old !== undefined) this.before.set(threadId, old);
+    this.unlink(threadId);
+  }
+
   async prompt(threadId: string, text: string, whileWorking?: PromptWhileWorking): Promise<PromptDelivery> {
     return (await this.linkOf(threadId)).prompt(text, whileWorking);
   }
@@ -127,6 +140,19 @@ export class CodexLinks {
     await (await this.linkOf(threadId)).interrupt();
   }
 
+  async models(threadId: string): Promise<ClaudeModel[]> {
+    return (await this.linkOf(threadId)).models();
+  }
+
+  async choose(threadId: string, model: string | undefined, effort: string | undefined): Promise<void> {
+    await (await this.linkOf(threadId)).choose(model, effort);
+  }
+
+  /** Whether the thread's terminal shows this conversation. */
+  shows(threadId: string, sessionId: string): boolean {
+    return this.links.get(threadId)?.link.conversation === sessionId;
+  }
+
   /** The thread's status may be wrong: Codex is asked. */
   recheck(threadId: string): void {
     this.links.get(threadId)?.link.recheck();
@@ -134,7 +160,8 @@ export class CodexLinks {
 
   /** A window that was just opened has its server in a moment. */
   private async linkOf(threadId: string): Promise<CodexLink> {
-    for (const until = Date.now() + 5000; ; await Bun.sleep(50)) {
+    // The window's script waits as long.
+    for (const until = Date.now() + 10_000; ; await Bun.sleep(50)) {
       const found = this.links.get(threadId);
       // Not that of the window before.
       if (found && found.pid === readPid(codexSocket(this.deps.ccxHome, threadId))) return found.link;
@@ -152,9 +179,10 @@ export class CodexLinks {
   async end(threadId: string): Promise<void> {
     const socket = codexSocket(this.deps.ccxHome, threadId);
     const pid = readPid(socket);
-    const server = pid === undefined ? undefined : await serverOf(socket, pid);
-    if (server) await this.finish(threadId, socket, server.pgid, TERM_AT);
+    const server = pid === undefined ? undefined : await processOf(pid);
+    if (isServer(server, socket)) await this.finish(threadId, socket, server.pgid, TERM_AT);
     this.unlink(threadId);
+    this.before.delete(threadId);
     for (const file of [socket, `${socket}.pid`, `${socket}.log`]) rmSync(file, { force: true });
   }
 
@@ -178,7 +206,12 @@ export class CodexLinks {
         const socket = join(codexRunDir(this.deps.ccxHome), name.slice(0, -".pid".length));
         const pid = readPid(socket);
         if (pid === undefined) return;
-        const server = await serverOf(socket, pid);
+        const found = await processOf(pid);
+        const server = isServer(found, socket) ? found : undefined;
+        // Its script has not become Codex yet (the same words, but another command), or is just doing so (no words; a
+        // server that was killed has none either).
+        const young = () => Date.now() - (statSync(`${socket}.pid`, { throwIfNoEntry: false })?.mtimeMs ?? 0) < 5000;
+        if (found && !server && (found.args === "" ? young() : found.args.includes(socket))) return;
         // The window's process is the leader of the server's group. While it lives, so does the thread's Codex.
         if (server && alive(server.pgid)) {
           this.follow(threadId, socket, server);
@@ -200,6 +233,7 @@ export class CodexLinks {
 
   private follow(threadId: string, socket: string, { pid, pgid }: Entry): void {
     const now = this.links.get(threadId);
+    if (this.before.get(threadId) === pid) return;
     // Its socket comes a moment after its pid.
     if (!this.deps.link || now?.pid === pid || !lstatSync(socket, { throwIfNoEntry: false })) return;
     this.unlink(threadId);
@@ -209,6 +243,7 @@ export class CodexLinks {
       since: statSync(`${socket}.pid`, { throwIfNoEntry: false })?.mtimeMs ?? Date.now(),
       open: () => alive(pgid),
       terminal: () => hasClient(pid, socket),
+      prompted: this.prompted.delete(threadId),
     });
     if (!link) return;
     this.links.set(threadId, { pid, link });
@@ -318,10 +353,12 @@ function below(all: Entry[], pids: readonly number[]): Entry[] {
   return out;
 }
 
-/** The server of `socket`, when the pid its script wrote down is still that. */
-async function serverOf(socket: string, pid: number): Promise<Process | undefined> {
-  return (await processes((all) => all.filter((p) => p.pid === pid))).find((p) => p.args.includes(serverArgs(socket)));
-}
+const processOf = async (pid: number): Promise<Process | undefined> =>
+  (await processes((all) => all.filter((p) => p.pid === pid)))[0];
+
+/** The pid its script wrote down may be somebody else's by now. */
+const isServer = (p: Process | undefined, socket: string): p is Process =>
+  p?.args.includes(serverArgs(socket)) === true;
 
 function signal(pid: number, name: NodeJS.Signals): void {
   try {

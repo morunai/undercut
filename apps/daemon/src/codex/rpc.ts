@@ -82,6 +82,11 @@ export class CodexRpc {
     });
   }
 
+  /** The user's answer to a request of the server's. */
+  answer(id: number | string, result: object): void {
+    this.send({ id, result });
+  }
+
   notify(method: string): void {
     this.send({ method });
   }

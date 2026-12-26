@@ -33,6 +33,10 @@ export function fakeCodexServer(socket: string) {
   const turns = new Map<string, CodexTurn[]>();
   const calls: { method: string; params: Params }[] = [];
   const answers = new Map<string, Answer>();
+  /** Items that run, by turn: only `thread/resume` tells of them. */
+  const begun = new Map<string, CodexItem[]>();
+  /** What clients answered to the server's own requests; the first answer to each counts. */
+  const replies: { id: number; result: unknown }[] = [];
   const clients = new Set<Socket>();
 
   /** To every client, or to those that follow the conversation. */
@@ -76,11 +80,17 @@ export function fakeCodexServer(socket: string) {
     const full = { id: randomUUID(), startedAtMs: Date.now(), completedAtMs: null, ...body } as CodexItem;
     say("item/started", { threadId: id, turnId: turn?.id, item: full }, id);
     if (done) finishItem(id, full);
+    else if (turn) begun.set(turn.id, [...(begun.get(turn.id) ?? []), full]);
     return full;
   };
   const finishItem = (id: string, body: CodexItem) => {
     const turn = running(id);
     const full = { ...body, completedAtMs: Date.now() };
+    if (turn)
+      begun.set(
+        turn.id,
+        (begun.get(turn.id) ?? []).filter((i) => i.id !== body.id),
+      );
     turn?.items?.push(full);
     say("item/completed", { threadId: id, turnId: turn?.id, item: full }, id);
   };
@@ -120,7 +130,12 @@ export function fakeCodexServer(socket: string) {
     "thread/resume": (p) => {
       if (!threads.has(p.threadId) && turns.size === 0) open({ id: p.threadId, createdAt: 1, preview: "from before" });
       if (!thread(p.threadId).preview) throw new Error(`no rollout found for thread id ${p.threadId}`);
-      return { thread: thread(p.threadId) };
+      const newest = turnsOf(p.threadId).at(-1);
+      const now = newest && { ...newest, items: [...(newest.items ?? []), ...(begun.get(newest.id) ?? [])] };
+      return {
+        thread: thread(p.threadId),
+        ...(p.initialTurnsPage ? { initialTurnsPage: { data: now ? [now] : [] } } : {}),
+      };
     },
     "thread/turns/list": (p) => {
       const newest = [...turnsOf(p.threadId)].reverse();
@@ -156,8 +171,13 @@ export function fakeCodexServer(socket: string) {
       open: (ws) => void clients.add(ws),
       close: (ws) => void clients.delete(ws),
       message(ws, raw) {
-        const m = JSON.parse(String(raw)) as { id?: number; method: string; params?: Params };
+        const m = JSON.parse(String(raw)) as { id?: number; method: string; params?: Params; result?: unknown };
         if (m.id === undefined) return;
+        if (m.method === undefined) {
+          replies.push({ id: m.id, result: m.result });
+          say("serverRequest/resolved", { requestId: m.id });
+          return;
+        }
         const params = m.params ?? ({} as Params);
         calls.push({ method: m.method, params });
         const { id, method } = m;
@@ -180,6 +200,7 @@ export function fakeCodexServer(socket: string) {
   return {
     calls,
     answers,
+    replies,
     threads,
     say,
     status,

@@ -3,6 +3,8 @@
  *
  * - What Codex does goes to the hook ingest as the events Claude Code's hooks would send, so that status, titles,
  *   unread, exports and branch tracking are the same code; the conversation goes to a transcript file (history.ts).
+ * - What Codex asks becomes a card for the apps (ask.ts). The terminal asks the same; the first answer counts, and the
+ *   server tells the other side.
  * - Prompts and Stop are calls to the server. What the user is typing in the terminal stays as it is.
  *
  * There is one way into a conversation, `join`: subscribe, write what the file lacks, then take the status from Codex
@@ -13,15 +15,25 @@
  * what was open before `/new`. The thread is the one the terminal shows, which is the last one that began or got busy.
  */
 import { randomUUID } from "node:crypto";
-import type { HookEventName, PromptDelivery, PromptWhileWorking, ThreadActivity, ThreadStatus } from "@ccx/protocol";
+import type {
+  AgentLimit,
+  ClaudeModel,
+  HookEventName,
+  PermissionHookDecision,
+  PromptDelivery,
+  PromptWhileWorking,
+  ThreadActivity,
+  ThreadStatus,
+} from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { Clock, EventBus, HookIngest, Store, ThreadService } from "../interfaces";
 import { sanitizePaste } from "../tmux/text";
 import { DAEMON_VERSION } from "../version";
+import { type Card, cardOf, questionOf } from "./ask";
 import { CodexHistory } from "./history";
+import { type CodexModel, effortsOf, mergeLimits, modelRow, type RateLimits, statuslineOf } from "./models";
 import { CodexRpc, RpcLost, RpcRefused, type ServerMessage } from "./rpc";
 import {
-  bareCommand,
   type CodexItem,
   type CodexTurn,
   callsOf,
@@ -30,6 +42,7 @@ import {
   type Line,
   linesOf,
   promptOf,
+  questionLines,
   replyOf,
 } from "./translate";
 
@@ -42,16 +55,20 @@ export interface CodexLinkDeps {
   since: number;
   /** The thread's window is there. Without it the server only finishes its turn: that is history, not status. */
   open(): boolean;
+  /** It was started with a prompt, which the terminal sends once it is ready. */
+  prompted?: boolean;
   /** The terminal has connected. The first client names the program in Codex's requests, and that is not ccx. */
   terminal(): Promise<boolean>;
   ccxHome: string;
-  store: Pick<Store, "getThread" | "getSession" | "updateThread">;
+  store: Pick<Store, "getThread" | "getSession" | "updateThread" | "getStatusline">;
   threads: Pick<ThreadService, "setStatus">;
   hooks: Pick<HookIngest, "ingest">;
   bus: Pick<EventBus, "publish">;
   clock: Clock;
-  /** Cards of the thread that apps can answer. */
+  /** Cards of the thread that apps can answer. Absent: there are none. */
   pendingPermissions?: (threadId: string) => number;
+  /** The terminal's own question under a finished plan (screen.ts codexPlanBox): it is there, and Esc to it. */
+  planBox?: { shown(): Promise<boolean>; dismiss(): Promise<void> };
   /** The working line of the thread; undefined: none. */
   activity?: (threadId: string, activity: LinkActivity | undefined) => void;
   times?: Partial<typeof TIMES>;
@@ -69,6 +86,9 @@ const TIMES = {
   waiting: 1000,
   /** Idle without a word that the turn is over. */
   over: 1000,
+  /** How long the terminal may take to ask about a plan, or to stop asking; and between looks whether it still does. */
+  planBox: 1500,
+  planLook: 2000,
   /** A look whether both still agree, while a turn runs. */
   check: 15_000,
   /** The first pause before connecting again; it doubles up to `retryMax`. */
@@ -95,7 +115,17 @@ interface CodexThread {
   /** Seconds. */
   createdAt?: number;
   updatedAt?: number;
+  model?: string | null;
+  reasoningEffort?: string | null;
   status?: { type: string; activeFlags?: string[] };
+}
+
+/** What `thread/resume` and `thread/settings/updated` say of the settings. */
+interface Settings {
+  collaborationMode?: CollaborationMode | null;
+  serviceTier?: string | null;
+  /** Only of `thread/resume`: the newest turn, with what runs in it. */
+  initialTurnsPage?: { data?: CodexTurn[] } | null;
 }
 
 interface Turn {
@@ -107,7 +137,29 @@ interface Turn {
   plan?: string;
 }
 
+/** A request of the server's. */
+interface Request {
+  threadId: string;
+  turnId?: string;
+  text: string;
+  toolName?: string;
+  /** Takes its card back. */
+  card?: AbortController;
+}
+
+/** Why a card is taken back though its question goes on. */
+const LATER = "asked again after the next connection";
+/** What the terminal sends when its user says yes to a plan. */
+const IMPLEMENT = "Implement the plan.";
+const PLAN_ASKED = "Codex asks whether to carry out its plan";
+/** Codex waits for its user as long as it takes. */
+const CARD_MS = 24 * 3600_000;
 const TURNS_PER_PAGE = 10;
+interface CollaborationMode {
+  mode: string;
+  settings: { model: string; reasoning_effort: string | null; developer_instructions?: string | null };
+}
+
 const isRoot = (t: CodexThread): boolean => !t.ephemeral && !t.parentThreadId;
 const asks = (s: CodexThread["status"]): boolean => s?.type === "active" && (s.activeFlags ?? []).length > 0;
 /** After `/new` the old conversation stays loaded. */
@@ -142,11 +194,29 @@ export class CodexLink {
 
   /** Conversations that wait for an answer, the server's open requests, and what the user was told about them. */
   private readonly waiting = new Set<string>();
-  private readonly requests = new Map<string | number, { threadId: string; text: string; toolName?: string }>();
+  private readonly requests = new Map<string | number, Request>();
   private asked: string | undefined;
+  /** Changes to files that have begun, also of agents: a request to allow one only names it. */
+  private readonly patches = new Map<string, CodexItem>();
+
+  /** The mode a turn begins in, with its model and effort. */
+  private mode: CollaborationMode | undefined;
+  /** The same as last seen outside plan mode, which has an effort of its own. */
+  private usual: CollaborationMode["settings"] | undefined;
+  private tier: string | null | undefined;
+  private context: { tokens: number; window?: number | null } | undefined;
+  /** Of the account, as last heard; undefined: not since this link began. */
+  private limits: AgentLimit[] | undefined;
+  private catalog: Promise<CodexModel[]> | undefined;
+  /** The prompt this Codex was started with has not begun its turn yet. */
+  private expecting: boolean;
+
+  /** The finished plan the terminal asks about; its card takes the answer here. */
+  private plan: { turnId: string; card: AbortController } | undefined;
 
   constructor(private readonly deps: CodexLinkDeps) {
     this.t = { ...TIMES, ...deps.times };
+    this.expecting = deps.prompted === true;
   }
 
   start(): void {
@@ -162,6 +232,8 @@ export class CodexLink {
     clearInterval(this.checks);
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    this.dropRequests();
+    this.dropPlan();
     this.rpc?.close();
     this.hangUp?.();
   }
@@ -218,7 +290,6 @@ export class CodexLink {
       const { data } = await rpc.call<{ data?: string[] }>("thread/loaded/list", {});
       const threads = await Promise.all((data ?? []).map((id) => this.read(id)));
       this.waiting.clear();
-      this.requests.clear(); // those still open are sent again
       for (const t of threads) if (asks(t.status)) this.waiting.add(t.id);
       const shown = threads.filter(isRoot).sort((a, b) => recency(b) - recency(a))[0];
       if (shown) await this.join(shown.id);
@@ -233,6 +304,7 @@ export class CodexLink {
       this.rpc = undefined;
       rpc.close();
       this.subscribed = false;
+      this.dropRequests(); // those still open are sent again
       // Text that comes from now on is missed: what was seen so far would have a hole.
       this.writing.clear();
       if (followed) this.unreached();
@@ -293,10 +365,12 @@ export class CodexLink {
   }
 
   private async enter(id: string, again: boolean): Promise<void> {
-    const { thread, subscribed } = await this.subscribe(id);
+    const { thread, subscribed, settings } = await this.subscribe(id);
+    const fork = thread.forkedFromId && !this.deps.store.getSession(id);
     this.subscribed = subscribed;
     this.unloaded = false;
     this.bind(thread);
+    this.configured(settings);
     if (again && !subscribed) this.rewrite([]); // taken back to its beginning
     let newest: CodexTurn | undefined;
     const added = new Set<string>();
@@ -307,27 +381,41 @@ export class CodexLink {
       if (!active || (newest?.status === "inProgress" && newest.items?.length) || Date.now() > until) break;
       active = (await this.read(id)).status?.type === "active";
     }
+    // What it is doing right now is in no list, and what it asks about it is only named.
+    for (const item of settings.initialTurnsPage?.data?.[0]?.items ?? []) {
+      if (item.completedAtMs) continue;
+      if (item.type === "fileChange") this.patches.set(item.id, item);
+      this.history?.add(linesOf(item, false));
+    }
     if (thread.name) this.history?.title(thread.name);
+    // What a new fork begins with happened in the conversation it comes from.
+    const before = !this.expecting || (newest?.startedAt ?? 0) < (thread.createdAt ?? 0);
+    if (fork && newest && newest.status !== "inProgress" && before) this.over.add(newest.id);
     this.flags(id, thread.status);
     if (!active || newest?.status === "inProgress") this.settle(newest, added);
     // Busy with something that is no turn in its list: the end of it is told all the same.
     else if (this.deps.store.getThread(this.deps.threadId)?.status !== "done") this.setStatus("working");
   }
 
-  private async subscribe(id: string): Promise<{ thread: CodexThread; subscribed: boolean }> {
+  private async subscribe(id: string): Promise<{ thread: CodexThread; subscribed: boolean; settings: Settings }> {
     for (const until = Date.now() + this.t.arrival; ; await Bun.sleep(50)) {
       try {
-        const { thread } = await this.call<{ thread: CodexThread }>("thread/resume", {
+        const settings = await this.call<Settings & { thread: CodexThread }>("thread/resume", {
           threadId: id,
           excludeTurns: true,
+          initialTurnsPage: { limit: 1, sortDirection: "desc", itemsView: "full" },
         });
-        this.roots.set(id, isRoot(thread));
-        return { thread, subscribed: true };
+        this.roots.set(id, isRoot(settings.thread));
+        return { thread: settings.thread, subscribed: true, settings };
       } catch (err) {
         if (!(err instanceof RpcRefused)) throw err;
         const thread = await this.read(id);
         // Nothing was said yet, so Codex has no file of it: its first turn tells when to come back.
-        if (thread.status?.type !== "active" && !thread.preview) return { thread, subscribed: false };
+        if (thread.status?.type !== "active" && !thread.preview) {
+          const { model, reasoningEffort: reasoning_effort = null } = thread;
+          const mode = model ? { mode: "default", settings: { model, reasoning_effort } } : null;
+          return { thread, subscribed: false, settings: { collaborationMode: mode } };
+        }
         if (Date.now() > until) throw err;
       }
     }
@@ -339,9 +427,14 @@ export class CodexLink {
     this.stop("question");
     if (this.asked !== undefined && this.waiting.size === 0) this.setStatus("idle");
     if (this.root !== thread.id) {
+      this.dropPlan();
+      this.mode = undefined;
+      this.usual = undefined;
+      this.patches.clear();
       this.turn = undefined;
       this.writing.clear();
       this.tokens = { all: 0, before: 0 };
+      this.context = undefined;
     }
     this.root = thread.id;
     const row = store.getThread(threadId);
@@ -359,6 +452,15 @@ export class CodexLink {
         this.tell("SessionEnd", { session_id: old.id, reason: source === "clear" ? "clear" : "resume" });
       }
       this.tell("SessionStart", { source });
+    }
+    // Its terminal is about to send the prompt: nothing to do for the user in between.
+    if (this.expecting) {
+      this.setStatus("working");
+      // Not every prompt begins a turn (`/status`).
+      this.after("expecting", this.t.ready, () => {
+        this.expecting = false;
+        this.recheck();
+      });
     }
   }
 
@@ -424,8 +526,14 @@ export class CodexLink {
     } else if (newest && recent && status === "working") this.finish(newest);
     if (newest) this.over.add(newest.id);
     this.turn = undefined;
+    if (this.expecting) return;
+    // Asked about already, or being looked for.
+    if (this.plan && this.plan.turnId === newest?.id) return;
     const now = this.deps.store.getThread(this.deps.threadId)?.status;
     if (now === "working" || (now === "needs_input" && this.waiting.size === 0)) this.setStatus("idle");
+    // The daemon was away: the terminal may still ask.
+    const plan = newest?.status === "completed" ? planOf(newest) : undefined;
+    if (newest && plan !== undefined) void this.planned(newest.id, plan, () => {});
   }
 
   private prompted(turn: CodexTurn): void {
@@ -455,8 +563,7 @@ export class CodexLink {
     const p = m.params;
     const of = typeof p.threadId === "string" ? p.threadId : "";
     if (m.id !== undefined) {
-      // Not answered, not even with an error: the terminal answers.
-      this.requests.set(m.id, { threadId: of, ...questionOf(m) });
+      this.requested(m.id, m, of);
       return;
     }
     switch (m.method) {
@@ -472,9 +579,24 @@ export class CodexLink {
       case "thread/closed":
         this.flags(of, undefined);
         return;
-      case "serverRequest/resolved":
-        this.requests.delete(p.requestId as string | number);
+      case "serverRequest/resolved": {
+        const id = p.requestId as string | number;
+        const request = this.requests.get(id);
+        this.requests.delete(id);
+        request?.card?.abort();
         return;
+      }
+      case "account/rateLimits/updated":
+        this.limits = mergeLimits(this.knownLimits(), p.rateLimits as RateLimits);
+        void this.report();
+        return;
+      case "item/started":
+      case "item/completed": {
+        const item = p.item as CodexItem;
+        if (item.type !== "fileChange") break;
+        if (m.method === "item/started") this.patches.set(item.id, item);
+        else this.patches.delete(item.id);
+      }
     }
     // Agents have turns of their own, and what was open before may still be busy.
     if (of !== this.root || !this.history) return;
@@ -501,15 +623,26 @@ export class CodexLink {
         if (p.willRetry === true) this.show("Reconnecting");
         return;
       case "thread/tokenUsage/updated": {
-        const usage = p.tokenUsage as { total?: { outputTokens?: number }; last?: { outputTokens?: number } };
+        const usage = p.tokenUsage as {
+          total?: { outputTokens?: number };
+          last?: { outputTokens?: number; totalTokens?: number };
+          modelContextWindow?: number | null;
+        };
         const all = usage.total?.outputTokens ?? 0;
         if (this.tokens.all === 0) this.tokens.before = all - (usage.last?.outputTokens ?? 0);
         this.tokens.all = all;
         this.show();
+        if (usage.last?.totalTokens !== undefined) {
+          this.context = { tokens: usage.last.totalTokens, window: usage.modelContextWindow };
+          void this.report();
+        }
         return;
       }
       case "thread/name/updated":
         this.history.title(String(p.threadName ?? ""));
+        return;
+      case "thread/settings/updated":
+        this.configured(p.threadSettings as Settings);
         return;
       case "thread/reverted":
         void this.join(this.root, true).catch(() => {});
@@ -542,6 +675,9 @@ export class CodexLink {
 
   private begin(turn: CodexTurn): void {
     if (this.over.has(turn.id) || this.turn?.id === turn.id) return;
+    this.expecting = false;
+    this.stop("expecting");
+    this.dropPlan(); // answered in the terminal, or something else was said
     this.turn = { id: turn.id, at: turn.startedAt ? turn.startedAt * 1000 : this.deps.clock.now(), told: false };
     this.writing.clear();
     this.tokens.before = this.tokens.all;
@@ -626,8 +762,12 @@ export class CodexLink {
       this.tell("StopFailure", { error, last_assistant_message: text });
     } else {
       const last = turn.items?.findLast((i) => i.type === "agentMessage");
-      const reply = mine?.reply ?? (last ? replyOf(last) : mine?.plan);
-      this.tell("Stop", turn.status === "completed" && reply ? { last_assistant_message: reply } : {});
+      const plan = mine?.plan ?? planOf(turn);
+      const reply = mine?.reply ?? (last ? replyOf(last) : plan);
+      const done = turn.status === "completed";
+      const stop = () => this.tell("Stop", done && reply ? { last_assistant_message: reply } : {});
+      if (done && plan !== undefined) void this.planned(turn.id, plan, stop);
+      else stop();
     }
     // An agent of its own may still ask something.
     if (this.waiting.size > 0) this.awaitAnswer();
@@ -636,6 +776,7 @@ export class CodexLink {
   // -- waiting for the user ----------------------------------------------------------------------
 
   private flags(id: string, status: CodexThread["status"]): void {
+    const asking = this.waiting.size > 0;
     if (asks(status)) this.waiting.add(id);
     else this.waiting.delete(id);
     if (this.waiting.size > 0) {
@@ -643,19 +784,268 @@ export class CodexLink {
       return;
     }
     this.stop("waiting");
-    if (this.asked === undefined || !this.root) return;
+    if (!this.root) return;
+    // An agent of its own was answered on a card, and its main turn is long over.
+    const left = asking && !this.turn && this.deps.store.getThread(this.deps.threadId)?.status === "working";
+    if (this.asked === undefined && !left) return;
     this.setStatus(this.turn ? "working" : "idle");
     this.show();
   }
 
   private awaitAnswer(): void {
     this.after("waiting", this.t.waiting, () => {
-      if ((this.deps.pendingPermissions?.(this.deps.threadId) ?? 0) > 0) return;
+      if (this.waiting.size === 0) return;
+      if ((this.deps.pendingPermissions?.(this.deps.threadId) ?? 0) > 0) {
+        // The end of the main turn does not end what one of its agents asks.
+        if (!this.turn) this.setStatus("needs_input", true);
+        return;
+      }
       const request = [...this.requests.values()].find((r) => this.waiting.has(r.threadId));
       this.ask(request?.text ?? "Codex is waiting for an answer", request?.toolName);
       this.deps.activity?.(this.deps.threadId, undefined);
     });
   }
+
+  /** An answer from here, even an error, would count: what gets no card is left to the terminal without a word. */
+  private requested(id: string | number, m: ServerMessage, threadId: string): void {
+    const { turnId } = m.params;
+    const request: Request = { threadId, ...(typeof turnId === "string" ? { turnId } : {}), ...questionOf(m) };
+    this.requests.set(id, request);
+    const card = cardOf(m, this.patches.get(String(m.params.itemId)), this.cwd());
+    if (!card) return;
+    request.card = new AbortController();
+    const { signal } = request.card;
+    void this.askApps(card, threadId, signal).then((decision) => {
+      if (signal.reason === LATER) return;
+      if (this.requests.get(id) === request) {
+        // The card ended and the question did not.
+        if (!decision) return this.awaitAnswer();
+        this.rpc?.answer(id, card.answer(decision));
+      }
+      if (card.toolName === "AskUserQuestion") {
+        this.history?.add(questionLines(String(m.params.itemId), card.toolInput, answerText(decision), Date.now()));
+      }
+      if (decision?.behavior === "deny" && decision.message) void this.explain(request, decision.message);
+    });
+  }
+
+  /** undefined: nobody answered here. */
+  private async askApps(
+    card: Pick<Card, "toolName" | "toolInput">,
+    of: string,
+    signal: AbortSignal,
+  ): Promise<PermissionHookDecision | undefined> {
+    const { history, deps } = this;
+    if (!history || !deps.pendingPermissions || !deps.open()) return undefined;
+    // Named as an agent's, also what the conversation itself asks: Codex says when a card is done, nothing is to be
+    // concluded from what it does next.
+    const payload = {
+      session_id: history.sessionId,
+      agent_id: of,
+      tool_name: card.toolName,
+      tool_input: card.toolInput,
+    };
+    const res = await deps.hooks
+      .ingest(
+        { hookEvent: "PermissionRequest", threadId: deps.threadId, payload },
+        { receivedAt: deps.clock.now(), agent: "codex", signal, expiryMs: CARD_MS },
+      )
+      .catch((err) => deps.log?.("no card for what Codex asks", err));
+    return res?.hookOutput?.hookSpecificOutput?.decision;
+  }
+
+  /** What the user said with a no. Codex goes on after it, so the words reach it in the same turn. */
+  private async explain({ threadId, turnId }: Request, text: string): Promise<void> {
+    const input = [{ type: "text", text: sanitizePaste(text), text_elements: [] }];
+    try {
+      await this.call("turn/steer", { threadId, expectedTurnId: turnId, input });
+    } catch (err) {
+      if (threadId === this.root && err instanceof RpcRefused) await this.prompt(text, "queue").catch(() => {});
+      else this.deps.log?.("what was said with a no did not reach Codex", err);
+    }
+  }
+
+  private dropRequests(): void {
+    const requests = [...this.requests.values()];
+    this.requests.clear();
+    for (const { card } of requests) card?.abort(LATER);
+  }
+
+  // -- model, effort, usage ----------------------------------------------------------------------
+
+  private configured({ collaborationMode: mode, serviceTier }: Settings): void {
+    this.tier = serviceTier;
+    if (mode) {
+      this.mode = mode;
+      if (mode.mode !== "plan") this.usual = mode.settings;
+    }
+    void this.report();
+  }
+
+  /** The daemon keeps the last ones of a thread. */
+  private knownLimits(): AgentLimit[] {
+    return this.limits ?? this.deps.store.getStatusline(this.deps.threadId)?.agentLimits ?? [];
+  }
+
+  private list(): Promise<CodexModel[]> {
+    const all = async () => {
+      const models: CodexModel[] = [];
+      for (let cursor: string | null | undefined; ; ) {
+        const params = cursor ? { cursor } : {};
+        const page = await this.call<{ data?: CodexModel[]; nextCursor?: string | null }>("model/list", params);
+        models.push(...(page.data ?? []));
+        cursor = page.nextCursor;
+        if (!cursor) return models;
+      }
+    };
+    const asked = all();
+    this.catalog = asked;
+    asked.catch(() => {
+      if (this.catalog === asked) this.catalog = undefined;
+    });
+    return asked;
+  }
+
+  /** What Claude Code's statusline says of its threads. */
+  private async report(): Promise<void> {
+    if (!this.mode) return;
+    const models = await (this.catalog ?? this.list()).catch(() => []);
+    if (!this.mode || this.closed) return;
+    const { model, reasoning_effort: effort } = this.mode.settings;
+    const now = { model, effort, tier: this.tier, ...this.context, limits: this.knownLimits() };
+    this.tell("Statusline", statuslineOf(now, models));
+  }
+
+  async models(): Promise<ClaudeModel[]> {
+    await this.reached();
+    return (await this.list()).map(modelRow);
+  }
+
+  /** From the next turn on, for this conversation. */
+  async choose(model: string | undefined, effort: string | undefined): Promise<void> {
+    await this.reached();
+    const now = this.mode?.settings;
+    const wanted = model ?? now?.model;
+    const row = (await this.list()).find((m) => m.model === wanted);
+    if (!row) {
+      // Also what an app offers that asked for Claude's models only.
+      const why = model === undefined ? "its model is not in Codex's list" : `Codex offers no model "${model}"`;
+      throw new CcxError("conflict", `This is a Codex thread, and ${why}. Choose the model in its terminal.`);
+    }
+    const levels = effortsOf(row);
+    if (effort !== undefined && !levels.includes(effort)) {
+      throw new CcxError("bad_request", `no effort level "${effort}" for "${row.displayName ?? row.model}"`);
+    }
+    // The level that is set may be one the new model does not have.
+    const kept = now?.reasoning_effort;
+    const level = effort ?? (kept && !levels.includes(kept) ? row.defaultReasoningEffort : undefined);
+    const change = { ...(model !== undefined ? { model } : {}), ...(level ? { effort: level } : {}) };
+    try {
+      await this.call("thread/settings/update", { threadId: this.root, ...change });
+    } catch (err) {
+      throw new CcxError("conflict", `Codex did not take the model: ${(err as Error).message}`, { cause: err });
+    }
+  }
+
+  private async reached(): Promise<void> {
+    if (await this.until(() => this.following || this.asked !== undefined, this.t.ready)) if (this.following) return;
+    throw new CcxError("conflict", "Codex cannot be asked about its models now; look at its terminal.");
+  }
+
+  // -- a finished plan ---------------------------------------------------------------------------
+
+  /**
+   * After a turn in plan mode the terminal asks whether to carry the plan out. The server does not know of it, and the
+   * question stays when the next turn is begun from here: one more Enter there would begin the work a second time. So
+   * it gets a card only when it is on the screen, and is taken away before anything is sent. `otherwise`: nothing asks.
+   */
+  private async planned(turnId: string, plan: string, otherwise: () => void): Promise<void> {
+    const box = this.mode?.mode === "plan" ? this.deps.planBox : undefined;
+    if (!box) return otherwise();
+    const card = new AbortController();
+    const mine = { turnId, card };
+    this.plan = mine;
+    const shown = await this.planBoxIs(true);
+    if (this.plan !== mine || this.closed) return;
+    if (!shown) {
+      this.plan = undefined;
+      return otherwise();
+    }
+    this.tell("Stop", {}); // the card is the news
+    const watch = () =>
+      this.after("plan", this.t.planLook, () => {
+        void box
+          .shown()
+          .catch(() => true)
+          .then((still) => {
+            if (this.plan !== mine) return;
+            if (still) return watch();
+            this.dropPlan();
+            if (!this.turn) this.setStatus("idle");
+          });
+      });
+    watch();
+    const of = this.root ?? "";
+    const decision = await this.askApps({ toolName: "ExitPlanMode", toolInput: { plan } }, of, card.signal);
+    if (this.plan !== mine || this.closed) return;
+    if (!decision) return this.ask(PLAN_ASKED);
+    try {
+      if (decision.behavior === "allow") await this.implement();
+      else if (decision.message) await this.prompt(decision.message);
+      else {
+        await this.leavePlan();
+        if (!this.turn) this.setStatus("idle");
+      }
+    } catch (err) {
+      this.deps.log?.("the answer to a plan did not reach Codex", err);
+      this.ask(PLAN_ASKED);
+    }
+  }
+
+  private async implement(): Promise<void> {
+    await this.leavePlan();
+    if (this.turn) return; // the terminal was faster
+    const settings = this.mode?.settings;
+    if (!settings) throw new Error("the model of the conversation is not known");
+    const { model } = settings;
+    let effort = settings.reasoning_effort;
+    // As the terminal does: back to what was set before plan mode, or else to the user's own setting.
+    if (this.usual?.model === model) effort = this.usual.reasoning_effort;
+    else if (!this.usual) {
+      const { config } = await this.call<{ config?: { model_reasoning_effort?: string | null } }>("config/read", {});
+      effort = config?.model_reasoning_effort ?? null;
+    }
+    const mode = { mode: "default", settings: { model, reasoning_effort: effort, developer_instructions: null } };
+    await this.prompt(IMPLEMENT, undefined, { collaborationMode: mode });
+  }
+
+  /** The question is gone from the terminal before anything else is sent. Never in a turn, which Esc would stop. */
+  private async leavePlan(): Promise<void> {
+    if (!this.plan) return;
+    this.dropPlan();
+    const box = this.deps.planBox;
+    if (!box || this.turn || !(await box.shown().catch(() => false)) || this.turn) return;
+    await box.dismiss();
+    if (await this.planBoxIs(false)) return;
+    this.ask(PLAN_ASKED);
+    throw new CcxError("conflict", "Codex still asks about its plan; answer it in its terminal first.");
+  }
+
+  private dropPlan(): void {
+    const { plan } = this;
+    this.plan = undefined;
+    this.stop("plan");
+    plan?.card.abort();
+  }
+
+  private async planBoxIs(shown: boolean): Promise<boolean> {
+    for (const until = Date.now() + this.t.planBox; ; await Bun.sleep(100)) {
+      if ((await this.deps.planBox?.shown().catch(() => !shown)) === shown) return true;
+      if (this.closed || this.turn || Date.now() > until) return false;
+    }
+  }
+
+  // -- questions only the terminal can answer ----------------------------------------------------
 
   private async startQuestion(): Promise<void> {
     if (this.root || !this.rpc) return;
@@ -732,6 +1122,11 @@ export class CodexLink {
 
   // -- prompts and Stop --------------------------------------------------------------------------
 
+  /** The conversation the terminal shows. */
+  get conversation(): string | undefined {
+    return this.root;
+  }
+
   /** It is known what Codex does right now. */
   get following(): boolean {
     return this.rpc !== undefined && this.root !== undefined && !this.held;
@@ -739,17 +1134,21 @@ export class CodexLink {
 
   /** Codex takes prompts. Refuses with what is in the way. */
   async ready(whileWorking?: PromptWhileWorking): Promise<void> {
-    await this.until(() => this.following || this.asked !== undefined, this.t.ready);
-    if (this.asked !== undefined || this.waiting.size > 0) {
+    // The prompt it was started with goes first.
+    await this.until(() => (this.following && !this.expecting) || this.asked !== undefined, this.t.ready);
+    if (this.asked !== undefined) {
       throw new CcxError("conflict", "Codex is waiting for an answer in its terminal; answer it there first.");
     }
+    if (this.waiting.size > 0) throw new CcxError("conflict", "Codex is waiting for an answer; give it first.");
     if (!this.following) throw new CcxError("conflict", "Codex is not ready for a prompt yet; try again in a moment.");
     if (this.turn && whileWorking === undefined) {
       throw new CcxError("conflict", `thread ${this.deps.threadId} is working; prompts are accepted when idle`);
     }
+    await this.leavePlan();
   }
 
-  async prompt(raw: string, whileWorking?: PromptWhileWorking): Promise<PromptDelivery> {
+  /** `settings`: of the turn it begins and those after it. */
+  async prompt(raw: string, whileWorking?: PromptWhileWorking, settings: object = {}): Promise<PromptDelivery> {
     const text = sanitizePaste(raw);
     if (text.trim() === "") throw new CcxError("bad_request", "prompt is empty");
     await this.ready(whileWorking);
@@ -773,11 +1172,11 @@ export class CodexLink {
         }
       }
       try {
-        await this.call("turn/start", message);
+        await this.call("turn/start", { ...message, ...settings });
       } catch (err) {
         if (!(err instanceof RpcLost)) throw err;
         await this.ready("queue");
-        if (!(await this.arrived(id))) await this.call("turn/start", message);
+        if (!(await this.arrived(id))) await this.call("turn/start", { ...message, ...settings });
       }
       return "submitted";
     } catch (err) {
@@ -817,7 +1216,13 @@ export class CodexLink {
     const unreached = new CcxError("conflict", "Codex cannot be reached now; stop it in its terminal.");
     if (!(await this.until(() => this.following || this.asked !== undefined, waitMs))) throw unreached;
     const { turn } = this;
-    if (!turn) return true;
+    if (!turn) {
+      if (this.plan) {
+        await this.leavePlan();
+        this.setStatus("idle");
+      }
+      return true;
+    }
     try {
       await this.call("turn/interrupt", { threadId: this.root, turnId: turn.id }, waitMs);
     } catch (err) {
@@ -854,21 +1259,15 @@ export class CodexLink {
   }
 }
 
-/** What a request of the server's asks, in one line. */
-function questionOf(m: ServerMessage): { text: string; toolName?: string } {
-  const p = m.params;
-  switch (m.method) {
-    case "item/commandExecution/requestApproval":
-      return { text: `Bash: ${bareCommand(String(p.command ?? "")).split("\n")[0]}`.slice(0, 200), toolName: "Bash" };
-    case "item/fileChange/requestApproval":
-      return { text: "Codex asks to change files", toolName: "Edit" };
-    case "item/tool/requestUserInput": {
-      const first = (p.questions as { question?: string }[] | undefined)?.[0]?.question;
-      return { text: (first ?? "Codex asks a question").slice(0, 200) };
-    }
-    case "mcpServer/elicitation/request":
-      return { text: String(p.message ?? "A tool asks a question").slice(0, 200) };
-    default:
-      return { text: "Codex is waiting for an answer" };
-  }
+/** The plan a turn ended with. */
+function planOf(turn: CodexTurn): string | undefined {
+  const item = turn.items?.findLast((i) => i.type === "plan");
+  return item && String(item.text ?? "");
+}
+
+/** As Claude Code notes the answers to a question. */
+function answerText(decision: PermissionHookDecision | undefined): string {
+  if (!decision) return "Answered in the terminal.";
+  const answers = Object.entries((decision.updatedInput?.answers ?? {}) as Record<string, string>);
+  return answers.length > 0 ? answers.map(([q, a]) => `"${q}"="${a}"`).join(", ") : "Not answered.";
 }

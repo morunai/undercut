@@ -1,10 +1,11 @@
 /** What is left of a Codex whose window is gone ends; nothing else does. Stand-in only, real processes. */
 import { afterAll, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { fakeCodexBin, tempDir } from "../testing";
 import { waitUntil } from "../tmux/testkit";
 import { codexRunDir, codexSocket } from "./launch";
+import type { CodexLink } from "./link";
 import { CodexLinks } from "./links";
 
 const started: ChildProcess[] = [];
@@ -112,6 +113,52 @@ describe("the end of a Codex", () => {
     await links.end("thr_b");
     expect(other.alive()).toBe(true);
     other.kill();
+  });
+
+  test("a window that is started again: prompts wait for its new server, though the old one is still ending", async () => {
+    const { ccxHome } = setup();
+    const link = () => ({ start: () => {}, close: () => {}, ready: async () => {} }) as unknown as CodexLink;
+    const links = new CodexLinks({ ccxHome, intervalMs: 0, link });
+    const old = await server(ccxHome, "thr_a");
+    await links.sweep();
+    await links.ready("thr_a");
+    links.launching("thr_a", false);
+    let ready = false;
+    const waiting = links.ready("thr_a").then(() => {
+      ready = true;
+    });
+    await Bun.sleep(200);
+    expect(ready).toBe(false);
+    old.kill();
+    await old.closeWindow();
+    rmSync(old.socket, { force: true });
+    await server(ccxHome, "thr_a");
+    await waiting;
+    await links.end("thr_a");
+  });
+
+  test("looked at before its script has become Codex: found all the same, a moment later", async () => {
+    const { ccxHome } = setup();
+    const followed: string[] = [];
+    const link = (s: { threadId: string }) => {
+      followed.push(s.threadId);
+      return { start: () => {}, close: () => {} } as unknown as CodexLink;
+    };
+    const links = new CodexLinks({ ccxHome, intervalMs: 0, link });
+    const socket = codexSocket(ccxHome, "thr_a");
+    const script = `(sleep 0.3; exec "$1" app-server --listen "unix://$2") </dev/null & echo $! > "$2.pid"; exec sleep 60`;
+    const window = spawn("/bin/sh", ["-c", script, "window", fakeCodexBin(), socket], {
+      detached: true,
+      stdio: "ignore",
+    });
+    started.push(window);
+    await waitUntil(() => existsSync(`${socket}.pid`));
+    await links.sweep();
+    expect(followed).toEqual([]);
+    await waitUntil(() => existsSync(socket));
+    await links.sweep();
+    expect(followed).toEqual(["thr_a"]);
+    await links.end("thr_a");
   });
 
   test("nothing there, or nonsense: no error", async () => {

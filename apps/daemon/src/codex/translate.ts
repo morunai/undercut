@@ -74,11 +74,13 @@ function sides(diff: string): { old_string: string; new_string: string } {
   return { old_string: before.join("\n"), new_string: after.join("\n") };
 }
 
-interface Change {
+export interface Change {
   path: string;
   kind: { type: string; move_path?: string | null };
   diff: string;
 }
+
+export const changesOf = (item: CodexItem): Change[] => list<Change>(item.changes);
 
 /** Codex adds this below the diff of a file it moves. */
 const moved = (c: Change): string => (c.kind.move_path ? c.diff.replace(/\n*Moved to: [^\n]*$/, "") : c.diff);
@@ -90,7 +92,7 @@ export function callsOf(item: CodexItem): ToolCall[] {
     case "commandExecution":
       return [{ id, name: "Bash", input: { command: bareCommand(str(item.command)) } }];
     case "fileChange":
-      return list<Change>(item.changes).map((c, i) => ({
+      return changesOf(item).map((c, i) => ({
         id: i === 0 ? id : `${id}-${i}`,
         ...(c.kind.type === "add"
           ? { name: "Write", input: { file_path: c.path, content: c.diff } }
@@ -129,7 +131,7 @@ function resultOf(item: CodexItem, index: number): { content: string; isError: b
       return { content: head + str(item.aggregatedOutput), isError };
     }
     case "fileChange": {
-      const to = list<Change>(item.changes)[index]?.kind.move_path;
+      const to = changesOf(item)[index]?.kind.move_path;
       return { content: isError ? "The change could not be made." : to ? `Moved to ${to}` : "", isError };
     }
     case "mcpToolCall": {
@@ -257,6 +259,16 @@ export function linesOf(item: CodexItem, done = true): Line[] {
     default:
       return [{ uuid: id, at, type: "system", subtype: "informational", content: noteOf(item) }];
   }
+}
+
+/** A question and what came of it. Codex does not list it among the turn's items. */
+export function questionLines(id: string, input: Record<string, unknown>, answer: string, at: number): Line[] {
+  const use = { type: "tool_use", id, name: "AskUserQuestion", input };
+  const result = { type: "tool_result", tool_use_id: id, is_error: false, content: answer };
+  return [
+    { uuid: id, at, type: "assistant", message: { id, role: "assistant", content: [use] } },
+    { uuid: `${id}-r`, at, type: "user", message: { role: "user", content: [result] } },
+  ];
 }
 
 /** How a turn ended, when it did not simply finish. */

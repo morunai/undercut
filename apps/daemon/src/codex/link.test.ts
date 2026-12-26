@@ -1,12 +1,13 @@
 /** What a link makes of what Codex says, and what it sends: the real ingest and store, a stand-in for the server. */
 import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { ThreadStatus } from "@ccx/protocol";
+import type { PermissionDecisionRequest, PermissionRequest, ThreadStatus } from "@ccx/protocol";
 import { type FakeCodexServer, fakeCodexServer } from "../../test/fixtures/fake-codex-server";
 import { systemClock } from "../clock";
 import { InMemoryEventBus } from "../events";
 import { DaemonHookIngest } from "../hooks/ingest";
 import { createIdProvider } from "../ids";
+import { createPermissionBroker } from "../permissions";
 import { createStore } from "../store";
 import { makeProject, makeThread } from "../store/fixtures";
 import { tempDir } from "../testing";
@@ -29,6 +30,8 @@ const TIMES = {
   stop: 400,
   arrival: 400,
   listed: 200,
+  planBox: 300,
+  planLook: 30,
 };
 
 const running: (() => void)[] = [];
@@ -36,7 +39,7 @@ afterEach(() => {
   for (const stop of running.splice(0)) stop();
 });
 
-function setup(opts: { status?: ThreadStatus; server?: FakeCodexServer } = {}) {
+function setup(opts: { status?: ThreadStatus; server?: FakeCodexServer; prompted?: boolean; cards?: boolean } = {}) {
   const home = tempDir("link-");
   const socket = join(home, "s.sock");
   const server = opts.server ?? fakeCodexServer(socket);
@@ -66,6 +69,9 @@ function setup(opts: { status?: ThreadStatus; server?: FakeCodexServer } = {}) {
     clock: systemClock,
     launch,
   });
+  const broker = opts.cards ? createPermissionBroker({ store, bus, clock: systemClock, threads }) : undefined;
+  /** The terminal's question under a plan, and every Esc with what the thread did then. */
+  const box = { up: false, stuck: false, escapes: [] as (ThreadStatus | undefined)[] };
   const replies: string[] = [];
   const failures: string[] = [];
   const hooks = new DaemonHookIngest({
@@ -75,6 +81,7 @@ function setup(opts: { status?: ThreadStatus; server?: FakeCodexServer } = {}) {
     clock: systemClock,
     ids,
     exportsDir: home,
+    ...(broker ? { permissions: broker } : {}),
     onTurnFailed: (_id, text) => void failures.push(text),
     exporter: { export: async (_thread, message) => void replies.push(message) },
   });
@@ -84,6 +91,7 @@ function setup(opts: { status?: ThreadStatus; server?: FakeCodexServer } = {}) {
     bus,
     threads,
     clock: systemClock,
+    ...(broker ? { permissions: broker } : {}),
     tmux: { capturePane: () => Promise.reject(new Error("the screen of a Codex was read")) },
     log: (_m, err) => {
       throw err;
@@ -105,6 +113,15 @@ function setup(opts: { status?: ThreadStatus; server?: FakeCodexServer } = {}) {
       hooks,
       bus,
       clock: systemClock,
+      ...(broker ? { pendingPermissions: (id) => broker.pendingCount(id) } : {}),
+      planBox: {
+        shown: async () => box.up,
+        dismiss: async () => {
+          box.escapes.push(store.getThread(ID)?.status);
+          box.up = box.stuck;
+        },
+      },
+      ...(opts.prompted ? { prompted: true } : {}),
       activity: (_id, a) => void activity.push(a),
       times: TIMES,
     });
@@ -130,7 +147,11 @@ function setup(opts: { status?: ThreadStatus; server?: FakeCodexServer } = {}) {
       return `${l.type}: ${typeof c === "string" ? c : (c?.[0]?.text ?? c?.[0]?.name ?? c?.[0]?.content ?? l.content ?? l.aiTitle ?? l.subtype)}`;
     });
   };
-  return { home, socket, server, store, bus, statuses, replies, failures, activity, window, make, now, file };
+  const cards = () => store.listPermissions({ threadId: ID, status: ["pending"] });
+  const decide = (card: PermissionRequest, req: Partial<PermissionDecisionRequest>) =>
+    broker?.decide(card.id, { decision: "allow", threadId: ID, inputDigest: card.inputDigest, ...req });
+  const state = { home, socket, server, store, bus, statuses, replies, failures, activity, window };
+  return { ...state, make, now, file, box, cards, decide };
 }
 
 const idle = (s: ReturnType<typeof setup>) => waitUntil(() => s.now().status === "idle" && s.statuses.length > 0);
@@ -484,4 +505,231 @@ describe("prompts and Stop", () => {
     await s.link.prompt("a\u001b[31mb");
     await waitUntil(async () => (await s.file())[0] === "user: a[31mb");
   });
+});
+
+describe("cards", () => {
+  const COMMAND = "item/commandExecution/requestApproval";
+  async function working() {
+    const s = setup({ cards: true });
+    const { id } = s.server.open({ cwd: s.home });
+    const link = s.make();
+    await waitUntil(() => s.now().activeSessionId === id);
+    const turn = s.server.begin(id, "work");
+    await waitUntil(() => s.now().status === "working");
+    const request = (n: number, method: string, params: object) => {
+      s.server.status(id, "active", ["waitingOnApproval"]);
+      s.server.say(method, { threadId: id, turnId: turn.id, ...params }, undefined, n);
+    };
+    return { ...s, id, link, turn, request };
+  }
+
+  test("several at once: each has its own, whatever begins or ends meanwhile", async () => {
+    const s = await working();
+    s.request(1, COMMAND, { itemId: "a", command: "make a" });
+    s.request(2, COMMAND, { itemId: "b", command: "make b" });
+    await waitUntil(() => s.cards().length === 2);
+    s.server.item(s.id, { type: "commandExecution", command: "ls" });
+    await waitUntil(async () => (await s.file()).length > 2);
+    expect(s.cards().map((c) => c.toolInput)).toEqual([{ command: "make a" }, { command: "make b" }]);
+    const [a, b] = s.cards() as [PermissionRequest, PermissionRequest];
+    s.decide(b, { decision: "deny", message: "not b" });
+    await waitUntil(() => s.server.replies.length === 1);
+    expect(s.server.replies).toEqual([{ id: 2, result: { decision: "decline" } }]);
+    expect(s.now().status).toBe("needs_input");
+    // The words go into the same turn.
+    await waitUntil(() => s.server.calls.some((c) => c.method === "turn/steer"));
+    expect(s.server.calls.at(-1)?.params).toMatchObject({ expectedTurnId: s.turn.id, input: [{ text: "not b" }] });
+    s.decide(a, {});
+    await waitUntil(() => s.server.replies.length === 2);
+    s.server.status(s.id, "active");
+    await waitUntil(() => s.now().status === "working");
+  });
+
+  test("bug 14: answered in the terminal: the card goes and nothing is said from here", async () => {
+    const s = await working();
+    s.request(1, COMMAND, { itemId: "a", command: "make a" });
+    await waitUntil(() => s.cards().length === 1);
+    s.server.say("serverRequest/resolved", { threadId: s.id, requestId: 1 });
+    s.server.status(s.id, "active");
+    await waitUntil(() => s.cards().length === 0 && s.now().status === "working");
+    expect(s.server.replies).toEqual([]);
+  });
+
+  test("the connection breaks: a new card when Codex asks again; one nobody can show is left to the terminal", async () => {
+    const s = await working();
+    s.request(1, COMMAND, { itemId: "a", command: "make a" });
+    await waitUntil(() => s.cards().length === 1);
+    const [old] = s.cards();
+    const joined = () => s.server.calls.filter((c) => c.method === "thread/resume").length;
+    const before = joined();
+    s.server.hangUp();
+    await waitUntil(() => joined() > before);
+    s.request(1, COMMAND, { itemId: "a", command: "make a" });
+    await waitUntil(() => s.cards().length === 1 && s.cards()[0]?.id !== old?.id);
+    s.server.say("serverRequest/resolved", { threadId: s.id, requestId: 1 });
+    // Its change was never seen here.
+    s.request(2, "item/fileChange/requestApproval", { itemId: "unseen" });
+    await waitUntil(() => s.now().pendingInput?.text === "Codex asks to change files");
+    expect(s.cards()).toEqual([]);
+    expect(s.server.replies).toEqual([]);
+  });
+
+  test("a patch that waits when the daemon starts has its card, and is in the chat", async () => {
+    const s = setup({ cards: true });
+    const { id } = s.server.open({ cwd: s.home });
+    s.server.begin(id, "work");
+    const changes = [{ path: "/w/a.ts", kind: { type: "add" }, diff: "hi\n" }];
+    s.server.item(id, { type: "fileChange", id: "p", changes }, false);
+    s.server.status(id, "active", ["waitingOnApproval"]);
+    const resume = s.server.own["thread/resume"];
+    s.server.answers.set("thread/resume", (p) => {
+      setTimeout(() => s.server.say("item/fileChange/requestApproval", { threadId: id, itemId: "p" }, undefined, 1), 1);
+      return resume?.(p);
+    });
+    s.make();
+    await waitUntil(() => s.cards().length === 1);
+    expect(s.cards()[0]?.toolInput).toEqual({ file_path: "/w/a.ts", content: "hi\n" });
+    expect(await s.file()).toEqual(["user: work", "assistant: Write"]);
+  });
+
+  test("a patch shows what it changes, and a question and its answer are in the chat", async () => {
+    const s = await working();
+    const changes = [{ path: "/w/a.ts", kind: { type: "add" }, diff: "hi\n" }];
+    s.server.item(s.id, { type: "fileChange", id: "p", changes }, false);
+    s.request(1, "item/fileChange/requestApproval", { itemId: "p" });
+    await waitUntil(() => s.cards().length === 1);
+    expect(s.cards()[0]).toMatchObject({ toolName: "Write", toolInput: { file_path: "/w/a.ts", content: "hi\n" } });
+    s.decide(s.cards()[0] as PermissionRequest, {});
+    await waitUntil(() => s.server.replies.length === 1);
+    s.request(2, "item/tool/requestUserInput", {
+      itemId: "q",
+      questions: [{ id: "c", question: "Which?", options: [] }],
+    });
+    await waitUntil(() => s.cards().length === 1);
+    s.decide(s.cards()[0] as PermissionRequest, { answers: { "Which?": "đỏ" } });
+    await waitUntil(() => s.server.replies.length === 2);
+    expect(s.server.replies[1]?.result).toEqual({ answers: { c: { answers: ["đỏ"] } } });
+    await waitUntil(async () => (await s.file()).at(-1) === 'user: "Which?"="đỏ"');
+  });
+});
+
+describe("a finished plan", () => {
+  const PLAN = { mode: "plan", settings: { model: "m", reasoning_effort: "medium" } };
+  async function planned(up = true) {
+    const s = setup({ cards: true });
+    const { id } = s.server.open({ preview: "before" });
+    s.server.answers.set("thread/resume", (p) => {
+      const usual = { mode: "default", settings: { model: "m", reasoning_effort: "high" } };
+      return { thread: s.server.threads.get(p.threadId), collaborationMode: usual, serviceTier: null };
+    });
+    const link = s.make();
+    await waitUntil(() => link.following);
+    s.server.say("thread/settings/updated", { threadId: id, threadSettings: { collaborationMode: PLAN } }, id);
+    s.server.begin(id, "plan it");
+    s.server.item(id, { type: "plan", text: "# Plan" });
+    s.server.item(id, { type: "agentMessage", text: "Here it is." });
+    s.box.up = up;
+    s.server.end(id);
+    if (up) await waitUntil(() => s.cards().length === 1 && s.now().status === "needs_input");
+    const begun = () => s.server.calls.filter((c) => c.method === "turn/start").map((c) => c.params);
+    return { ...s, id, link, begun };
+  }
+
+  test("bug 6: yes: the terminal's question goes first, then one turn, in the mode and with the effort of before", async () => {
+    const s = await planned();
+    expect(s.cards()[0]).toMatchObject({ toolName: "ExitPlanMode", toolInput: { plan: "# Plan" } });
+    expect(s.replies).toEqual([]); // the card is the news
+    s.decide(s.cards()[0] as PermissionRequest, {});
+    await waitUntil(() => s.begun().length === 1);
+    expect(s.box).toMatchObject({ up: false, escapes: ["working"] });
+    expect(s.begun()[0]).toMatchObject({
+      input: [{ text: "Implement the plan." }],
+      collaborationMode: { mode: "default", settings: { model: "m", reasoning_effort: "high" } },
+    });
+    await waitUntil(() => s.now().status === "idle");
+    expect(s.begun()).toHaveLength(1);
+  });
+
+  test("bug 7: Esc only to the question: never in a turn, nor when it is gone", async () => {
+    // Answered in the terminal: a turn runs when the app's prompt comes.
+    const s = await planned();
+    s.server.begin(s.id, "slow Implement the plan.");
+    await waitUntil(() => s.cards().length === 0 && s.now().status === "working");
+    expect(await s.link.prompt("and this", "queue")).toBe("queued");
+    s.server.end(s.id);
+    await waitUntil(() => s.now().status === "idle");
+    expect(s.box.escapes).toEqual([]);
+    // Taken away there: the card goes too.
+    const t = await planned();
+    t.box.up = false;
+    await waitUntil(() => t.cards().length === 0 && t.now().status === "idle");
+    await t.link.prompt("something else");
+    expect(t.box.escapes).toEqual([]);
+    expect(t.begun().map((b) => b.collaborationMode)).toEqual([undefined]);
+  });
+
+  test("the question does not go away: nothing is sent, and the user is told", async () => {
+    const s = await planned();
+    s.box.stuck = true;
+    await expect(s.link.prompt("something else")).rejects.toThrow("answer it in its terminal first");
+    expect(s.begun()).toEqual([]);
+    expect(s.now().pendingInput?.text).toContain("carry out its plan");
+  });
+
+  test("the terminal does not ask: an end like any other", async () => {
+    const s = await planned(false);
+    await waitUntil(() => s.now().status === "idle" && s.replies.length === 1);
+    expect(s.replies).toEqual(["Here it is."]);
+    expect(s.cards()).toEqual([]);
+  });
+});
+
+test("started with a prompt: one from an app goes behind it, and there is no idle in between", async () => {
+  const s = setup({ prompted: true });
+  s.server.answers.set("account/read", () => ({ account: {}, requiresOpenaiAuth: true }));
+  const link = s.make();
+  await waitUntil(() => s.now().status === "needs_input");
+  const { id } = s.server.open();
+  await waitUntil(() => s.now().activeSessionId === id && s.now().status === "working");
+  const mine = link.prompt("second", "queue");
+  await Bun.sleep(50);
+  expect(s.server.calls.some((c) => c.method.startsWith("turn/"))).toBe(false);
+  s.server.begin(id, "slow first");
+  expect(await mine).toBe("queued");
+});
+
+test("what is chosen for the next turn, and the account's limits by the length of their window", async () => {
+  const s = setup();
+  const efforts = (...all: string[]) => all.map((reasoningEffort) => ({ reasoningEffort }));
+  const models = [
+    { model: "a", displayName: "A", supportedReasoningEfforts: efforts("low", "max"), defaultReasoningEffort: "low" },
+    { model: "b", displayName: "B", supportedReasoningEfforts: efforts("low"), defaultReasoningEffort: "low" },
+  ];
+  s.server.answers.set("model/list", (p) =>
+    p.cursor ? { data: [models[1]] } : { data: [models[0]], nextCursor: "2" },
+  );
+  s.server.answers.set("thread/settings/update", () => ({}));
+  const { id } = s.server.open({ model: "a", reasoningEffort: "max" } as object);
+  const link = s.make();
+  expect((await link.models()).map((m) => [m.id, m.efforts])).toEqual([
+    ["a", ["low", "max"]],
+    ["b", ["low"]],
+  ]);
+  await link.choose("b", undefined);
+  // Not a level that model has not.
+  expect(s.server.calls.at(-1)?.params).toEqual({ threadId: id, model: "b", effort: "low" });
+  await expect(link.choose("opus", undefined)).rejects.toThrow("This is a Codex thread");
+  await expect(link.choose(undefined, "ultra")).rejects.toThrow('no effort level "ultra" for "A"');
+  const window = (usedPercent: number, windowDurationMins: number) => ({
+    usedPercent,
+    windowDurationMins,
+    resetsAt: 9,
+  });
+  // A plan with only a week: it comes first, and is still a week.
+  s.server.say("account/rateLimits/updated", { rateLimits: { limitId: "codex", primary: window(7, 10080) } });
+  s.server.say("account/rateLimits/updated", { rateLimits: { limitId: "one-model", primary: window(99, 300) } });
+  await waitUntil(() => s.store.getStatusline(ID)?.agentLimits?.length === 1);
+  expect(s.store.getStatusline(ID)).toMatchObject({ modelId: "a", effort: "max" });
+  expect(s.store.getStatusline(ID)?.agentLimits).toEqual([{ usedPct: 7, windowMin: 10080, resetsAt: 9000 }]);
+  expect(s.store.getStatusline(ID)?.limit7dPct).toBeUndefined();
 });

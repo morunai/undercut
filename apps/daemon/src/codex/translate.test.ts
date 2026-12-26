@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tempDir } from "../testing";
 import { DefaultTranscriptNormalizer } from "../transcripts/normalize";
 import { CodexHistory, dropHistory } from "./history";
-import { codexDraft } from "./screen";
+import { codexDraft, codexPlanBox } from "./screen";
 import { bareCommand, type CodexItem, callsOf, endLines, type Line, linesOf, replyOf } from "./translate";
 
 const item = (type: string, more: object = {}): CodexItem => ({
@@ -219,6 +219,28 @@ describe("the file", () => {
     expect(existsSync(a.path)).toBe(false);
     expect(() => new CodexHistory(home, "../../x", "/r")).toThrow();
   });
+});
+
+test("the question under a finished plan, and what only looks like one", () => {
+  const box = [
+    "• Proposed Plan",
+    "",
+    "  Implement this plan?",
+    "",
+    "› 1. Yes, implement this plan          Switch to Default and start coding",
+    "  2. Yes, clear context and implement  Fresh thread with this plan",
+    "  3. No, stay in Plan mode             Continue planning with the model",
+    "",
+    "  enter select · esc back",
+  ];
+  expect(codexPlanBox(box.join("\n"))).toBe(true);
+  const other = box.map((l) => l.replace("› 1", "  1").replace("  3. No", "› 3. No"));
+  expect(codexPlanBox(`\x1b[1m${other.join("\n")}`)).toBe(true);
+  // Somebody wrote the same, and the input box is there.
+  const rule = "─".repeat(80);
+  expect(codexPlanBox([...box, rule, "› Ask Codex to do anything", rule].join("\n"))).toBe(false);
+  expect(codexPlanBox("• Implement this plan? I would.")).toBe(false);
+  expect(codexPlanBox("")).toBe(false);
 });
 
 test("a draft in Codex's input box, and what only looks like one", () => {

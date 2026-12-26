@@ -26,6 +26,7 @@ import { systemClock } from "./clock";
 import { codexHistoryDir } from "./codex/history";
 import { CodexLink } from "./codex/link";
 import { CodexLinks } from "./codex/links";
+import { codexPlanBox } from "./codex/screen";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
 import { findTailscale, LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
 import { servesDaemonPort, TailscaleWhois, tailscaleJsonRunner } from "./config/whois";
@@ -349,6 +350,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const changes = new ThreadChangesReader({ store, clock });
     cleanups.push(bus.on("thread.status", (e) => changes.forget(e.payload.threadId)));
 
+    const paneOf = (threadId: string) => store.getThread(threadId)?.tmuxPaneId ?? "";
     const codex = new CodexLinks({
       ccxHome: config.home,
       ...(opts.codexLinksMs !== undefined ? { intervalMs: opts.codexLinksMs } : {}),
@@ -363,6 +365,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
           bus,
           clock,
           pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
+          planBox: {
+            shown: async () => codexPlanBox(await tmux.capturePane(paneOf(server.threadId))),
+            dismiss: () => tmux.sendKeysToPane(paneOf(server.threadId), ["Escape"]),
+          },
           activity: (threadId, a) => activity?.report(threadId, a),
           log,
         });
