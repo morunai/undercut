@@ -499,9 +499,10 @@ Under the thread's lock:
 | The other agent starts with the text as its prompt | the same |
 | Its conversation has the text (`UserPromptSubmit`, else the transcript): `done` | it ended before: `failed`. A question at its start leaves it `starting` |
 
-- **No Esc before the hang-up.** Claude Code sends what is queued as soon as a turn is interrupted, and nothing may reach
-  the first agent's model any more. Hung up on, it kills its commands, notes that, and leaves an open question open. A
-  reply that was cut off and prompts that were only queued are in no transcript; the daemon adds them.
+- **Nothing more for the first agent's model.** Claude Code sends what is queued as soon as a turn is interrupted, so it
+  gets no Esc: hung up on, it kills its commands, notes that, and leaves an open question open. Codex goes on with a turn
+  when it is hung up on, so it is interrupted first. A reply that Claude Code did not finish and prompts that were only
+  queued are in no transcript; the daemon adds them.
 - **`digest`** names the session, the user's last message and the last message. An agent that works writes faster than
   anybody reads, so with `stopWork` later messages are fine, as long as the user's own last one is still there. Without it
   any new message is a 409, and the client shows the new text.
