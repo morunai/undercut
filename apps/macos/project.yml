@@ -65,6 +65,8 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Model/ThreadTree.swift
         group: Shared
+      - path: ../ios/Ccx/Model/ThreadAgent.swift
+        group: Shared
       - path: ../ios/Ccx/Model/Formatting.swift
         group: Shared
       - path: ../ios/Ccx/Model/ChatItems.swift

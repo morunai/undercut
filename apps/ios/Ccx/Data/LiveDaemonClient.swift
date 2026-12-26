@@ -174,8 +174,9 @@ final class LiveDaemonClient: DaemonClient {
         return try JSONDecoder().decode(TranscriptPage.self, from: data)
     }
 
-    static func transcriptQuery(agentId: String?, cursor: String?) -> [URLQueryItem] {
+    static func transcriptQuery(agentId: String?, cursor: String?, sessionId: String? = nil) -> [URLQueryItem] {
         var query: [URLQueryItem] = []
+        if let sessionId { query.append(URLQueryItem(name: "sessionId", value: sessionId)) }
         if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
         return query

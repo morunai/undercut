@@ -58,8 +58,8 @@ struct ExitBanner: View {
                 }
                 .accessibilityIdentifier("banner.exit")
             case .claudeEnded(let sid, _):
-                Banner(symbol: "sparkle", tint: .ccxStatusIdleDot,
-                       title: "Claude ended",
+                Banner(symbol: CodingAgent.symbol(thread.agent), tint: .ccxStatusIdleDot,
+                       title: "\(thread.agentName) ended",
                        detail: "The conversation is saved. Resume picks it up where it stopped.") {
                     Button("Resume Conversation") { model.startClaude(thread.id, resume: sid) }.buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("exit.resume")
@@ -69,8 +69,8 @@ struct ExitBanner: View {
             case .claudeFailed(let reason):
                 Banner(symbol: "exclamationmark.triangle", tint: .ccxStatusFailedDot,
                        title: thread.lastExit?.what == .claude && thread.resumable == false && reason == nil
-                           ? "Claude stopped before the conversation started"
-                           : "Claude failed to start",
+                           ? "\(thread.agentName) stopped before the conversation started"
+                           : "\(thread.agentName) failed to start",
                        detail: reason.map { "Reason: \($0). Retry starts a new conversation." } ?? "Retry starts a new conversation in this tab.") {
                     Button("Retry") { model.startClaude(thread.id) }.buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("exit.retry")
@@ -96,6 +96,7 @@ struct RecoveryBanner: View {
         let split = recovery.resumeSplit { model.store.thread($0) }
         let waiting = split.ready
         let resumed = split.running
+        let agents = { (id: String) in model.store.thread(id)?.agentName }
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "arrow.clockwise.circle").font(.system(size: 13, weight: .semibold))
@@ -105,7 +106,7 @@ struct RecoveryBanner: View {
                          ? "\(Brand.name)'s terminal server stopped and was restarted"
                          : "\(Brand.name) restored your tabs after a restart")
                         .font(.system(size: 12.5, weight: .semibold))
-                    Text(Self.summary(recovery))
+                    Text(Self.summary(recovery, agent: agents))
                         .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
                         .lineLimit(3)
                     if !resumed.isEmpty {
@@ -156,12 +157,13 @@ struct RecoveryBanner: View {
     }
 
     /// "These stopped: fix cart (Claude, mid-reply), npm run dev (shell and what ran in it)."
-    static func summary(_ r: RecoveryInfo) -> String {
+    static func summary(_ r: RecoveryInfo, agent: (String) -> String? = { _ in nil }) -> String {
         guard !r.stopped.isEmpty else { return "Your conversations and tabs are all here." }
         let items = r.stopped.prefix(4).map { s -> String in
             let what: String
             if s.processes.contains(.claude) {
-                what = s.wasWorking == true ? "Claude, mid-reply" : "Claude"
+                let name = agent(s.threadID) ?? CodingAgent.name(nil)
+                what = s.wasWorking == true ? "\(name), mid-reply" : name
             } else {
                 what = "the shell and what ran in it"
             }
@@ -185,8 +187,11 @@ struct ProjectLanding: View {
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
             Text("\(project.name) is ready").font(.system(size: 17, weight: .semibold))
             Text(Format.shortPath(project.repoPath)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Chrome.textTertiary)
+            AgentSwitch(projectId: project.id).padding(.top, 4)
             HStack(spacing: 10) {
-                LandingChoice(symbol: "sparkle", title: "Start Claude", subtitle: "Claude Code in this folder", primary: true) {
+                let agent = model.newThreadAgent(project.id)
+                LandingChoice(symbol: CodingAgent.symbol(agent), title: "Start \(CodingAgent.name(agent))", subtitle: "\(CodingAgent.product(agent)) in this folder",
+                              primary: true) {
                     model.newThread(.claude, projectId: project.id)
                 }
                 .accessibilityIdentifier("landing.claude")
@@ -194,7 +199,7 @@ struct ProjectLanding: View {
                     model.newThread(.terminal, projectId: project.id)
                 }
                 if !project.isWorkspace {
-                    LandingChoice(symbol: "arrow.triangle.branch", title: "New Worktree", subtitle: "Claude on its own branch") {
+                    LandingChoice(symbol: "arrow.triangle.branch", title: "New Worktree", subtitle: "\(CodingAgent.name(agent)) on its own branch") {
                         model.newThread(.worktree, projectId: project.id)
                     }
                 }
@@ -235,8 +240,11 @@ struct WorktreeLanding: View {
                     .font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputDot)
                     .labelStyle(DotLabelStyle())
             }
+            AgentSwitch(projectId: worktree.projectID).padding(.top, 4)
             HStack(spacing: 10) {
-                LandingChoice(symbol: "sparkle", title: "Start Claude", subtitle: "Claude Code in this worktree", primary: true) {
+                let agent = model.newThreadAgent(worktree.projectID)
+                LandingChoice(symbol: CodingAgent.symbol(agent), title: "Start \(CodingAgent.name(agent))", subtitle: "\(CodingAgent.product(agent)) in this worktree",
+                              primary: true) {
                     model.openInWorktree(worktree.path, projectId: worktree.projectID, kind: .claude)
                 }
                 .accessibilityIdentifier("worktree.claude")

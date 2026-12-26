@@ -76,6 +76,8 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var groupId: String?
     var rootId: String
     var title: String
+    /// Its agent when that is not Claude (`Thread.agent`).
+    var agent: String?
     var status: ThreadStatus
     var glyph: SidebarGlyph
     var icon: WorkIcon
@@ -290,7 +292,7 @@ struct SidebarModel: Equatable, Sendable {
                 .sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
             let shells = background.count { $0.kind == .shell }
             let lanes = (lanesByThread[t.id] ?? []).sorted { $0.repoName < $1.repoName }.map(SidebarLane.init)
-            return SidebarRow(id: t.id, projectId: t.projectID, groupId: groupId, rootId: rootId, title: t.title,
+            return SidebarRow(id: t.id, projectId: t.projectID, groupId: groupId, rootId: rootId, title: t.title, agent: t.otherAgent,
                               status: t.status, glyph: glyph, icon: state.icons[t.id] ?? .of(t), pickedIcon: t.pickedIconLabel, place: place,
                               depth: depth, isTerminal: t.kind == .terminal,
                               workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),

@@ -15,33 +15,33 @@ struct LimitWindow: Equatable, Sendable {
 
 enum AccountLimits {
     static func fiveHour(_ lines: some Sequence<Statusline>, now: Date) -> LimitWindow? {
-        window(lines, now: now, pct: \.limit5HPct, resetsAt: \.limit5HResetsAt)
+        window(lines, now: now, pct: { $0.limit5HPct }, resetsAt: { $0.limit5HResetsAt })
     }
 
     static func sevenDay(_ lines: some Sequence<Statusline>, now: Date) -> LimitWindow? {
-        window(lines, now: now, pct: \.limit7DPct, resetsAt: \.limit7DResetsAt)
+        window(lines, now: now, pct: { $0.limit7DPct }, resetsAt: { $0.limit7DResetsAt })
     }
 
     /// The current window (the latest reset time any sample carries) at its highest figure. A session's figure is
     /// from its own last reply and its statusline keeps re-rendering it, so the newest sample can be a stale, lower
     /// one (1% while another thread already saw 8%); within a window use only grows. Samples without a reset time
     /// (a figure the daemon carried over) count only when none has one: then the newest wins.
-    private static func window(_ lines: some Sequence<Statusline>, now: Date, pct: KeyPath<Statusline, Double?>,
-                               resetsAt: KeyPath<Statusline, Int?>) -> LimitWindow? {
-        let known = lines.filter { $0[keyPath: pct]?.isFinite == true }
-        let latestReset = known.compactMap { $0[keyPath: resetsAt] }.max()
+    fileprivate static func window(_ lines: some Sequence<Statusline>, now: Date, pct: (Statusline) -> Double?,
+                                   resetsAt: (Statusline) -> Int?) -> LimitWindow? {
+        let known = lines.filter { pct($0)?.isFinite == true }
+        let latestReset = known.compactMap(resetsAt).max()
         let pick: Statusline?
         let updated: Int
         if let latestReset {
-            let current = known.filter { $0[keyPath: resetsAt] == latestReset }
-            pick = current.max { ($0[keyPath: pct] ?? 0, $0.updatedAt) < ($1[keyPath: pct] ?? 0, $1.updatedAt) }
+            let current = known.filter { resetsAt($0) == latestReset }
+            pick = current.max { (pct($0) ?? 0, $0.updatedAt) < (pct($1) ?? 0, $1.updatedAt) }
             updated = current.map(\.updatedAt).max() ?? 0
         } else {
             pick = known.max { $0.updatedAt < $1.updatedAt }
             updated = pick?.updatedAt ?? 0
         }
-        guard let pick, let value = pick[keyPath: pct] else { return nil }
-        let reset = pick[keyPath: resetsAt].map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        guard let pick, let value = pct(pick) else { return nil }
+        let reset = resetsAt(pick).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         return LimitWindow(pct: value, resetsAt: reset, updatedAt: Date(timeIntervalSince1970: Double(updated) / 1000),
                            rolledOver: reset.map { $0 <= now } ?? false)
     }
@@ -69,6 +69,55 @@ enum AccountLimits {
             let h = (s % 86400) / 3600
             return h == 0 ? "\(s / 86400)d" : "\(s / 86400)d \(h)h"
         }
+    }
+}
+
+/// The usage windows of an agent other than Claude (`Statusline.agentLimits`): another account, never part of
+/// `AccountLimits`.
+struct AgentLimits: Equatable, Sendable, Identifiable {
+    struct Window: Equatable, Sendable, Identifiable {
+        /// Its length; a window is named by this, not by its place in what the agent reports.
+        let minutes: Int
+        let limit: LimitWindow
+        var id: Int { minutes }
+
+        private var hours: Int { max(1, Int((Double(minutes) / 60).rounded())) }
+        private var days: Int? { hours % 24 == 0 ? hours / 24 : nil }
+        /// "5h", "7d".
+        var label: String { days.map { "\($0)d" } ?? "\(hours)h" }
+        /// "5-hour limit", "Weekly limit".
+        var name: String { days == 7 ? "Weekly limit" : days == 1 ? "Daily limit" : days.map { "\($0)-day limit" } ?? "\(hours)-hour limit" }
+        var length: TimeInterval { Double(minutes) * 60 }
+
+        /// Claude's two, as the statuslines name them.
+        static func claude(_ limits: (fiveHour: LimitWindow?, sevenDay: LimitWindow?)) -> [Window] {
+            [limits.fiveHour.map { Window(minutes: 300, limit: $0) }, limits.sevenDay.map { Window(minutes: 10_080, limit: $0) }].compactMap(\.self)
+        }
+    }
+
+    let agent: String
+    /// The shortest first.
+    let windows: [Window]
+    var id: String { agent }
+
+    static func all(_ lines: some Sequence<Statusline>, thread: (String) -> CcxThread?, now: Date) -> [AgentLimits] {
+        let reported = lines.filter { $0.agentLimits?.isEmpty == false }
+        guard !reported.isEmpty else { return [] }
+        return Dictionary(grouping: reported) { thread($0.threadID).flatMap(agent) }.compactMap { agent, lines in
+            guard let agent else { return nil }
+            let lengths = Set(lines.flatMap { ($0.agentLimits ?? []).map(\.windowMin) })
+            return AgentLimits(agent: agent, windows: lengths.sorted().compactMap { minutes in
+                func limit(_ line: Statusline) -> AgentLimit? { line.agentLimits?.first { $0.windowMin == minutes } }
+                return AccountLimits.window(lines, now: now, pct: { limit($0)?.usedPct }, resetsAt: { limit($0)?.resetsAt })
+                    .map { Window(minutes: minutes, limit: $0) }
+            })
+        }
+        .sorted { $0.agent < $1.agent }
+    }
+
+    /// Whose limits a thread reports. Handed over to Claude, it keeps the last word on the agent it came from.
+    private static func agent(of thread: CcxThread) -> String? {
+        thread.otherAgent ?? [thread.handoff?.from, thread.handoff?.to].compactMap(\.self).first { $0 != CodingAgent.claude }
     }
 }
 

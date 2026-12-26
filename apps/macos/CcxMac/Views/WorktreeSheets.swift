@@ -105,12 +105,13 @@ struct NewWorktreeSheet: View {
                     .frame(width: 30, height: 30).background(Circle().fill(Color.ccxAccentDefault.opacity(0.14)))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(creating == nil ? "New Worktree Thread" : "Create “\(creating!)” from…").font(.system(size: 15, weight: .semibold))
-                    Text(creating == nil ? "Claude works in its own folder on this branch; your project folder stays as it is."
+                    Text(creating == nil ? "\(CodingAgent.name(model.newThreadAgent(projectId))) works in its own folder on this branch; your project folder stays as it is."
                                          : "The new branch starts at the commit you pick.")
                         .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if creating == nil { AgentSwitch(projectId: projectId, alignment: .leading) }
             if let picker {
                 if let name = creating {
                     BaseStep(picker: picker, branch: name, busy: busy) { base, fetch in
@@ -245,12 +246,15 @@ struct NewWorktreeSheet: View {
         }
     }
 
-    /// A branch checked out in a worktree made outside ccx: open a Claude thread there (ccx never owns that folder).
+    /// What the request names: nothing for Claude.
+    private var agent: String? { model.newThreadAgent(projectId) == CodingAgent.claude ? nil : model.newThreadAgent(projectId) }
+
+    /// A branch checked out in a worktree made outside ccx: open a thread there (ccx never owns that folder).
     private func openIn(_ path: String) {
         guard !busy else { return }
         busy = true
         Task {
-            if let t = await model.store.newThread(projectId: projectId, kind: .claude, inWorktree: path) {
+            if let t = await model.store.newThread(projectId: projectId, kind: .claude, inWorktree: path, agent: agent) {
                 dismiss()
                 model.open(.thread(t.id))
             }
@@ -264,7 +268,7 @@ struct NewWorktreeSheet: View {
         error = nil
         Task {
             do {
-                let t = try await model.api.createWorktreeThread(projectId: projectId, branch: pick)
+                let t = try await model.api.createWorktreeThread(projectId: projectId, branch: pick, agent: agent)
                 model.store.apply(.threadUpserted(t))
                 if let gid = model.pendingWorktreeGroup.removeValue(forKey: projectId) {
                     await model.store.moveThread(t.id, toGroup: gid)
@@ -568,9 +572,9 @@ enum WorktreeFolder {
 
     /// Why the folder can't move right now (something runs in the tab), else nil.
     static func busyReason(_ t: CcxThread) -> String? {
-        if t.status == .working || t.status == .needsInput { return "Claude is working in this tab. Wait until it finishes, or quit it (/exit)." }
+        if t.status == .working || t.status == .needsInput { return "\(t.agentName) is working in this tab. Wait until it finishes, or quit it (/exit)." }
         if t.claudeRunning == true || (t.kind != .terminal && t.status == .idle && t.lastExit == nil && t.status != .dormant) {
-            return "Claude is running in this tab. Quit it (/exit) first, then rename."
+            return "\(t.agentName) is running in this tab. Quit it (/exit) first, then rename."
         }
         return nil
     }

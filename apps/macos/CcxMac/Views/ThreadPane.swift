@@ -99,23 +99,30 @@ struct ThreadBanners: View {
                        detail: elsewhere.duplicate
                            ? "Both write to the same conversation. Take it over so only this tab keeps going."
                            : "Take it over to keep working here. The claude in the other terminal will be closed.") {
-                    Button("Take Over…") { model.sheet = .takeover(thread.id) }
-                        .buttonStyle(PrimaryButtonStyle())
+                    if model.supports(.takeover, thread) {
+                        Button("Take Over…") { model.sheet = .takeover(thread.id) }
+                            .buttonStyle(PrimaryButtonStyle())
+                    }
                 }
             }
-            if thread.awaitingTrust == true, TabExitState.of(thread) == nil {
+            if asksTrust {
                 TrustBanner(thread: thread).id(thread.id)
             } else if let p = store.state.pendingPermission(forThread: thread.id) {
                 PermissionBanner(request: p).id(p.id)
             } else if let q = asksBehindTheChat {
                 // No card can answer it (Esc, an expired request): say what it asks and go to the terminal.
                 Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot,
-                       title: "Claude is asking in the terminal", detail: q.text) {
+                       title: "\(thread.agentName) is asking in the terminal", detail: q.text) {
                     Button("Show Terminal") { model.showTerminal(thread.id) }.buttonStyle(PrimaryButtonStyle())
                 }
                 .accessibilityIdentifier("banner.pendingInput")
             }
-            ExitBanner(thread: thread)
+            // A failed handoff says why nothing runs, and what to do about it.
+            if let failed = model.failedHandoffToShow(thread) {
+                HandoffFailedBanner(thread: thread, handoff: failed)
+            } else {
+                ExitBanner(thread: thread)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.top, hasBanner ? 8 : 0)
@@ -123,10 +130,12 @@ struct ThreadBanners: View {
 
     private var hasBanner: Bool {
         (model.store.openElsewhere(thread.id) != nil && { if case .terminal = ThreadPaneContent.of(thread) { true } else { false } }())
-            || (thread.awaitingTrust == true && TabExitState.of(thread) == nil)
+            || asksTrust || model.failedHandoffToShow(thread) != nil
             || model.store.state.pendingPermission(forThread: thread.id) != nil || model.exitToShow(thread) != nil
             || asksBehindTheChat != nil
     }
+
+    private var asksTrust: Bool { thread.awaitingTrust == true && TabExitState.of(thread) == nil && model.supports(.trustButton, thread) }
 
     /// A question only the terminal can answer, while the chat covers it. In the terminal itself it is on screen.
     private var asksBehindTheChat: PendingInput? {
@@ -176,14 +185,14 @@ struct PermissionModeLabel: Equatable {
     var warns = false
 
     /// nil: Claude asks as usual, nothing to say.
-    static func of(_ mode: String?) -> PermissionModeLabel? {
+    static func of(_ mode: String?, agent: String = CodingAgent.name(nil)) -> PermissionModeLabel? {
         switch mode {
         case nil, "", "default": nil
-        case "acceptEdits": .init(title: "Accept edits", help: "Claude edits files without asking. It still asks before other commands.")
-        case "plan": .init(title: "Plan", help: "Claude reads and plans, and changes nothing until you approve the plan.")
-        case "auto": .init(title: "Auto", help: "Claude decides itself which steps are safe to run without asking.")
-        case "dontAsk": .init(title: "Don't ask", help: "Claude runs only what is already allowed and skips the rest without asking.")
-        case "bypassPermissions": .init(title: "Bypass permissions", help: "Claude runs everything without asking.", warns: true)
+        case "acceptEdits": .init(title: "Accept edits", help: "\(agent) edits files without asking. It still asks before other commands.")
+        case "plan": .init(title: "Plan", help: "\(agent) reads and plans, and changes nothing until you approve the plan.")
+        case "auto": .init(title: "Auto", help: "\(agent) decides itself which steps are safe to run without asking.")
+        case "dontAsk": .init(title: "Don't ask", help: "\(agent) runs only what is already allowed and skips the rest without asking.")
+        case "bypassPermissions": .init(title: "Bypass permissions", help: "\(agent) runs everything without asking.", warns: true)
         case let other?: .init(title: other, help: "Permission mode")
         }
     }
@@ -235,6 +244,13 @@ private struct ThreadHeader: View {
         let store = model.store
         PaneHeader {
             StatusDot(status: thread.status, size: 7, live: store.isConnected)
+            if let agent = thread.otherAgent {
+                HStack(spacing: 5) {
+                    AgentMark(agent: agent, size: 9, color: Chrome.textSecondary)
+                    Text(CodingAgent.name(agent)).font(.system(size: 12, weight: .medium)).foregroundStyle(Chrome.textPrimary).fixedSize()
+                }
+                .accessibilityElement(children: .combine)
+            }
             // One line only: the live working line when Claude is busy, else the status.
             HeaderStatus(thread: thread, working: false)
             // The thread it was forked from (kept when the fork is moved in the tree).
@@ -253,7 +269,7 @@ private struct ThreadHeader: View {
             }
             HeaderStatus(thread: thread, working: true)
         } trailing: {
-            if let mode = PermissionModeLabel.of(thread.permissionMode) {
+            if let mode = PermissionModeLabel.of(thread.permissionMode, agent: thread.agentName) {
                 Chip(text: mode.title, symbol: "shield.lefthalf.filled", tint: mode.warns ? .ccxStatusNeedsInputFg : Chrome.textSecondary)
                     .fixedSize()
                     .help(mode.help)
@@ -284,7 +300,7 @@ private struct ThreadHeader: View {
             }
             PullRequestBadge(pullRequests: store.state.pullRequests(thread.id))
             // A Claude thread always has its meters, `ctx –` until it reports, so the header does not jump.
-            if !store.isPlainShell(thread) || store.state.statusline(thread.id) != nil || store.state.accountLimits(now: .now) != (nil, nil) {
+            if !store.isPlainShell(thread) || store.statusline(thread.id) != nil || store.state.accountLimits(now: .now) != (nil, nil) {
                 ThreadMeters(thread: thread, showsLimits: !narrow)
             }
             if model.store.isPlainShell(thread), TabExitState.of(thread) == nil, !model.offersClaude(in: thread) {
@@ -296,7 +312,7 @@ private struct ThreadHeader: View {
                 .help("Run claude in this shell")
                 .accessibilityLabel("Start Claude")
             }
-            if !thread.isUnmanaged && thread.canFork != false && !narrow {
+            if !thread.isUnmanaged && thread.canFork != false && !narrow && model.supports(.fork, thread) {
                 BarButton(symbol: "arrow.turn.down.right", help: "Fork into a new tab") { model.fork(thread.id) }
             }
             if !thread.isUnmanaged {
@@ -314,7 +330,7 @@ private struct ThreadHeader: View {
                 }
                 .accessibilityIdentifier("drawer-button")
             }
-            if thread.canShowChat {
+            if thread.canShowChat, model.supports(.chat, thread) {
                 let chat = model.showsChat(thread)
                 BarButton(symbol: chat ? "apple.terminal" : "bubble.left.and.text.bubble.right",
                           help: chat ? "Show Terminal (⌥⌘T)" : "Show Chat (⌥⌘T)") {
@@ -383,6 +399,7 @@ private struct HeaderStatus: View {
     private var text: String {
         if model.store.isPlainShell(thread) { return "Terminal" }
         if thread.isUnmanaged { return "Outside \(Brand.name) · read-only" }
+        if thread.isHandingOver { return "Taking over from \(CodingAgent.name(thread.handoff?.from))" }
         return thread.status.label
     }
 }
@@ -398,13 +415,19 @@ private struct ThreadMeters: View {
         let store = model.store
         TimelineView(.aligned(every: 30)) { _ in
             let now = Date.now
-            let s = store.state.statusline(thread.id)
+            let s = store.statusline(thread.id)
             // A thread that replied without limits of its own (an API key, Bedrock) shows its cost, not limits other
             // threads report. Before its first reply it can't tell: the account's limits show.
             let ownsLimits = s.map { $0.limit5HPct != nil || $0.limit7DPct != nil || $0.contextPct == nil } ?? true
             let limits: (fiveHour: LimitWindow?, sevenDay: LimitWindow?) = ownsLimits ? store.state.accountLimits(now: now) : (nil, nil)
-            Meters(statusline: s, fiveHour: limits.fiveHour, sevenDay: limits.sevenDay, now: now, claude: !store.isPlainShell(thread),
-                   showsLimits: showsLimits)
+            if let agent = thread.otherAgent {
+                // Its own account's: Claude's say nothing about it.
+                Meters(statusline: s, windows: store.state.agentLimits(now: now).first { $0.agent == agent }?.windows ?? [], now: now,
+                       agent: thread.agentName, showsLimits: showsLimits)
+            } else {
+                Meters(statusline: s, windows: AgentLimits.Window.claude(limits), now: now, claude: !store.isPlainShell(thread),
+                       showsLimits: showsLimits)
+            }
         }
     }
 }
@@ -414,10 +437,10 @@ private struct ThreadMeters: View {
 /// the model, then the bars, then the limits. A Claude thread whose context is unknown shows `ctx –`.
 private struct Meters: View {
     var statusline: Statusline?
-    var fiveHour: LimitWindow?
-    var sevenDay: LimitWindow?
+    var windows: [AgentLimits.Window]
     var now: Date
     var claude = true
+    var agent = CodingAgent.name(nil)
     var showsLimits = true
 
     var body: some View {
@@ -438,17 +461,16 @@ private struct Meters: View {
                 MeterBar(label: "ctx", pct: ctx, bar: bars, help: "Context: \(Int(min(max(ctx, 0), 100).rounded()))% of the window used")
             } else if claude {
                 UnknownMeter(label: "ctx", help: statusline == nil
-                    ? "Context: not reported yet. Claude reports it after each reply; a session started before this "
+                    ? "Context: not reported yet. \(agent) reports it after each reply; a session started before this "
                         + "version of \(Brand.name) reports it once reopened."
-                    : "Context: unknown until Claude's next reply (a new session, /clear or /compact).")
+                    : "Context: unknown until \(agent)'s next reply (a new session, /clear or /compact).")
             }
-            if limits, let w = fiveHour {
-                MeterBar(label: "5h", pct: w.shownPct, bar: bars, help: AccountLimits.help("5-hour limit", w, now: now))
+            if limits {
+                ForEach(windows) { w in
+                    MeterBar(label: w.label, pct: w.limit.shownPct, bar: bars, help: AccountLimits.help(w.name, w.limit, now: now))
+                }
             }
-            if limits, let w = sevenDay {
-                MeterBar(label: "7d", pct: w.shownPct, bar: bars, help: AccountLimits.help("Weekly limit", w, now: now))
-            }
-            if fiveHour == nil, sevenDay == nil, let cost = statusline?.costUsd, cost.isFinite {
+            if windows.isEmpty, let cost = statusline?.costUsd, cost.isFinite {
                 Text(Format.usd(cost)).font(.system(size: 11, weight: .medium)).monospacedDigit()
                     .foregroundStyle(Chrome.textSecondary)
             }

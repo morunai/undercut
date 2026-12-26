@@ -146,9 +146,9 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         try JSONDecoder().decode(Job.self, from: try await send("GET", "v1/jobs/\(escape(id))"))
     }
 
-    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
+    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?, agent: String?) async throws -> CcxThread {
         let data = try await send("POST", "v1/threads", body: Self.createRequest(projectId: projectId, choice: kind, title: title,
-                                                                                  groupId: groupId),
+                                                                                  groupId: groupId, agent: agent),
                                   timeout: LiveDaemonClient.slowTimeout)
         return try Self.decodeThread(from: data)
     }
@@ -156,14 +156,21 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     /// The "+" menu items as `POST /v1/threads` bodies (docs/api-changes-2026-12.md §3).
     /// Built as JSON keys rather than the generated memberwise init, which changes whenever the schema gains a field.
     static func createRequest(projectId: String, choice: NewThreadChoice, title: String?, worktreePath: String? = nil,
-                              groupId: String? = nil) -> [String: AnyEncodable] {
+                              groupId: String? = nil, agent: String? = nil) -> [String: AnyEncodable] {
         var body: [String: AnyEncodable] = ["projectId": AnyEncodable(projectId)]
         if choice == .terminal { body["kind"] = AnyEncodable("terminal") }
         if choice == .worktree { body["worktree"] = AnyEncodable(true) }
         if let title { body["title"] = AnyEncodable(title) }
         if let worktreePath { body["worktreePath"] = AnyEncodable(worktreePath) }
         if let groupId { body["groupId"] = AnyEncodable(groupId) }
+        body["agent"] = Self.agentKey(agent, for: choice)
         return body
+    }
+
+    /// Left out for Claude and for shells: older daemons refuse the key.
+    static func agentKey(_ agent: String?, for choice: NewThreadChoice) -> AnyEncodable? {
+        guard let agent, agent != CodingAgent.claude, choice != .terminal else { return nil }
+        return AnyEncodable(agent)
     }
 
     func updateThread(id: String, patch: ThreadPatch) async throws {
@@ -222,8 +229,9 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         _ = try await send("POST", "v1/threads/\(escape(threadId))/view-agent", body: ViewAgentRequest(agentID: agentId))
     }
 
-    func listModels() async throws -> [ClaudeModel] {
-        try JSONDecoder().decode(ListModelsResponse.self, from: await send("GET", "v1/models")).models
+    func listModels(threadId: String?) async throws -> [ClaudeModel] {
+        let query = threadId.map { [URLQueryItem(name: "threadId", value: $0)] } ?? []
+        return try JSONDecoder().decode(ListModelsResponse.self, from: await send("GET", "v1/models", query: query)).models
     }
 
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
@@ -236,9 +244,9 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return try JSONDecoder().decode(PromptResponse.self, from: data)
     }
 
-    func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+    func fetchTranscript(threadId: String, agentId: String?, cursor: String?, sessionId: String?) async throws -> TranscriptPage {
         let data = try await send("GET", "v1/threads/\(escape(threadId))/transcript",
-                                  query: LiveDaemonClient.transcriptQuery(agentId: agentId, cursor: cursor))
+                                  query: LiveDaemonClient.transcriptQuery(agentId: agentId, cursor: cursor, sessionId: sessionId))
         return try JSONDecoder().decode(TranscriptPage.self, from: data)
     }
 
@@ -246,6 +254,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         var query = [URLQueryItem(name: "uuid", value: ref.uuid), URLQueryItem(name: "index", value: String(ref.index)),
                      URLQueryItem(name: "source", value: ref.source.rawValue)]
         if let agentId = ref.key.agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        if let sessionId = ref.key.sessionId { query.append(URLQueryItem(name: "sessionId", value: sessionId)) }
         return try await send("GET", "v1/threads/\(escape(ref.key.threadId))/media", query: query)
     }
 

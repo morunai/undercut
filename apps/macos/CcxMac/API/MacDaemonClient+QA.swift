@@ -35,19 +35,38 @@ extension MacDaemonClient {
         return try decode(MoveWorktreeResponse.self, try JSONSerialization.data(withJSONObject: root))
     }
 
-    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async throws -> CcxThread {
-        let body = Self.createRequest(projectId: projectId, choice: kind == .worktree ? .claude : kind, title: nil, worktreePath: path)
+    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String, agent: String?) async throws -> CcxThread {
+        let body = Self.createRequest(projectId: projectId, choice: kind == .worktree ? .claude : kind, title: nil, worktreePath: path, agent: agent)
         return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body, timeout: LiveDaemonClient.slowTimeout))
     }
 
-    func createWorktreeThread(projectId: String, branch: BranchPick) async throws -> CcxThread {
+    func createWorktreeThread(projectId: String, branch: BranchPick, agent: String?) async throws -> CcxThread {
         let r = branch.request
         var body: [String: AnyEncodable] = ["projectId": AnyEncodable(projectId), "worktree": AnyEncodable(true),
                                              "branch": AnyEncodable(r.branch)]
         if let base = r.baseRef { body["baseRef"] = AnyEncodable(base) }
         if r.fetch == true { body["fetch"] = AnyEncodable(true) }
         if r.useExisting == true { body["useExistingBranch"] = AnyEncodable(true) }
+        body["agent"] = Self.agentKey(agent, for: .worktree)
         return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body, timeout: LiveDaemonClient.slowTimeout))
+    }
+
+    func listAgents() async throws -> [AgentInfo] {
+        try decode(ListAgentsResponse.self, try await send("GET", "v1/agents")).agents
+    }
+
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview {
+        try decode(HandoffPreview.self, try await send("GET", "v1/threads/\(escape(threadId))/handoff",
+                                                       query: [URLQueryItem(name: "to", value: agent)], timeout: LiveDaemonClient.slowTimeout))
+    }
+
+    func handOff(threadId: String, _ request: HandoffRequest) async throws -> CcxThread {
+        try Self.decodeThread(from: try await send("POST", "v1/threads/\(escape(threadId))/handoff", body: request,
+                                                   timeout: LiveDaemonClient.slowTimeout))
+    }
+
+    func undoHandoff(threadId: String) async throws -> CcxThread {
+        try Self.decodeThread(from: try await send("POST", "v1/threads/\(escape(threadId))/handoff/undo", timeout: LiveDaemonClient.slowTimeout))
     }
 
     func projectDeletePreview(id: String) async throws -> ProjectDeletePreview {

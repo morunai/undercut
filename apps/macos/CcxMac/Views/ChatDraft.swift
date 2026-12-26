@@ -113,17 +113,19 @@ final class ChatDraft {
         model.store.thread(threadId)?.status == .working || model.store.state.activity(threadId)?.state == .working
     }
 
+    private func agent(in model: AppModel) -> String { model.store.thread(threadId)?.agentName ?? CodingAgent.name(nil) }
+
     /// The thread, while Main's chat is on show.
     private func shownThread(in model: AppModel) -> CcxThread? {
-        model.store.thread(threadId).flatMap { model.showsChat($0) && model.chatAgent(for: $0) == nil ? $0 : nil }
+        model.store.thread(threadId).flatMap { model.showsChat($0) && model.chatAgent(for: $0) == nil && model.earlierSession(for: $0) == nil ? $0 : nil }
     }
 
     /// The dialog that is open in the terminal: what is typed would answer it.
     private func dialog(of thread: CcxThread, in model: AppModel) -> String? {
         if thread.awaitingTrust == true || model.store.state.pendingPermission(forThread: threadId) != nil {
-            return "Answer Claude's request first."
+            return "Answer \(thread.agentName)'s request first."
         }
-        return thread.status == .needsInput ? "Claude is waiting for an answer in the terminal." : nil
+        return thread.status == .needsInput ? "\(thread.agentName) is waiting for an answer in the terminal." : nil
     }
 
     private func reachesClaude(in model: AppModel) -> Bool {
@@ -197,12 +199,12 @@ final class ChatDraft {
                     sent += 1
                     // Claude starts with it as its first message: keeping the draft would invite a second send.
                     clear(said, prompt)
-                    notice = "Claude started with your message."
+                    notice = "\(agent(in: model)) started with your message."
                 case nil:
                     notice = "Delivery unconfirmed. Check the terminal before resending."
                 }
             } catch let error as DaemonClientError where error.status == 400 && error.localizedDescription.contains("whileWorking") {
-                notice = "Claude is working. \(Self.update(model)) to send meanwhile."
+                notice = "\(agent(in: model)) is working. \(Self.update(model)) to send meanwhile."
             } catch let error as DaemonClientError where error.status == 400 && error.localizedDescription.contains("starts with '!'") {
                 notice = "A line that starts with ! runs a shell command. Type it in the terminal."
             } catch where HumanError.mayHaveArrived(error) {
@@ -245,9 +247,9 @@ final class ChatDraft {
                 // The daemon reads the new status off the screen, within about a second.
                 for _ in 0..<20 where isWorking(in: model) { try? await Task.sleep(for: .milliseconds(100)) }
             } catch let error as DaemonClientError where error.status == 404 && error.localizedDescription.contains("no route") {
-                notice = "\(Self.update(model)) to stop Claude from here."
+                notice = "\(Self.update(model)) to stop \(agent(in: model)) from here."
             } catch {
-                notice = "Couldn't stop Claude. \(Self.sentence(error))"
+                notice = "Couldn't stop \(agent(in: model)). \(Self.sentence(error))"
             }
         }
     }

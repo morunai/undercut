@@ -106,7 +106,7 @@ struct Inbox: Equatable, Sendable {
                 } else if let q = t.terminalQuestion(hasPermission: false) {
                     add(.waiting, q.rowText, at: q.since)
                 } else {
-                    add(.waiting, t.awaitingTrust == true ? "Trust this folder?" : "Claude is waiting for you", at: t.updatedAt)
+                    add(.waiting, t.awaitingTrust == true ? "Trust this folder?" : "\(t.agentName) is waiting for you", at: t.updatedAt)
                 }
             } else if t.isWorking(activity) || !agents.isEmpty {
                 var doing = hints[t.id] ?? agents.first?.label ?? ""
@@ -116,10 +116,10 @@ struct Inbox: Equatable, Sendable {
                                               doing: doing.trimmingCharacters(in: .whitespaces), since: since), parent))
             } else if let unread = t.unread {
                 if unread.failed == true {
-                    add(.failed, ChatError.notice(unread.text), at: unread.at)
+                    add(.failed, ChatError.notice(unread.text, agent: t.agentName), at: unread.at)
                 } else if t.status == .failed || t.status == .exited, unread.text == nil {
                     let code = (t.exitCode ?? t.lastExit?.code).map { " (exit code \($0))" } ?? ""
-                    add(.failed, t.status == .failed ? "Claude couldn't start\(code)" : "Claude stopped by itself\(code)", at: unread.at)
+                    add(.failed, t.status == .failed ? "\(t.agentName) couldn't start\(code)" : "\(t.agentName) stopped by itself\(code)", at: unread.at)
                 } else {
                     add(.finished, unread.text ?? "", at: unread.at)
                 }

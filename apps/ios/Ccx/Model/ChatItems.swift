@@ -620,6 +620,9 @@ extension TranscriptMessage {
 
     var chatError: ChatError? { ChatError(self) }
 
+    /// The text another agent was given to go on with this work, when this message is that.
+    var handoff: ChatHandoff? { ChatHandoff(self) }
+
     var hasThought: Bool { text?.contains { !$0.isWhitespace } == true }
 
     var isFailure: Bool {
@@ -680,7 +683,8 @@ struct ChatError: Equatable, Sendable {
     let isUsageLimit: Bool
     let text: String
 
-    var title: String { isUsageLimit ? "Usage limit reached" : "Claude hit an error" }
+    var title: String { title(agent: CodingAgent.name(nil)) }
+    func title(agent: String) -> String { isUsageLimit ? "Usage limit reached" : "\(agent) hit an error" }
 
     init?(_ m: TranscriptMessage) {
         guard m.kind == .system, m.subtype == "api_error", let text = m.text, !text.isEmpty else { return nil }
@@ -696,11 +700,13 @@ struct ChatError: Equatable, Sendable {
 
     /// A turn that failed, in one line, from the error's text (`Thread.unread` with `failed`): "Usage limit reached.
     /// Resets 3pm" when it says when, else the error's own words.
-    static func notice(_ text: String?) -> String {
-        guard let text, !text.isEmpty else { return "Claude hit an error." }
+    static func notice(_ text: String?, agent: String = CodingAgent.name(nil)) -> String {
+        guard let text, !text.isEmpty else { return "\(agent) hit an error." }
         guard isUsageLimit(text) else { return text }
-        guard let when = text.firstMatch(of: #/(?i)\bresets?\s+(.+?)[.\s]*$/#)?.1 else { return "Usage limit reached." }
-        return "Usage limit reached. Resets \(when)."
+        if let when = text.firstMatch(of: #/(?i)\bresets?\s+(.+?)[.\s]*$/#)?.1 { return "Usage limit reached. Resets \(when)." }
+        // Codex: "… or try again at 3:05 PM."
+        if let when = text.firstMatch(of: #/(?i)\btry again (at|in)\s+(.+?)[.\s]*$/#) { return "Usage limit reached. Resets \(when.1.lowercased()) \(when.2)." }
+        return "Usage limit reached."
     }
 }
 

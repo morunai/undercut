@@ -182,20 +182,28 @@ struct CommandPalette: View {
         }
         let project = model.currentProjectId
         let current = model.activeThread
+        // ⌘N's first, then the others that can start now.
+        let next = model.newThreadAgent(project)
+        let agents = [next] + ([CodingAgent.claude] + model.otherAgents.filter(\.ready).map(\.id)).filter { $0 != next }
         // Only what can run now.
-        let actions: [(id: String, title: String, symbol: String, keys: String?, can: Bool)] = [
+        var actions: [(id: String, title: String, symbol: String, keys: String?, can: Bool)] = [
             ("new-terminal", "New Terminal", "terminal", "⌘T", project != nil),
-            ("new-claude", "New Claude Thread", "sparkle", "⌘N", project != nil),
+            ("new-claude", "New \(CodingAgent.name(agents[0])) Thread", CodingAgent.symbol(agents[0]), "⌘N", project != nil),
             ("new-worktree", "New Worktree Thread…", "arrow.triangle.branch", "⇧⌘N", project != nil),
             ("inbox", "Inbox", "tray", "⌘I", !model.inboxOpen),
             ("add-project", "Add Project…", "folder.badge.plus", "⌘O", true),
             ("settings", "Settings…", "gearshape", "⌘,", true),
             ("fork", "Fork Current Thread", "arrow.turn.down.right", "⇧⌘F",
-             current.map { !$0.isUnmanaged && $0.canFork != false } ?? false),
+             current.map { !$0.isUnmanaged && $0.canFork != false && model.supports(.fork, $0) } ?? false),
             ("rename", "Rename Current Thread…", "pencil", "⌘R", current != nil),
             ("usage", "Usage", "gauge.with.dots.needle.33percent", "⌘U", true),
             ("panel", "Show or Hide Info Panel", "sidebar.right", "⌘B", true),
         ]
+        let others = agents.dropFirst().map { (id: "new-with:\($0)", title: "New \(CodingAgent.name($0)) Thread", symbol: CodingAgent.symbol($0)) }
+        actions.insert(contentsOf: others.map { ($0.id, $0.title, $0.symbol, nil, project != nil) }, at: 2)
+        for agent in current.map(model.handoffTargets) ?? [] where agent.ready {
+            actions.append(("handoff:\(agent.id)", "Continue in \(agent.name)…", CodingAgent.symbol(agent.id), nil, true))
+        }
         let waiting = model.waitingCount
         if waiting > 0 {
             out.append(PaletteItem(id: "a-next-waiting", kind: .action("next-waiting"), title: "Go to Next Waiting Thread",
@@ -204,7 +212,7 @@ struct CommandPalette: View {
         let projectName = model.currentProjectId.flatMap { store.project($0)?.name } ?? ""
         for a in actions where a.can {
             out.append(PaletteItem(id: "a-\(a.id)", kind: .action(a.id), title: a.title,
-                                   subtitle: a.id.hasPrefix("new") ? projectName : "", symbol: a.symbol, shortcut: a.keys))
+                                   subtitle: a.id.hasPrefix("new") ? projectName : a.id.hasPrefix("handoff") ? current?.title ?? "" : "", symbol: a.symbol, shortcut: a.keys))
         }
         return out + groupItems
     }
@@ -231,6 +239,9 @@ struct CommandPalette: View {
             case "drawer": model.toggleDrawer()
             case "drawer-new": if let t = model.activeThread { model.newDrawerTerminal(t.id) }
             case "ungroup": if let t = model.activeThread { Task { await model.store.moveThread(t.id, toGroup: nil) } }
+            case _ where a.hasPrefix("new-with:"): model.newThread(.claude, agent: String(a.dropFirst("new-with:".count)))
+            case _ where a.hasPrefix("handoff:"):
+                if let t = model.activeThread { model.sheet = .handoff(t.id, to: String(a.dropFirst("handoff:".count))) }
             default: runGroupAction(a)
             }
         case .lane(let id): model.openLane(id)
@@ -256,7 +267,7 @@ struct CommandPalette: View {
     private var groupItems: [PaletteItem] {
         let store = model.store
         guard let pid = model.currentProjectId else { return [] }
-        let project = store.project(pid)?.name ?? ""
+        let project = store.project(pid)?.name ?? "", agent = model.newThreadAgent(pid)
         var out = [PaletteItem(id: "a-new-group", kind: .action("new-group"), title: "New Group", subtitle: project,
                                symbol: "square.grid.2x2", shortcut: "⌥⌘N")]
         let current = model.activeThread
@@ -271,7 +282,7 @@ struct CommandPalette: View {
                             subtitle: "Group · \(project)", symbol: symbol)
             }
             out.append(item("jump", "Go to Group “\(g.name)”", "square.grid.2x2"))
-            out.append(item("new", "New Claude Thread in “\(g.name)”", "sparkle"))
+            out.append(item("new", "New \(CodingAgent.name(agent)) Thread in “\(g.name)”", CodingAgent.symbol(agent)))
             out.append(item("term", "New Terminal in “\(g.name)”", "terminal"))
             if let current, current.projectID == pid, currentGroup != g.id {
                 out.append(item("move", "Move Thread to “\(g.name)”", "arrow.right.square"))

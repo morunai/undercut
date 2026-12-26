@@ -14,7 +14,7 @@ final class ObservedState {
 
     enum Part: CaseIterable, Sendable {
         case projects, threads, sessions, agents, statuslines, limits, activities, permissions, lanes, laneConflicts, recovery,
-             terminals, groups, pullRequests
+             terminals, groups, pullRequests, availableAgents
     }
 
     /// `scope`: a thread or project id, nil for the whole part.
@@ -52,9 +52,19 @@ final class ObservedState {
         for case let scope? in scopes { signals[Key(part: part, scope: scope)]?.changes &+= 1 }
     }
 
+    /// Looked up again (`GET /v1/agents`), without a snapshot.
+    func set(availableAgents: [AgentInfo]) {
+        current.availableAgents = availableAgents
+        changed(.availableAgents)
+    }
+
+    private func figures() -> AccountLimits.Figures {
+        AccountLimits.Figures(current.statuslines.values, thread: current.thread)
+    }
+
     private func everythingChanged() {
         liveAgents = nil
-        limits = AccountLimits.Figures(current.statuslines.values)
+        limits = figures()
         for signal in signals.values { signal.changes &+= 1 }
     }
 
@@ -96,7 +106,7 @@ final class ObservedState {
             changed(.agents, a.threadID)
         case .statusline(let s):
             changed(.statuslines, s.threadID)
-            let next = AccountLimits.Figures(current.statuslines.values)
+            let next = figures()
             if next != limits {
                 limits = next
                 changed(.limits)
@@ -126,11 +136,13 @@ final class ObservedState {
     var recovery: RecoveryInfo? { read(.recovery); return current.recovery }
     var terminals: [AuxTerminal] { read(.terminals); return current.terminals }
     var groups: [ThreadGroup] { read(.groups); return current.groups }
+    var availableAgents: [AgentInfo] { read(.availableAgents); return current.availableAgents }
 
     // MARK: One thread, one project
 
     func thread(_ id: String) -> CcxThread? { read(.threads, id); return current.thread(id) }
     func threads(inProject projectId: String) -> [CcxThread] { read(.threads, projectId); return current.threads(inProject: projectId) }
+    func session(_ id: String) -> Session? { read(.sessions); return current.sessions.first { $0.id == id } }
     func project(_ id: String) -> Project? { read(.projects); return current.project(id) }
     func groups(inProject projectId: String) -> [ThreadGroup] { read(.groups); return current.groups(inProject: projectId) }
     func group(_ id: String) -> ThreadGroup? { read(.groups); return current.group(id) }
@@ -170,10 +182,18 @@ final class ObservedState {
 
     /// The account's rate limits, from the statuslines of all threads. Registers for a changed figure, not for every sample
     /// (statuslines repeat the same figures all the time).
+    ///
+    /// Claude's; those of another agent are `agentLimits`.
     func accountLimits(now: Date) -> (fiveHour: LimitWindow?, sevenDay: LimitWindow?) {
         read(.limits)
         let lines = current.statuslines.values
         return (AccountLimits.fiveHour(lines, now: now), AccountLimits.sevenDay(lines, now: now))
+    }
+
+    /// The limits of the other agents' accounts, as far as their threads report them.
+    func agentLimits(now: Date) -> [AgentLimits] {
+        read(.limits)
+        return AgentLimits.all(current.statuslines.values, thread: current.thread, now: now)
     }
 }
 
@@ -184,15 +204,22 @@ extension AccountLimits {
         var fiveHourResetsAt: Date?
         var sevenDay: Double?
         var sevenDayResetsAt: Date?
+        /// Per agent and length of the window: used, and when it resets.
+        var others: [String: [Int: [Double]]] = [:]
 
         init() {}
 
-        init(_ lines: some Sequence<Statusline>) {
+        init(_ lines: some Sequence<Statusline>, thread: (String) -> CcxThread? = { _ in nil }) {
             let five = AccountLimits.fiveHour(lines, now: .distantPast), seven = AccountLimits.sevenDay(lines, now: .distantPast)
             fiveHour = five?.pct
             fiveHourResetsAt = five?.resetsAt
             sevenDay = seven?.pct
             sevenDayResetsAt = seven?.resetsAt
+            for agent in AgentLimits.all(lines, thread: thread, now: .distantPast) {
+                others[agent.agent] = Dictionary(uniqueKeysWithValues: agent.windows.map {
+                    ($0.minutes, [$0.limit.pct, $0.limit.resetsAt?.timeIntervalSince1970 ?? 0])
+                })
+            }
         }
     }
 }
