@@ -1903,7 +1903,12 @@ question to its answer, which is the label of the chosen option, several joined 
   in `limit5hPct` and `limit7dPct`, which are the Claude account's.
 - Fields that say `claude` for the process in the tab (`lastExit.what`, `claudeRunning`, `icon.setBy`, …) keep that value and
   mean the thread's agent.
-- `GET /v1/models?threadId=` lists the models of that thread's agent.
+- `GET /v1/models?threadId=` lists the models of that thread's agent, and `POST /v1/threads/:id/model` takes one of them; 409
+  while a Codex thread is not running.
+- What Codex asks comes as a `PermissionRequest` with the tool names of Claude Code: `Bash`, `Edit`, `Write`,
+  `mcp__<server>__<tool>`, `AskUserQuestion`, `ExitPlanMode`. New is `Patch`, a change to several files: each other key of
+  `toolInput` but `description` is a file, its value the diff. `expiresAt` is a day away, not ten minutes.
+- A fork of a Codex thread has no `pendingSessionId`.
 - Older apps show such a thread as an ordinary one that says "Claude".
 
 ## Handoff (capability `thread.handoff`)

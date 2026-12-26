@@ -385,7 +385,8 @@ that such a server was running are ended too. A pid alone is never enough: other
 ### Following it
 
 `codex/links.ts` keeps one link (`codex/link.ts`) per server whose window runs. The link is a second client of the server
-beside the terminal, over a WebSocket on the unix socket (`codex/rpc.ts`). Nothing is read from the screen.
+beside the terminal, over a WebSocket on the unix socket (`codex/rpc.ts`). The screen is read only before something is
+typed there (`codex/screen.ts`): whether the input box has a draft, and whether it asks about a plan.
 
 ```
 window ── codex --remote unix://SOCK ──┐
@@ -393,7 +394,8 @@ window ── codex --remote unix://SOCK ──┐
                  ▲                     
      codex/link.ts ─ events ─▶ HookIngest.ingest(…, {agent: "codex"}) ─▶ status, title, unread, exports, branches
                    ─ items ──▶ $CCX_HOME/codex/history/<session>/<session>.jsonl ─▶ TranscriptTailer ─▶ chat, search, MCP
-                   ◀ turn/start, turn/steer, turn/interrupt
+                   ─ questions ─▶ PermissionBroker (a card) ─ the user's answer ─▶ back to the server
+                   ◀ turn/start, turn/steer, turn/interrupt, thread/settings/update
 ```
 
 - **Same words as Claude.** `codex/translate.ts` turns Codex's items into the lines of a Claude transcript and its events
@@ -430,11 +432,49 @@ If `turn/completed` gets lost, an idle status (after 1 s) or a look every 15 s f
 `turn/interrupt` and then `turn/start` for `interrupt`. If the turn ended just before, the prompt starts the next one. If
 the answer to a send gets lost, the message is looked for by its `clientUserMessageId` and sent again only when it is not
 there; one sent into a running turn is never sent twice, the user is told instead. While Codex waits for an answer, prompts
-get a 409: a message sent then is lost when the user answers with Esc. `asCommand` and `submit: false` are pasted into the terminal, a command only when its input
-box is empty. **Stop** is `turn/interrupt`; as with Esc in the terminal, a command that Codex has moved to the background
-goes on.
+get a 409: a message sent then is lost when the user answers with Esc. `asCommand` and `submit: false` are pasted into the
+terminal, a command only when its input box is empty; a Codex that is not running is started for it first, because on its
+command line a command is something said. The prompt a thread starts with goes before one sent right after. **Stop** is
+`turn/interrupt`; as with Esc in the terminal, a command that Codex has moved to the background goes on (`/stop` ends it).
 
-Choosing a model, forking from an app, showing an agent and the trust button answer 409 with a sentence for the user.
+### What it asks
+
+The server sends a request to every client and takes the first answer; `serverRequest/resolved` tells the others. The link
+makes a card of it (`codex/ask.ts`) through the same ingest and broker as Claude's hooks, so apps need to know nothing new.
+
+| Codex asks | Card | Yes / no |
+|---|---|---|
+| to run a command | `Bash`, the reason as its description | `accept` / `decline` |
+| to change files | `Edit` or `Write`; `Patch` for several, moved or deleted files | the same |
+| to use a tool of an MCP server | `mcp__<server>__<tool>` | the same |
+| a question (`requestUserInput`) | `AskUserQuestion` | the answers by the question's id / no answers |
+| in its terminal, whether to carry out a finished plan | `ExitPlanMode` | see below |
+
+- A card shows everything a yes allows. What it cannot show has none, and is not answered, not even with an error: a wider
+  permission, a secret, a form, input for a running command, a change of an agent of Codex's that this daemon did not see
+  begin, and any request it does not know. The thread then says to answer in the terminal.
+- Codex waits as long as it takes, so its cards are good for 24 hours. After a lost connection or a restart of the daemon
+  the server asks again, and there is a new card.
+- Only Codex says when a card is done. Its next tool call says nothing about it, as several run at once.
+- A no with words is a `decline`, and the words go into the same turn.
+- **Plans.** "Implement this plan?" is the terminal's own question; the server does not know of it, and it stays there when
+  a turn is begun from elsewhere, where one more Enter would implement the plan again. So the card exists only while the
+  question is on the screen, and before anything is sent from an app one Esc takes it away. Never in a turn, which Esc
+  would stop. Yes is what the terminal does: `Implement the plan.` in default mode, with the effort from before plan mode.
+
+### Going on, forks and models
+
+- A thread opens with `resume <id>` whenever its conversation had a message, also when ccx's copy is gone. Without one
+  Codex has nothing to resume and starts anew (`threads/launch.ts codexLaunchMode`).
+- **Fork:** `fork <id>`, also in the middle of the source's turn. Codex chooses the id, so there is no
+  `pendingSessionId`; a fork that never came up is made again from `forkedFromSessionId`. Its history has the source's
+  messages, whose turns are no news in it.
+- **Models:** `GET /v1/models?threadId=` asks the thread's own server; the effort levels are each model's. Choosing holds
+  from the next turn on, for this conversation. Only while Codex runs, else 409.
+- **Statusline:** model, effort, context and the account's limits (`agentLimits`, by the length of their window) come from
+  the server's events. A faster tier is part of the model's name, as it uses the plan up sooner.
+
+Showing an agent and the trust button answer 409 with a sentence for the user.
 
 ## Recovery (SPEC §4.6, D29)
 
