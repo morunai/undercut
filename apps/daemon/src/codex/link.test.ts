@@ -154,6 +154,23 @@ describe("following", () => {
     expect(s.activity.at(-1)).toMatchObject({ state: "done" });
   });
 
+  test("a turn whose first message is not there yet when it is joined: that message is still its prompt", async () => {
+    for (const later of [30, TIMES.listed * 2]) {
+      const s = setup();
+      const { id } = s.server.open();
+      s.make();
+      await waitUntil(() => s.now().activeSessionId === id);
+      (s.server.threads.get(id) as { preview: string }).preview = "fix the login";
+      s.server.begin(id);
+      await Bun.sleep(later);
+      s.server.user(id, "fix the login");
+      await waitUntil(() => s.now().title === "fix the login");
+      s.server.end(id);
+      await idle(s);
+      expect(s.statuses).toEqual(["working", "idle"]);
+    }
+  });
+
   test("a turn that was over before the link was there is told, but none from before this Codex was started", async () => {
     const s = setup();
     const { id } = s.server.open();

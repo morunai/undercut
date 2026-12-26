@@ -166,6 +166,16 @@ export class CodexLink {
     this.hangUp?.();
   }
 
+  /** Closes, as there is nothing to follow any more. A terminal that is still there a moment later has lost it too. */
+  serverGone(): void {
+    this.close();
+    const t = setTimeout(() => {
+      this.ask("Codex's server ended; quit Codex in its terminal and open the thread again");
+      this.deps.activity?.(this.deps.threadId, undefined);
+    }, this.t.waiting);
+    t.unref?.();
+  }
+
   // -- connection -------------------------------------------------------------------------------
 
   private async run(): Promise<void> {
@@ -293,8 +303,8 @@ export class CodexLink {
     let active = thread.status?.type === "active";
     for (const until = Date.now() + this.t.listed; subscribed; await Bun.sleep(100)) {
       newest = await this.catchUp(again, added);
-      // A turn that has just begun is listed a moment later, and its first message is not told again.
-      if (!active || newest?.status === "inProgress" || Date.now() > until) break;
+      // A turn that has just begun is listed a moment later, and so is its first message, which is not told again.
+      if (!active || (newest?.status === "inProgress" && newest.items?.length) || Date.now() > until) break;
       active = (await this.read(id)).status?.type === "active";
     }
     if (thread.name) this.history?.title(thread.name);
@@ -401,7 +411,8 @@ export class CodexLink {
       if (this.turn?.id !== newest.id) this.begin(newest);
       if (unseen && !this.turn?.told) this.prompted(newest);
       else if (status !== "done" && status !== "working" && this.waiting.size === 0) this.setStatus("working");
-      if (this.turn) this.turn.told = true;
+      // Else its first message is still to come.
+      if (this.turn && newest.items?.length) this.turn.told = true;
       return;
     }
     const recent = ((newest?.completedAt ?? newest?.startedAt ?? 0) + 1) * 1000 >= this.deps.since;
@@ -613,11 +624,11 @@ export class CodexLink {
     if (turn.status === "failed") {
       const { error, text } = failureOf(turn);
       this.tell("StopFailure", { error, last_assistant_message: text });
-      return;
+    } else {
+      const last = turn.items?.findLast((i) => i.type === "agentMessage");
+      const reply = mine?.reply ?? (last ? replyOf(last) : mine?.plan);
+      this.tell("Stop", turn.status === "completed" && reply ? { last_assistant_message: reply } : {});
     }
-    const last = turn.items?.findLast((i) => i.type === "agentMessage");
-    const reply = mine?.reply ?? (last ? replyOf(last) : mine?.plan);
-    this.tell("Stop", turn.status === "completed" && reply ? { last_assistant_message: reply } : {});
     // An agent of its own may still ask something.
     if (this.waiting.size > 0) this.awaitAnswer();
   }

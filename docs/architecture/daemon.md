@@ -422,6 +422,7 @@ window ── codex --remote unix://SOCK ──┐
 | a conversation of this server waits for an answer for 1 s, and no card asks | `needs_input`, `pendingInput` with what is asked |
 | connected and nothing is open after 3 s | `needs_input`: the terminal asks about the folder, a model or an account |
 | no connection for 20 s | `needs_input`: "Undercut cannot follow this Codex; use its terminal" |
+| its server ended and the terminal is still there | `needs_input`: quit Codex and open the thread again |
 
 If `turn/completed` gets lost, an idle status (after 1 s) or a look every 15 s finds the end.
 

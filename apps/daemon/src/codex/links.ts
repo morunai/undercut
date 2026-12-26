@@ -188,7 +188,10 @@ export class CodexLinks {
           this.deps.log?.(`ending the Codex server of a closed window (pid ${pid})`);
           await this.finish(threadId, socket, server.pgid, 0);
         }
-        if (this.links.get(threadId)?.pid === pid) this.unlink(threadId);
+        if (this.links.get(threadId)?.pid === pid) {
+          this.links.get(threadId)?.link.serverGone();
+          this.links.delete(threadId);
+        }
         // Unless the window was opened again meanwhile.
         if (readPid(socket) === pid) rmSync(`${socket}.pid`, { force: true });
       }),
