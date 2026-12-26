@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Undercut: a native Mac home for Claude Code</title>
+<meta name="description" content="Quit the app. Claude didn’t. A small native Mac app for running many Claude Code sessions, and a film about it.">
+<link rel="canonical" href="https://undercut.morunai.com/"><meta property="og:type" content="website"><meta property="og:url" content="https://undercut.morunai.com/"><meta property="og:title" content="Undercut: quit the app, Claude didn’t"><meta property="og:description" content="A native Mac home for Claude Code, and a one-minute film about it."><meta property="og:image" content="https://undercut.morunai.com/share.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#fbd0b6"><link rel="icon" href="icon.svg">
+<link rel="preload" href="sora.woff2" as="font" type="font/woff2" crossorigin><link rel="preconnect" href="https://github.com"><link rel="preconnect" href="https://release-assets.githubusercontent.com"><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section id="hero" data-gate="ask" aria-label="A toy racetrack: every car is a Claude Code thread">
+  <img id="poster" src="track.webp" alt="">
+  <canvas aria-hidden="true"></canvas>
+  <header id="head">
+    <h1><img src="icon.svg" alt="">Undercut</h1>
+    <p id="line">Every car is a Claude Code thread. <b>Tap one.</b></p>
+    <button id="watch" type="button"><svg viewBox="0 0 12 14" aria-hidden="true"><path d="M1.5 1.6v10.8a.8.8 0 0 0 1.2.7l8.6-5.4a.8.8 0 0 0 0-1.4L2.7.9a.8.8 0 0 0-1.2.7z"/></svg>Watch the film</button>
+  </header>
+  <p id="count"></p>
+  <div id="chips"></div>
+  <div id="card" role="group" aria-label="Claude asks" hidden><small></small><b></b><div></div><footer><button type="button" class="no">Deny</button><button type="button" class="yes">Allow Once</button></footer></div>
+  <button id="play" type="button">Pause</button>
+  <div id="gate">
+    <div class="sheet"></div>
+    <div class="ask">
+      <div class="mark"><img src="icon.svg" alt="">Undercut</div>
+      <h2>Quit the app. <em>Claude didn’t.</em></h2>
+      <p class="lead">A native Mac home for Claude Code, and a one-minute film about it.</p>
+      <p class="pick"><button id="yes" type="button"><svg viewBox="0 0 12 14" aria-hidden="true"><path d="M1.5 1.6v10.8a.8.8 0 0 0 1.2.7l8.6-5.4a.8.8 0 0 0 0-1.4L2.7.9a.8.8 0 0 0-1.2.7z"/></svg>Watch the film</button><button id="no" type="button">Just see the track</button></p>
+    </div>
+    <video controls playsinline preload="metadata"><source src="https://github.com/morunai/undercut/releases/download/film/undercut-film-small.mp4" type="video/mp4" media="(max-width: 900px)"><source src="https://github.com/morunai/undercut/releases/download/film/undercut-film.mp4" type="video/mp4"></video>
+    <button id="skip" type="button">Skip to the track</button>
+  </div>
+  <noscript><style>#gate { display: none }</style></noscript>
+  <p id="say" role="status" class="hush"></p>
+  <a id="more" href="#why">More below<svg viewBox="0 0 14 9" aria-hidden="true"><path d="M1.5 1.5 7 7l5.5-5.5"/></svg></a>
+</section>
+<nav id="rail" aria-label="Sections"><i class="road" aria-hidden="true"></i><a href="#hero"><span>Track</span></a><a href="#why"><span>Why</span></a><a href="#app"><span>Threads</span></a><a href="#terminal"><span>Terminal</span></a><a href="#delete"><span>Deleting</span></a><a href="#phone"><span>iPhone</span></a><a href="#code"><span>The code</span></a><svg class="car" viewBox="0 0 22 34" aria-hidden="true"><g transform="rotate(180 11 17)"><g fill="#1f1d26"><rect x="0" y="4" width="5" height="9" rx="2"/><rect x="17" y="4" width="5" height="9" rx="2"/><rect x="0.5" y="22" width="4.5" height="8" rx="2"/><rect x="17" y="22" width="4.5" height="8" rx="2"/></g><rect x="1.5" y="0" width="19" height="3.4" rx="1.2" fill="#fff6e6"/><path class="paint" d="M7 3h8l1.6 7.5v9L13.2 32H8.8L5.4 19.5v-9z"/><rect x="3" y="30.4" width="16" height="3.6" rx="1.2" class="paint"/><circle cx="11" cy="14.4" r="3.6" fill="#fff6e6"/></g></svg></nav>
+<main>
+  <section class="part" id="why">
+    <span class="num" aria-hidden="true">01</span>
+    <div>
+    <h2><span>I wanted a</span> <b>good-looking</b> <span>Mac app for Claude&nbsp;Code,</span> <strong>so I made one.</strong></h2>
+    <p>I ran a dozen sessions in terminal tabs. The terminal ran out of memory and crashed, and every tab went with it, along with every session I had not written down.</p>
+    <p>So Undercut keeps each session in a private tmux server, outside the app. I can quit the window, crash it or update it. Claude doesn’t notice.</p>
+    </div>
+    <div class="proof">
+      <figure><div class="crop"><img src="before.webp" width="1180" height="250" loading="lazy" alt="Claude has been composing for 1 minute 44 seconds."></div><figcaption><b>Before ⌘Q.</b> Claude is 1m 44s into a reply.</figcaption></figure>
+      <figure><div class="crop"><img src="after.webp" width="1180" height="250" loading="lazy" alt="The same reply, now 2 minutes 2 seconds in."></div><figcaption><b>Opened again.</b> Same session, same reply, 2m&nbsp;2s.</figcaption></figure>
+    </div>
+  </section>
+  <div class="shots field" id="app">
+  <section class="part">
+    <span class="num" aria-hidden="true">02</span>
+    <div>
+    <h2><span>One look tells you</span> <b>who’s waiting.</b></h2>
+    <p>Every session is a thread in the sidebar: working, done, or stuck on a question. I read the colours before I read the words.</p>
+    </div>
+  </section>
+  <figure><img src="hero.webp" width="2400" height="1521" loading="lazy" alt="The Mac app: threads in the sidebar, and Claude Code at work in a terminal over the blurred racetrack."></figure>
+  <div class="close">
+    <figure class="crop"><img src="sidebar.webp" width="562" height="1216" loading="lazy" alt="The sidebar, enlarged: a thread marked Review, two threads working, and a violet group called Checkout v2."></figure>
+    <dl>
+      <div><dt>Review means me.</dt><dd>Claude has stopped to ask. The command it wants to run is right there, and the Inbox counts what is open.</dd></div>
+      <div><dt>Working shows since when.</dt><dd>Agents and shells that run in the background are listed under their thread.</dd></div>
+      <div><dt>Projects, then groups.</dt><dd>I keep the threads of one job together, give the group a colour and fold it away when I am done looking.</dd></div>
+      <div><dt>One thread, several repos.</dt><dd>A thread can own a worktree in each. A dot says which one has changes I have not committed.</dd></div>
+    </dl>
+  </div>
+  </div>
+  <div class="shots" id="terminal">
+  <section class="part flip">
+    <span class="num" aria-hidden="true">03</span>
+    <div>
+    <h2><span>It is still</span> <b>the terminal.</b> <strong>I just click less.</strong></h2>
+    <p>This is the real Claude Code, not a chat box around it. I split it, search it, and keep a dev server in a drawer underneath.</p>
+    </div>
+  </section>
+  <figure><img src="terminal.webp" width="2400" height="1521" loading="lazy" alt="Two panes side by side: Claude on the left with a dev server in a drawer below it, and a shell with test results on the right."></figure>
+  <div class="close turn">
+    <dl class="keys">
+      <div><dt><kbd>⌘K</kbd></dt><dd>Find any thread or command</dd></div>
+      <div><dt><kbd>⌃⌘↓</kbd></dt><dd>Go to the next thread that waits</dd></div>
+      <div><dt><kbd>⌘N</kbd></dt><dd>New Claude thread</dd></div>
+      <div><dt><kbd>⇧⌘N</kbd></dt><dd>The same, in its own worktree</dd></div>
+      <div><dt><kbd>⌘T</kbd></dt><dd>New terminal</dd></div>
+      <div><dt><kbd>⌘I</kbd></dt><dd>Open the Inbox</dd></div>
+    </dl>
+    <figure class="crop"><img src="palette.webp" width="1440" height="960" loading="lazy" alt="The command palette: actions with their shortcuts, then recent threads with their icons and branches."></figure>
+  </div>
+  </div>
+  <div class="shots brief" id="delete">
+  <section class="part">
+    <span class="num" aria-hidden="true">04</span>
+    <div>
+    <h2><span>I can delete a thread,</span> <b>not my work.</b></h2>
+    <p>Before anything goes, the sheet says what stops, what stays, and why. Here it keeps the whole folder because of one ignored <code>.env.local</code>, which Git could not bring back.</p>
+    </div>
+  </section>
+  <div class="close turn">
+    <dl>
+      <div><dt>What stops</dt><dd>Claude quits. If a reply is still running, it says so first.</dd></div>
+      <div><dt>What stays</dt><dd>The folder, when something in it can’t be restored, and its branch along with it.</dd></div>
+      <div><dt>What it never touches</dt><dd>The conversation in Claude Code’s own history, and my main folder.</dd></div>
+    </dl>
+    <figure class="crop"><img src="sheet.webp" width="1960" height="1270" loading="lazy" alt="The delete sheet over the app. Kept: a file Git ignores and can’t restore, .env.local. The conversation stays in Claude Code’s history. Your main folder is not touched."></figure>
+  </div>
+  </div>
+  <div class="shots field" id="phone">
+  <section class="part">
+    <span class="num" aria-hidden="true">05</span>
+    <div>
+    <h2><span>From the sofa,</span> <b>I say yes.</b> <strong>Or no.</strong></h2>
+    <p>The iPhone app reaches my Mac over Tailscale. It is the same session, so I can start at the desk and answer from anywhere.</p>
+    </div>
+  </section>
+  <figure><img src="ios-screens.webp" width="2400" height="1270" loading="lazy" alt="Four iPhone screens: threads, a chat, a permission card with Deny and Allow Once, and usage limits."></figure>
+  <dl class="four">
+    <div><dt>Threads</dt><dd>The same groups and colours as on the Mac.</dd></div>
+    <div><dt>Chat</dt><dd>I can send a photo or a file, queue a message, or stop the reply.</dd></div>
+    <div><dt>Approvals</dt><dd>I see the change first, then Deny or Allow Once.</dd></div>
+    <div><dt>Usage</dt><dd>The 5-hour and weekly limits, and whether I am ahead of an even pace.</dd></div>
+  </dl>
+  <p class="aside">It has no push notifications. I open it to look.</p>
+  </div>
+  <section class="part" id="code">
+    <span class="num" aria-hidden="true">06</span>
+    <div>
+    <h2><span>It’s just a</span> <b>personal</b> <strong>project.</strong></h2>
+    </div>
+    <div class="last">
+      <div>
+        <p>I made Undercut for myself. I use it every day, and I fix what annoys me. It is native Swift on the Mac and the iPhone, and it is for Claude&nbsp;Code only, on purpose.</p>
+        <p>The code is open under the MIT license, so you can read it, change it, or take the parts you like. The iPhone app is an experiment you build yourself in Xcode.</p>
+        <a class="git" href="https://github.com/morunai/undercut">github.com/morunai/undercut</a>
+      </div>
+      <div class="note">
+        <h3>A note on macOS</h3>
+        <p>I have not paid Apple to notarize the app, so macOS stops it the first time.</p>
+        <ol><li>Get the <a href="https://github.com/morunai/undercut/releases/latest">latest version</a> and drag it to Applications.</li><li>Open it once. macOS says no.</li><li>In System Settings, Privacy &amp; Security, choose <b>Open Anyway</b>.</li></ol>
+        <p class="fine">If you would rather use a terminal, this takes the “downloaded” mark off this one app, so macOS skips its check. Only do that for apps you trust.</p>
+        <div class="cmd"><code>xattr -dr com.apple.quarantine /Applications/ccx.app</code><button type="button" id="copy">Copy</button></div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="foot"><p>Music: TOKYO MACHINE - CHEAT CODES, NoCopyrightSounds.</p><p>Unofficial, not affiliated with Anthropic.</p></footer>
+<script type="module" src="gate.js"></script>
+<script type="module" src="main.js"></script>
+</body>
+</html>
