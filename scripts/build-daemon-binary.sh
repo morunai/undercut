@@ -35,7 +35,8 @@ build="$rev.$(printf '%.12s' "$fingerprint")"
 mkdir -p "$(dirname "$out")"
 
 cd "$root"
-set -- bun build --compile --minify --sourcemap=none \
+# --bytecode: parsed at build time, or every start (each session's MCP server, the CLI) parses all of it: 31 -> 12 ms.
+set -- bun build --compile --minify --bytecode --format=esm --sourcemap=none \
   --define "CCX_BUILD_ID=\"$build\"" \
   --define "CCX_BUILD_TIME=\"$(date +%s)000\"" \
   --outfile "$out" apps/daemon/src/cli/main.ts

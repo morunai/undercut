@@ -5,6 +5,7 @@
  *   do:limit  a usage limit, not to be tried again
  *   do:sleep  the Bash tool, `sleep 4`              do:ask    a Bash command that needs permission
  *   do:danger an `rm` Claude Code calls dangerous, which does nothing
+ *   do:odd    a command in zsh syntax its checks cannot read, which does nothing
  *   do:nap    the same, `sleep 9`                   do:write  the Write tool, `notes.md` in Claude's folder
  *   do:choose the AskUserQuestion tool, one question with one answer, one with several;
  *             the answer SQLite makes the reply a slow one
@@ -42,6 +43,7 @@ const COMMANDS: Record<string, string> = {
   nap: "sleep 9",
   ask: "mkdir -p asked && rmdir asked",
   danger: "false && rm -rf /ccx-nothing-here",
+  odd: `false && unset $${"{(k)parameters[(I)CCX_NOTHING*]}"}`,
 };
 const QUESTIONS = [
   {
@@ -112,7 +114,7 @@ export function startFakeModel(): FakeModel {
       const what =
         [
           ...wanted.matchAll(
-            /do:(slow|long|hang|sleep|nap|ask|write|fail|limit|choose|plan|agent|shell|rename|danger)/g,
+            /do:(slow|long|hang|sleep|nap|ask|write|fail|limit|choose|plan|agent|shell|rename|danger|odd)/g,
           ),
         ].at(-1)?.[1] ?? (last.includes('"SQLite"') ? "slow" : "");
       if (what === "fail") {

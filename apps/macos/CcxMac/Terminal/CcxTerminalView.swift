@@ -43,6 +43,9 @@ final class CcxTerminalView: TerminalView {
 
     private var inHistory: Bool { isScrolledBack() || showsTmuxHistory }
 
+    /// Asked with every step of the wheel, where `inHistory` reads the screen.
+    private var hasProgramSelection: Bool { programSelection != nil || selectingGestureEnded > -.infinity }
+
     /// The highlight there is gone, or may be: ⌘C must not bring back what it copied.
     func forgetProgramSelection() {
         programSelection = nil
@@ -467,7 +470,7 @@ final class CcxTerminalView: TerminalView {
     override func scrollWheel(with event: NSEvent) {
         updateScrollSensitivity(notches: event.hasPreciseScrollingDeltas ? 0 : event.scrollingDeltaY)
         // Back down at the live screen tmux's selection ends.
-        if event.scrollingDeltaY < 0, !inHistory { forgetProgramSelection() }
+        if event.scrollingDeltaY < 0, hasProgramSelection, !inHistory { forgetProgramSelection() }
         super.scrollWheel(with: event)
     }
 

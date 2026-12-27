@@ -125,7 +125,7 @@ export interface HttpDeps {
   /** GET, POST /v1/threads/:id/handoff, POST …/undo (handoff/service.ts). Absent → 501. */
   handoffs?: Pick<HandoffService, "preview" | "start" | "undo">;
   /** What a request from an agent's own tools may touch (threads/agent-wall.ts). Absent: everything. */
-  wall?: Pick<AgentWall, "agentOf" | "check" | "seen" | "started" | "hides">;
+  wall?: Pick<AgentWall, "agentOf" | "check" | "concerns" | "seen" | "started" | "hides">;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
   takeover?: (threadId: string, confirmed: ProcessIdentity[]) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
@@ -1006,8 +1006,9 @@ export function createFetchHandler(deps: HttpDeps) {
 
   /** Hooks name their thread too; their events are sorted out by whose they are (hooks/ingest.ts). */
   function walled(req: Request, url: URL): Response | undefined {
+    if (!deps.wall?.concerns(url)) return undefined;
     const agent = callingAgent(req);
-    if (!deps.wall || agent === undefined) return undefined;
+    if (agent === undefined) return undefined;
     try {
       deps.wall.check(agent, url);
       return undefined;

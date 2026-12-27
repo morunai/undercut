@@ -34,6 +34,18 @@ final class RowPicture {
     /// How far the ink may reach into the rows above and below (tall marks, stacked diacritics, curly underlines).
     var above: CGFloat = 0
     var below: CGFloat = 0
+
+    /// A horizontal rule is one line, not one per cell.
+    func addBoxDrawing(_ item: BoxDrawingRenderItem) {
+        if let last = boxDrawings.last, last.codePoint == item.codePoint, (0x2500...0x2501).contains(item.codePoint),
+           last.column + last.columnWidth == item.column, last.foregroundColor == item.foregroundColor {
+            boxDrawings[boxDrawings.count - 1] = BoxDrawingRenderItem(
+                column: last.column, columnWidth: last.columnWidth + item.columnWidth, codePoint: last.codePoint,
+                foregroundColor: last.foregroundColor)
+        } else {
+            boxDrawings.append(item)
+        }
+    }
 }
 
 /// Pictures by content, bounded, and the one each screen row last showed. Main thread only.
@@ -115,6 +127,8 @@ final class RowPictures {
     var imageLines: [ObjectIdentifier: UInt64] = [:]
     /// Pictures laid out so far (tests, diagnostics).
     private(set) var built = 0
+    /// How attributes are painted in this style; .some(nil): not without CoreText.
+    var paints: [Attribute: CellPaint?] = [:]
 
     /// Fit `style` and `rows`. Another style: nothing on screen counts as known.
     func prepare(_ new: Style, rows: Int) {
@@ -136,12 +150,13 @@ final class RowPictures {
         shown = shown.map { _ in nil }
         recent = [:]
         older = [:]
+        paints = [:]
     }
 
     /// The picture of `line` in screen row `row`; `build` lays it out if no row showed the same before. nil: it is not
     /// `plain` and is drawn cell by cell. `alone`: no other line has a say in how this one looks.
     func picture(row: Int, line: BufferLine, marks: Marks, blinkHidden: Bool, alone: Bool,
-                 plain: () -> Bool, build: () -> RowPicture) -> RowPicture? {
+                 plain: () -> Bool, build: ([CharData], Marks) -> RowPicture) -> RowPicture? {
         if alone, let slot = slots[row], slot.line === line, slot.generation == line.generation {
             var now = marks
             now.blinkHidden = slot.blinks && blinkHidden
@@ -161,7 +176,7 @@ final class RowPictures {
                 if let old = older[key] {
                     made = old
                 } else {
-                    made = build()
+                    made = build(cells, marks)
                     built += 1
                 }
                 if recent.count >= limit {
@@ -231,8 +246,8 @@ extension TerminalView {
         return rowPictures.picture(row: row - buffer.yDisp, line: line, marks: marks, blinkHidden: !textBlinkVisible,
                                    alone: !wrapped, plain: {
             isPlain(row, line: line, wrapped: wrapped, in: buffer)
-        }, build: {
-            layOutRow(row, line: line, in: buffer)
+        }, build: { cells, marks in
+            layOutPlainRow(cells, marks: marks, cols: buffer.cols) ?? layOutShapedRow(row, line: line, in: buffer)
         })
     }
 
@@ -253,21 +268,11 @@ extension TerminalView {
     }
 
     /// Positions every glyph of a row, as `drawTerminalContents` does for the rows without a picture.
-    private func layOutRow(_ row: Int, line: BufferLine, in buffer: Buffer) -> RowPicture {
+    func layOutShapedRow(_ row: Int, line: BufferLine, in buffer: Buffer) -> RowPicture {
         let picture = RowPicture()
         let info = buildAttributedString(row: row, line: line, cols: buffer.cols)
         picture.blockElements = info.blockElements
-        for item in info.boxDrawings {
-            // A horizontal rule is one line, not one per cell.
-            if let last = picture.boxDrawings.last, last.codePoint == item.codePoint, (0x2500...0x2501).contains(item.codePoint),
-               last.column + last.columnWidth == item.column, last.foregroundColor == item.foregroundColor {
-                picture.boxDrawings[picture.boxDrawings.count - 1] = BoxDrawingRenderItem(
-                    column: last.column, columnWidth: last.columnWidth + item.columnWidth, codePoint: last.codePoint,
-                    foregroundColor: last.foregroundColor)
-            } else {
-                picture.boxDrawings.append(item)
-            }
-        }
+        for item in info.boxDrawings { picture.addBoxDrawing(item) }
         picture.powerlineGlyphs = info.powerlineGlyphs
         let cell = cellDimension!
         let baseline = ceil(CTFontGetDescent(fontSet.normal) + CTFontGetLeading(fontSet.normal))
@@ -424,7 +429,7 @@ extension TerminalView {
     /// Shows the terminal as it is now, without waiting for the next update (it just came into view).
     public func showNow() {
         updateDisplay()
-        needsDisplay = true
+        if !showRowLayers() { needsDisplay = true }
     }
 
     /// Asks AppKit to draw the rows that look different from what the view shows. `reported` are the screen rows the
@@ -436,6 +441,7 @@ extension TerminalView {
             setNeedsDisplay(bounds)
             return
         }
+        if showRowLayers() { return }
         prepareRowPictures()
         let buffer = terminal.displayBuffer
         let height = cellDimension.height

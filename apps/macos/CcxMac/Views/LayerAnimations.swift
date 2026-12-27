@@ -137,3 +137,51 @@ struct SpinnerGlyph: View {
         return images
     }
 }
+
+/// What arrives in an open chat fades in, from under a sheet of the chat's colour. An animated opacity would run through all of
+/// the chat for each frame; this one is Core Animation's. Whether it does is decided when it first appears.
+struct FadeIn: ViewModifier {
+    @State private var isOn: Bool
+
+    init(isOn: Bool) { _isOn = State(initialValue: isOn) }
+
+    func body(content: Content) -> some View {
+        if isOn {
+            content.overlay { Sheet().allowsHitTesting(false).accessibilityHidden(true) }
+        } else {
+            content
+        }
+    }
+
+    private struct Sheet: NSViewRepresentable {
+        func makeNSView(context: Context) -> SheetView { SheetView() }
+        func updateNSView(_ view: SheetView, context: Context) {}
+    }
+
+    final class SheetView: NSView {
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.backgroundColor = NSColor(Color.ccxSurfaceTerminal).cgColor
+            layer?.opacity = 0
+        }
+
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, !isHidden else { return }
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.duration = 0.2
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in self?.isHidden = true }
+            layer?.add(fade, forKey: "fade")
+            CATransaction.commit()
+        }
+    }
+}

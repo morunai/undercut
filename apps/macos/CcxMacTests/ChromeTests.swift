@@ -14,6 +14,77 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(WindowDragArea.DoubleClick(setting: nil), .zoom, "never set")
     }
 
+    /// The window's least size does not depend on what it shows, and is told without measuring that.
+    func testTheWindowsLeastSizeAsksNothingOfItsContent() {
+        final class Asked { var times = 0 }
+        struct Probe: Layout {
+            let asked: Asked
+            func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+                asked.times += 1
+                return CGSize(width: 1140, height: 100)
+            }
+            func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {}
+        }
+        let asked = Asked()
+        let window = NSHostingController(rootView: WindowContent(minimum: CGSize(width: 820, height: 480)) { Probe(asked: asked) { Color.red } })
+        XCTAssertEqual(window.sizeThatFits(in: .zero), CGSize(width: 820, height: 480))
+        XCTAssertEqual(window.sizeThatFits(in: CGSize(width: 900, height: 700)), CGSize(width: 900, height: 700))
+        XCTAssertEqual(asked.times, 0)
+        window.view.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
+        window.view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(asked.times, 0, "laid out")
+    }
+
+    /// The sidebar takes the keyboard when it is clicked: on a row or beside them, not in a row's text field, nor under
+    /// something that covers it.
+    func testAClickInAScrollViewIsToldBeforeItActs() throws {
+        struct Field: NSViewRepresentable {
+            func makeNSView(context: Context) -> NSTextField { NSTextField(string: "Name") }
+            func updateNSView(_ view: NSTextField, context: Context) {}
+        }
+        struct List: View {
+            let seen: Seen
+            var body: some View {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Color.red.frame(height: 40).onTapGesture {}
+                        Field().frame(height: 40)
+                    }
+                }
+                .background(MouseDownWatcher { _ in seen.clicks += 1 })
+                .overlay { if seen.covered { Color.blue.onTapGesture {} } }
+                .frame(width: 200, height: 200)
+            }
+        }
+        let seen = Seen()
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: List(seen: seen))
+        func settle() {
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        settle()
+        func watcher(_ view: NSView?) -> MouseDownWatcher.WatcherView? {
+            (view as? MouseDownWatcher.WatcherView) ?? view?.subviews.lazy.compactMap(watcher).first
+        }
+        let found = try XCTUnwrap(watcher(window.contentView))
+        func click(fromTop y: CGFloat) throws -> Bool {
+            let before = seen.clicks
+            found.noteMouseDown(try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: NSPoint(x: 100, y: 200 - y), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            return seen.clicks > before
+        }
+        XCTAssertTrue(try click(fromTop: 20), "a row")
+        XCTAssertFalse(try click(fromTop: 50), "a text field")
+        XCTAssertTrue(try click(fromTop: 150), "beside the rows")
+        seen.covered = true
+        settle()
+        XCTAssertFalse(try click(fromTop: 150), "covered")
+        window.close()
+    }
+
     func testTabsScrollWhereTheyDoNotFit() {
         XCTAssertFalse(TabBarView.scrolls(tabs: 6, width: 956), "the default window")
         XCTAssertTrue(TabBarView.scrolls(tabs: 6, width: 636), "with the Info panel open")
@@ -484,4 +555,11 @@ final class ChromeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(row.height, 36)
         XCTAssertLessThan(row.height, 40)
     }
+}
+
+@MainActor
+@Observable
+private final class Seen {
+    var covered = false
+    @ObservationIgnored var clicks = 0
 }

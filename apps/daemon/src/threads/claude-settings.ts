@@ -7,9 +7,6 @@ import { join } from "node:path";
 import type { ClaudeLaunchSettings } from "@ccx/protocol";
 
 const OFF: ClaudeLaunchSettings = { skipPermissions: false, skipLastChecks: false };
-/** `rm` or `rmdir` as a command of its own: first in a segment (also after sudo, env, xargs), or run by find -exec. */
-const RM_COMMAND =
-  /(?:^|[;&|(`\n])\s*(?:(?:sudo|command|env|nohup|xargs)(?:\s+-\S+)*\s+)*(?:\/bin\/)?rm(?:dir)?(?=\s|$)|\s-exec(?:dir)?\s+(?:\/bin\/)?rm(?:dir)?(?=\s|$)/;
 
 export class ClaudeSettings {
   private readonly path: string;
@@ -42,21 +39,20 @@ export class ClaudeSettings {
 }
 
 /**
- * `skipLastChecks` for a request Claude Code makes although prompts are skipped: a dangerous `rm`. Its own variable for
- * that has no effect beside a PermissionRequest hook (2.1.357), so ccx's hook says yes instead. Only `rm`: questions,
- * plans and what a rule of the user's own asks about still wait for them. Also for a claude typed in a terminal, when
- * the user started that one without prompts too. A PreToolUse hook of the user's own does not count: many tools install
- * one for every command just to watch, and the request does not say that a hook asked.
+ * `skipLastChecks` for a command Claude Code asks about although prompts are skipped: a dangerous `rm`, or shell syntax its
+ * checks cannot read. Its own variable for that has no effect beside a PermissionRequest hook (2.1.357), so ccx's hook says
+ * yes instead. Only commands: questions, plans and what a rule of the user's own asks about still wait for them. Also for a
+ * claude typed in a terminal, when the user started that one without prompts too. A PreToolUse hook of the user's own does
+ * not count: many tools install one for every command just to watch, and the request does not say that a hook asked.
  */
 export function allowsUnasked(
   settings: ClaudeLaunchSettings,
-  request: { toolName: string; toolInput: Record<string, unknown>; permissionMode?: string },
+  request: { toolName: string; permissionMode?: string },
   settingsFiles: readonly string[],
 ): boolean {
   if (!settings.skipPermissions || !settings.skipLastChecks) return false;
   if (request.permissionMode !== "bypassPermissions") return false;
-  const { command } = request.toolInput;
-  if (request.toolName !== "Bash" || typeof command !== "string" || !RM_COMMAND.test(command)) return false;
+  if (request.toolName !== "Bash") return false;
   return !settingsFiles.some(asksAboutCommands);
 }
 

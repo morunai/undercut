@@ -10,9 +10,6 @@ import CoreText
 
 extension CaretView {
     func drawCursor (in context: CGContext, hasFocus: Bool) {
-        guard let ctline else {
-            return
-        }
         guard let terminal else {
             return
         }
@@ -44,7 +41,7 @@ extension CaretView {
         let lineLeading = CTFontGetLeading(terminal.fontSet.normal)
         let yOffset = ceil(lineDescent+lineLeading)
         
-        guard style == .steadyBlock || style  == .blinkBlock else {
+        guard style == .steadyBlock || style  == .blinkBlock, let ctline = layOutText() else {
             return
         }
         let caretFG = terminal.effectiveCaretTextColor

@@ -127,7 +127,7 @@ private struct TriageBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let c = model.store.sidebar.counts
+        let c = model.store.counts
         HStack(spacing: 4) {
             TriageButton(filter: .input, label: "Needs You", count: c.input)
             TriageButton(filter: .working, label: "Working", count: c.working)
@@ -174,40 +174,70 @@ private struct TriageButton: View {
     }
 }
 
+/// One clock for every "8m" and "Working 3m". Beside the list, not around it: only what says a time follows a tick.
+@MainActor
+@Observable
+final class SidebarClock {
+    var now = Date.now
+
+    struct Tick: View {
+        let clock: SidebarClock
+
+        var body: some View {
+            TimelineView(.aligned(every: 30)) { ctx in
+                Color.clear.onChange(of: ctx.date, initial: true) { clock.now = ctx.date }
+            }
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Where the threads and groups on screen are in the list: a click on one gives the list the keyboard. One on a header or
+/// beside them leaves it where it is, in the terminal mostly. Not observed: nothing is drawn from it.
+@MainActor
+final class SidebarPlaces {
+    static let space = "sidebar.list"
+    fileprivate var frames: [String: CGRect] = [:]
+
+    func takesKeyboard(at point: CGPoint) -> Bool { frames.values.contains { $0.contains(point) } }
+}
+
 /// The flattened, filtered sidebar in a lazy stack. Keyboard (SidebarKeyboard) while it has focus (⌘⇧E or a click
 /// on it): ↑/↓ move the selection, ←/→ collapse / expand, Enter opens, Delete asks to delete.
 private struct SidebarList: View {
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
+    @State private var clock = SidebarClock()
+    @State private var places = SidebarPlaces()
 
     var body: some View {
         let filter = model.sidebarFilter
         let base = model.store.sidebar
         let shown = base.filtered(filter)
-        let selected: String? = if case .thread(let id) = model.selectedTab, !model.inboxOpen { id } else { nil }
-        let items = SidebarLayout.items(shown, selected: selected, expandedDone: model.expandedDone,
+        let items = SidebarLayout.items(shown, expandedDone: model.expandedDone,
                                         expandedWorktrees: model.expandedWorktrees,
                                         collapsedProjects: model.collapsedProjects, foldedLanes: model.foldedLanes,
                                         filtering: filter != .all)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                // One clock for every "8m" and "Working 3m".
-                TimelineView(.aligned(every: 30)) { ctx in
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(items) { item in
-                            SidebarItemView(item: item, now: ctx.date, keyboard: focused && model.sidebarCursor == item.id)
-                                .id(item.id)
-                        }
-                        if items.isEmpty, filter != .all {
-                            Text(filter == .input ? "Nothing is waiting for you." : "Claude isn't working anywhere right now.")
-                                .font(.system(size: 12)).foregroundStyle(SB.faint)
-                                .frame(maxWidth: .infinity).padding(.top, 24)
-                        }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { item in
+                        SidebarItemView(item: item, places: places, keyboard: focused && model.sidebarCursor == item.id)
+                            .id(item.id)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 12)
+                    if items.isEmpty, filter != .all {
+                        Text(filter == .input ? "Nothing is waiting for you." : "Claude isn't working anywhere right now.")
+                            .font(.system(size: 12)).foregroundStyle(SB.faint)
+                            .frame(maxWidth: .infinity).padding(.top, 24)
+                    }
                 }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 12)
+                .coordinateSpace(.named(SidebarPlaces.space))
+                .background(MouseDownWatcher { [places] in if places.takesKeyboard(at: $0) { focused = true } })
+                .environment(clock)
             }
+            .background(SidebarClock.Tick(clock: clock))
             .scrollIndicators(.never)
             // Beside the rows (the room under them): a terminal leaves its project.
             .dropDestination(for: String.self) { items, _ in
@@ -216,22 +246,28 @@ private struct SidebarList: View {
                 Task { await model.store.moveTerminal(id, toProject: nil) }
                 return true
             }
-            .focusable()
-            .focusEffectDisabled()
-            .focused($focused)
-            .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .return, .delete, .deleteForward]) { press in
-                // ⌃⌘↓ is Go to Next Waiting Thread, not a move of the selection.
-                guard !press.modifiers.contains(.control), let key = Self.key(press.key) else { return .ignored }
-                if model.sidebarCursor == nil || !items.contains(where: { $0.id == model.sidebarCursor }) {
-                    model.sidebarCursor = SidebarKeyboard.initialCursor(items, selectedThread: selected)
-                    if key == .up || key == .down { return .handled }
-                }
-                apply(SidebarKeyboard.handle(key, cursor: model.sidebarCursor, items: items), proxy: proxy)
-                return .handled
+            // The keyboard's place is under the list, not around it: focus is part of the environment, and every change of
+            // it in the window (two for each tab switch) went through all the rows.
+            .background {
+                Color.clear
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($focused)
+                    .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .return, .delete, .deleteForward]) { press in
+                        // ⌃⌘↓ is Go to Next Waiting Thread, not a move of the selection.
+                        guard !press.modifiers.contains(.control), let key = Self.key(press.key) else { return .ignored }
+                        if model.sidebarCursor == nil || !items.contains(where: { $0.id == model.sidebarCursor }) {
+                            model.sidebarCursor = SidebarKeyboard.initialCursor(items, selectedThread: model.sidebarSelection)
+                            if key == .up || key == .down { return .handled }
+                        }
+                        apply(SidebarKeyboard.handle(key, cursor: model.sidebarCursor, items: items), proxy: proxy)
+                        return .handled
+                    }
+                    .accessibilityHidden(true)
             }
             .onChange(of: focused) {
                 guard focused, !items.contains(where: { $0.id == model.sidebarCursor }) else { return }
-                model.sidebarCursor = SidebarKeyboard.initialCursor(items, selectedThread: selected)
+                model.sidebarCursor = SidebarKeyboard.initialCursor(items, selectedThread: model.sidebarSelection)
             }
             .onChange(of: model.sidebarFocusRequest) { focused = true }
             .accessibilityLabel("Threads")
@@ -286,13 +322,16 @@ extension SidebarList {
 
 /// One item with its chrome: the group's indent and guide line, the selection box and bar, fork connectors.
 private struct SidebarItemView: View {
+    @Environment(AppModel.self) private var model
+    /// Without the selection.
     var item: SidebarItem
-    var now: Date
+    let places: SidebarPlaces
     /// The sidebar's keyboard selection is on this item (and the sidebar has focus).
     var keyboard = false
 
     var body: some View {
-        content
+        let item = item.marked(selected: item.treeThreads.first { model.isSidebarSelection($0) })
+        content(item)
             .overlay {
                 if keyboard {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -302,15 +341,26 @@ private struct SidebarItemView: View {
             }
             .modifier(ItemChrome(item: item))
             .accessibilityAddTraits(keyboard ? .isSelected : [])
+            .onGeometryChange(for: CGRect?.self) { [isPlace] in isPlace ? $0.frame(in: .named(SidebarPlaces.space)) : nil } action: { [places, id = item.id] in
+                places.frames[id] = $0
+            }
+            .onDisappear { [places, id = item.id] in places.frames[id] = nil }
     }
 
-    @ViewBuilder private var content: some View {
+    private var isPlace: Bool {
+        switch item.kind {
+        case .row, .group: true
+        default: false
+        }
+    }
+
+    @ViewBuilder private func content(_ item: SidebarItem) -> some View {
         switch item.kind {
         case .project(let p, let collapsed): ProjectHeader(project: p, collapsed: collapsed)
         case .group(let s, let pid): GroupHeader(section: s, projectId: pid)
         case .groupEmpty: GroupEmptyHint()
         case .row(let r, let preview): ThreadRow(row: r, preview: preview, selected: item.selected, boxed: item.box,
-                                               lanesFolded: item.lanesFolded, now: now)
+                                               lanesFolded: item.lanesFolded)
         case .lane(let l, _): LaneRow(lane: l)
         case .noGroup(let pid): NoGroupLabel(projectId: pid)
         case .done(let pid, let count, let expanded): DoneHeader(projectId: pid, count: count, expanded: expanded)

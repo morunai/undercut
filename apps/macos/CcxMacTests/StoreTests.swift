@@ -384,6 +384,27 @@ final class StoreObservationTests: XCTestCase {
         XCTAssertEqual(m.storeReactions, 1, "an update of an existing thread is not a membership change")
     }
 
+    func testADeletedThreadLeavesNoSelectionMark() async {
+        let api = FakeAPI()
+        api.snapshot = try! WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON(threads: ["thr_1", "thr_2"].map { Fixtures.threadJSON(id: $0) })))
+        let (events, feed) = AsyncStream.makeStream(of: MacEvent.self)
+        api.liveEvents = events
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47995"])
+        let m = AppModel(config: config, api: api, defaults: scratchDefaults())
+        m.store.batchInterval = .zero
+        m.observeStore()
+        let run = Task { await m.store.run() }
+        await settle()
+        XCTAssertFalse(m.isSidebarSelection("thr_1"))
+        XCTAssertFalse(m.isSidebarSelection("thr_2"))
+        m.open(.thread("thr_2"))
+        feed.yield(.daemon(.threadRemoved(id: "thr_2")))
+        await settle()
+        XCTAssertEqual(m.sidebarMarks.keys.sorted(), ["thr_1"])
+        feed.finish()
+        run.cancel()
+    }
+
     /// The Dock icon follows the Input count, is touched only when it changes, and is cleared while disconnected.
     func testDockBadgeFollowsTheThreadsThatWait() async {
         let api = FakeAPI()

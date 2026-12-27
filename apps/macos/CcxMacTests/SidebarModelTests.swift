@@ -391,6 +391,11 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(items.first { $0.id == "thr_2" }?.lastInNest, true)
         XCTAssertTrue(items.first { $0.id == "thr_2" }?.selected ?? false)
         XCTAssertEqual(items.first { $0.id == "thr_3" }?.box, nil)
+        // The list itself does not know the selection; its items are marked one by one.
+        let plain = SidebarLayout.items(m)
+        XCTAssertTrue(plain.allSatisfy { $0.box == nil && !$0.selected })
+        XCTAssertEqual(plain.map { $0.marked(selected: "thr_2") }, items)
+        XCTAssertEqual(plain.map { $0.marked(selected: nil) }, plain)
         XCTAssertTrue(items.filter { $0.id.hasPrefix("thr_") }.allSatisfy { $0.inGroupBody && $0.groupColor == .violet })
     }
 

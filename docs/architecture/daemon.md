@@ -67,7 +67,7 @@ apps/daemon/src/
   daemon.ts                 wiring and start-up order (see "Start-up and shutdown")
   cli/                      `ccx` (daemon, project, thread, watch, token, attach, ssh-attach, install)
   testing/                  test helpers (private tmux socket, fake claude, temp dirs)
-packages/hooks              hook scripts (`ccx-hook`), permission hook, statusline relay, installer
+packages/hooks              hook and statusline transport (`ccx-relay`, `ccx-hook`), permission hook, installer
 packages/mcp                stdio MCP server (D33)
 packages/push               APNs sender (0002 D20)
 ```
@@ -340,8 +340,8 @@ Decision: **always inject, and let a global copy stand down by a per-process mar
 
 - Every launched claude gets `--settings $CCX_HOME/launch-settings.json`, holding exactly `HOOK_REGISTRATIONS`
   (same scripts, matchers and timeouts as `ccx install`, no statusLine) with the marker argument
-  `--ccx-launch` at the end of each command, and `CCX_LAUNCH_HOOKS=1` in its env (both are in the pane command,
-  so respawns keep them).
+  `--ccx-launch` at the end of each command (or of its `args`), and `CCX_LAUNCH_HOOKS=1` in its env (both are in
+  the pane command, so respawns keep them).
 - `ccx-hook` and `ccx-permission-hook` exit 0 at once, silently, when `CCX_LAUNCH_HOOKS=1` and they were not
   called with `--ccx-launch`. That is the globally installed copy inside a ccx-launched claude.
 - `--settings` merges with user settings (VERIFIED, ADR 0001 §3.10), so the user's and Orca's hooks keep running

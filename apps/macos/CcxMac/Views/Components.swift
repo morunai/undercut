@@ -104,16 +104,20 @@ struct WorkingLine: View {
     }
 }
 
-/// Re-evaluates the working indicator every second (elapsed time) while a turn runs.
+/// The working indicator, its elapsed time every second while a turn runs. "Worked for 36s" stays as it is: no clock then.
 struct LiveWorkingLine: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
     var size: CGFloat = 11.5
 
     var body: some View {
-        TimelineView(.aligned(every: 1)) { ctx in
-            if let ind = model.store.indicator(for: thread, now: ctx.date) {
-                WorkingLine(indicator: ind, size: size)
+        if let now = model.store.indicator(for: thread, now: .now), now.phase != .working {
+            WorkingLine(indicator: now, size: size)
+        } else {
+            TimelineView(.aligned(every: 1)) { ctx in
+                if let ind = model.store.indicator(for: thread, now: ctx.date) {
+                    WorkingLine(indicator: ind, size: size)
+                }
             }
         }
     }
@@ -150,6 +154,44 @@ struct WindowDragArea: NSViewRepresentable {
             } else {
                 window?.performDrag(with: event)
             }
+        }
+    }
+}
+
+/// Tells of a left click in the scroll view it is in or behind, and where in this view, before whatever is clicked acts on
+/// it. Not of one in a text field there, nor in something that lies over it.
+struct MouseDownWatcher: NSViewRepresentable {
+    var action: (CGPoint) -> Void
+
+    func makeNSView(context: Context) -> WatcherView { WatcherView() }
+    func updateNSView(_ view: WatcherView, context: Context) { view.action = action }
+
+    final class WatcherView: NSView {
+        var action: (CGPoint) -> Void = { _ in }
+        nonisolated(unsafe) private var monitor: Any?
+
+        /// Counted from the top, as SwiftUI does.
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.noteMouseDown(event) }
+                return event
+            }
+        }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+
+        func noteMouseDown(_ event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            guard let window, event.window === window, bounds.contains(point),
+                  let hit = window.contentView?.superview?.hitTest(event.locationInWindow), !(hit is NSText), !(hit is NSTextField),
+                  sequence(first: hit, next: \.superview).contains(where: { $0 is NSScrollView }) else { return }
+            action(point)
         }
     }
 }

@@ -5,6 +5,7 @@
  *
  *   bun scripts/perf/daemon-scenarios.ts [scenario …] [--bin dist/ccxd] [--json]
  *       [--threads 20] [--window-sec 30] [--transcript-mb 50] [--siblings 20]
+ *       [--working 8] [--profile <dir>]   (a CPU profile of the daemon goes there; it costs CPU itself)
  *
  *   idle-claude      N claude threads at their prompt, each with a session
  *   idle-terminals   N terminal threads at a shell prompt
@@ -13,16 +14,18 @@
  *   transcripts      GET transcript of a large session: cold, warm, older pages, after an append; one and two clients
  *   lineage          first messages of a new session in a project folder that holds large unrelated transcripts
  *   events           traffic at one event stream client while N threads work and their statuslines repeat unchanged
+ *   mixed            --threads with a session each, --working of them (8) in a busy turn that streams its reply
+ *   pty              a terminal client: until a typed key is back, and what one step of the wheel takes
  *
  * No scenario named: all of them, one after the other (about seven minutes). Every scenario has a daemon of its own,
  * fully isolated (kit.ts). macOS only.
  */
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { TranscriptPage } from "../../packages/protocol/src/index";
-import { IsolatedDaemon, Programs, type Stalls } from "./kit";
+import { IsolatedDaemon, Programs, type Stalls, type Terminal } from "./kit";
 import { SyntheticSession, sessionId, writeHistory } from "./synthetic";
 import { percentile, round, type Usage, usage } from "./usage";
 
@@ -34,15 +37,19 @@ const { values: args, positionals } = parseArgs({
     threads: { type: "string", default: "20" },
     "window-sec": { type: "string", default: "30" },
     "transcript-mb": { type: "string", default: "50" },
+    working: { type: "string", default: "8" },
+    profile: { type: "string" },
     siblings: { type: "string", default: "20" },
   },
 });
 const opts = {
   ...(args.bin ? { bin: args.bin } : {}),
+  ...(args.profile ? { env: { BUN_OPTIONS: `--cpu-prof-md --cpu-prof-dir=${resolve(args.profile)}` } } : {}),
   threads: Number(args.threads),
   windowSec: Number(args["window-sec"]),
   transcriptMb: Number(args["transcript-mb"]),
   siblings: Number(args.siblings),
+  busy: Number(args.working),
 };
 
 /** A table of the report; the rows are what --json prints. */
@@ -536,6 +543,185 @@ async function events(): Promise<Table[]> {
   }
 }
 
+// --- mixed --------------------------------------------------------------------------------------------------------
+
+/**
+ * A working day: most threads sit at their prompt, some work. Each of those sends, every second, the hooks of a command
+ * (before and after), four batches of the reply it writes, three statuslines whose tokens and cost moved, and two
+ * transcript lines. Requests go straight to the daemon: what the hook processes cost is process-cost.ts.
+ */
+async function mixed(): Promise<Table[]> {
+  const d = await IsolatedDaemon.start({ ...opts, working: true, seed: seedOldTranscripts });
+  try {
+    const projectId = await createProject(d);
+    const sessions: Session[] = [];
+    mkdirSync(join(d.projects, "-w-repo"), { recursive: true });
+    for (let i = 0; i < opts.threads; i++) {
+      const s = await startSession(d, await createThread(d, projectId, { title: `t${i}` }), i + 1, "-w-repo");
+      writeFileSync(s.path, s.content.lines(6));
+      if (i < opts.busy) {
+        await d.hook(s.threadId, "UserPromptSubmit", { session_id: s.id, cwd: d.repo, prompt: "Fix the store tests" });
+        sessions.push(s);
+      }
+    }
+    await sleep(3);
+    let events = 0;
+    let bytes = 0;
+    const stream = await d.events((_e, text) => {
+      events++;
+      bytes += text.length;
+    });
+
+    const STEPS = 12; // of a second
+    let tick = 0;
+    let failed: unknown;
+    const times: number[] = [];
+    const hook = (s: Session, event: string, payload: Record<string, unknown>) => {
+      const at = performance.now();
+      d.hook(s.threadId, event, payload).then(
+        () => times.push(performance.now() - at),
+        (err) => {
+          failed = err;
+        },
+      );
+    };
+    const timer = setInterval(
+      () => {
+        const s = sessions[tick % sessions.length] as Session;
+        const pass = Math.floor(tick++ / sessions.length);
+        const step = pass % STEPS;
+        const second = Math.floor(pass / STEPS);
+        const common = { session_id: s.id, cwd: d.repo };
+        const tool = {
+          ...common,
+          tool_name: "Bash",
+          tool_use_id: `toolu_${s.id}_${second}`,
+          tool_input: { command: "bun test src/store", description: "Run the store tests" },
+        };
+        if (step === 0) hook(s, "PreToolUse", tool);
+        else if (step === 6) hook(s, "PostToolUse", { ...tool, tool_response: { stdout: "ok\n".repeat(400) } });
+        else if (step === 3 || step === 9) appendFileSync(s.path, s.content.line());
+        else if (step % 4 === 1) {
+          const line = statusline(s, d.repo);
+          line.cost = { ...(line.cost as object), total_cost_usd: pass / 1000, total_duration_ms: pass * 80 };
+          hook(s, "Statusline", line);
+        } else if (step % 2 === 0) {
+          const index = [2, 4, 8, 10].indexOf(step);
+          const delta = "The store reads its rows once and keeps them until the next write. ".repeat(3);
+          hook(s, "MessageDisplay", { ...common, message_id: `m${second}`, index, delta, final: index === 3 });
+        }
+      },
+      1000 / STEPS / sessions.length,
+    );
+
+    await sleep(3);
+    events = bytes = 0;
+    const at = performance.now();
+    const load = await measure(d, opts.windowSec);
+    const sec = (performance.now() - at) / 1000;
+    const perSecond = { "events/s": round(events / sec), "event KB/s": round(bytes / sec / 1024) };
+    d.programs.count(true);
+    const from = d.programs.mark();
+    times.length = 0;
+    const { stalls } = await d.probe().during(() => sleep(opts.windowSec / 2));
+    const started = [...d.programs.launches(from, d.pid).values()].reduce((a, b) => a + b, 0);
+    clearInterval(timer);
+    stream.close();
+    if (failed) throw failed;
+    return [
+      {
+        title: `${opts.busy} of ${opts.threads} threads working`,
+        rows: vertical({
+          ...load,
+          ...perSecond,
+          "hook answered p50 ms": round(percentile(times, 50), 2),
+          "hook answered p99 ms": round(percentile(times, 99), 2),
+          "processes started per minute": round((started * 60) / (opts.windowSec / 2), 0),
+          "health p99 ms": stalls.p99Ms,
+          "health worst ms": stalls.worstMs,
+        }),
+      },
+    ];
+  } finally {
+    await d.stop();
+  }
+}
+
+// --- pty ----------------------------------------------------------------------------------------------------------
+
+interface Frame {
+  ms: number;
+  bytes: number;
+}
+
+/** Terminals of 200×50, their client in this process. Keys are echoed by the tty; the wheel scrolls tmux's history. */
+async function pty(): Promise<Table[]> {
+  const d = await IsolatedDaemon.start(opts);
+  try {
+    const projectId = await createProject(d);
+    const rows: Table["rows"] = [];
+    /** A shell that has run `command`. */
+    const open = async (command: string) => {
+      const threadId = await createThread(d, projectId, { kind: "terminal" });
+      await sleep(1.5);
+      const terminal = await d.terminal(threadId, 200, 50);
+      terminal.type(`${command}\r`);
+      await sleep(2.5);
+      return terminal;
+    };
+    const run = async (
+      terminal: Terminal,
+      input: string,
+      count: number,
+      gapMs: number,
+      text: (i: number) => string,
+    ) => {
+      const answers: Frame[][] = [];
+      const cpu = usage(d.pid).cpuMs;
+      for (let i = 0; i < count; i++) {
+        const frames: Frame[] = [];
+        answers.push(frames);
+        const at = performance.now();
+        terminal.onFrame = (bytes) => frames.push({ ms: performance.now() - at, bytes });
+        terminal.type(text(i));
+        await Bun.sleep(gapMs);
+      }
+      terminal.onFrame = undefined;
+      const answered = answers.filter((frames) => frames.length > 0);
+      const all = answered.flat();
+      const last = answered.map((frames) => frames.at(-1)?.ms ?? 0);
+      rows.push({
+        input,
+        "frames each": round(all.length / answered.length, 2),
+        "bytes each": round(all.reduce((sum, f) => sum + f.bytes, 0) / answered.length, 0),
+        "first frame p50 ms": round(
+          percentile(
+            answered.map((frames) => frames[0]?.ms ?? 0),
+            50,
+          ),
+          2,
+        ),
+        "last frame p50 ms": round(percentile(last, 50), 2),
+        "last frame p95 ms": round(percentile(last, 95), 2),
+        "daemon CPU ms each": round((usage(d.pid).cpuMs - cpu) / count, 2),
+      });
+    };
+
+    const echo = await open("stty raw -echo; cat");
+    await run(echo, "a key", 150, 30, (i) => String.fromCharCode(97 + (i % 26)));
+    echo.close();
+    const history = await open("for i in $(seq 1 3000); do echo $i the quick brown fox $RANDOM$RANDOM$RANDOM; done");
+    const wheel = (i: number) => `\x1b[<${i < 60 ? 64 : 65};10;10M`;
+    await run(history, "a step of the wheel, 40 per second", 120, 25, wheel);
+    await sleep(0.5);
+    await run(history, "a step of the wheel, 120 per second", 120, 8, wheel);
+    history.close();
+    return [{ title: "One terminal", rows }];
+  } finally {
+    await d.stop();
+  }
+}
+
 // --- report -------------------------------------------------------------------------------------------------------
 
 const SCENARIOS: Record<string, () => Promise<Table[]>> = {
@@ -550,6 +736,8 @@ const SCENARIOS: Record<string, () => Promise<Table[]>> = {
   transcripts,
   lineage,
   events,
+  mixed,
+  pty,
 };
 
 /** Aligned Markdown, so that it reads in a terminal and pastes into the document. */

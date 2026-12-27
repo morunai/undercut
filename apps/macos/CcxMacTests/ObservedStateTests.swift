@@ -121,6 +121,68 @@ final class ObservedStateTests: XCTestCase {
         XCTAssertEqual(s.threadColors, s.sidebar.threadColors)
     }
 
+    /// What a turn is at changes many times a minute: only a row's tooltip and the open Inbox say it, so the list, the
+    /// Inbox button and the filter's counts do not hear of it.
+    func testAToolCallDoesNotDrawTheSidebarAgain() {
+        let s = store()
+        s.apply(.threadStatus(threadId: "a", status: .working))
+        func call(_ file: String, in thread: String = "a") {
+            let use = Fixtures.decode(TranscriptMessage.self, ["kind": "tool_use", "uuid": file, "sessionId": "s", "ts": 1, "name": "Edit",
+                                                               "toolUseId": file, "input": ["file_path": "/src/\(file)"]])
+            s.apply(.transcriptAppended(threadId: thread, agentId: nil, messages: [use], sessionId: nil))
+        }
+        let builds = s.sidebarBuilds
+        XCTAssertFalse(reports({ _ = s.sidebar; _ = s.counts; _ = s.inboxItems; _ = s.marks }) { call("One.swift") })
+        XCTAssertEqual(s.sidebarBuilds, builds)
+        XCTAssertTrue(reports({ _ = s.toolHint("a") }) { call("Two.swift") }, "the tooltip of its row")
+        XCTAssertTrue(reports({ _ = s.inbox }) { call("Three.swift") }, "the Inbox lists what runs")
+        XCTAssertFalse(reports({ _ = s.toolHint("a") }) { call("Four.swift", in: "b") })
+        let row = s.sidebar.projects.first { $0.id == "prj_1" }?.ungrouped.flatMap(\.rows).first { $0.id == "a" }
+        XCTAssertEqual(row?.at(s.toolHint("a")).live?.detail, "Edit Three.swift")
+        XCTAssertEqual(s.inbox.running.first { $0.id == "a" }?.doing, "Edit Three.swift")
+        XCTAssertTrue(reports({ _ = s.counts; _ = s.inboxItems }) { s.apply(.threadStatus(threadId: "a", status: .needsInput)) })
+        XCTAssertEqual(s.counts, s.sidebar.counts)
+        XCTAssertEqual(s.inboxItems, s.inbox.items)
+    }
+
+    /// Selecting a tab tells the rows of the two threads it is about; the list and every other row hear nothing.
+    func testSelectingATabTellsTwoRows() {
+        let suite = "ccx.sidebar.marks"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"]), api: FakeAPI(), defaults: defaults)
+        XCTAssertFalse(model.isSidebarSelection("a"))
+        XCTAssertTrue(reports({ _ = model.isSidebarSelection("a") }) { model.open(.thread("a")) })
+        XCTAssertTrue(model.isSidebarSelection("a"))
+        XCTAssertFalse(model.isSidebarSelection("c"))
+        XCTAssertFalse(reports({ _ = model.isSidebarSelection("c") }) { model.open(.thread("b")) })
+        XCTAssertFalse(model.isSidebarSelection("a"))
+        XCTAssertTrue(model.isSidebarSelection("b"))
+        model.toggleInbox()
+        XCTAssertFalse(model.isSidebarSelection("b"), "the Inbox covers it")
+        model.toggleInbox()
+        XCTAssertTrue(model.isSidebarSelection("b"))
+        XCTAssertTrue(reports({ _ = model.isSidebarSelection("b") }) { model.close(.thread("b")) })
+        XCTAssertEqual(model.sidebarSelection, "a")
+        XCTAssertTrue(model.isSidebarSelection("a"))
+    }
+
+    /// Each event of a turn moves the thread's `updatedAt`, which a row shows only while nothing works in it.
+    func testAWorkingRowDoesNotFollowItsLastChange() {
+        let s = store()
+        func update(_ status: String, at: Int) {
+            var json = Fixtures.threadJSON(id: "a")
+            json["status"] = status
+            json["updatedAt"] = at
+            s.apply(.threadUpserted(Fixtures.thread(json)))
+        }
+        update("working", at: 1_000)
+        XCTAssertFalse(reports({ _ = s.sidebar }) { update("working", at: 2_000) })
+        XCTAssertTrue(reports({ _ = s.sidebar }) { update("idle", at: 3_000) })
+        XCTAssertEqual(s.sidebar.projects.first { $0.id == "prj_1" }?.ungrouped.flatMap(\.rows).first { $0.id == "a" }?.updatedAt, 3_000)
+        XCTAssertTrue(reports({ _ = s.sidebar }) { update("idle", at: 4_000) })
+    }
+
     /// The working line's clock and token count move every second; the sidebar shows neither.
     func testActivityTicksDoNotRebuildTheSidebar() {
         let s = store()

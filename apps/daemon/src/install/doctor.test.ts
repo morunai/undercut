@@ -226,13 +226,22 @@ describe("ccx doctor", () => {
     const w = await world();
     const bin = join(tempDir("doctor-bin-"), "it's bin");
     mkdirSync(bin);
-    for (const name of ["ccx-hook", "ccx-permission-hook", "ccx-statusline"]) writeFileSync(join(bin, name), "");
+    for (const name of ["ccx-hook", "ccx-permission-hook", "ccx-relay", "ccx-statusline"])
+      writeFileSync(join(bin, name), "");
     ensureLaunchSettings(w.ccxHome, { binDir: bin, userSettingsPath: w.install.settingsPath });
     expect(byName(await runDoctor(w.deps))["launch hooks"]).toMatchObject({ level: "ok" });
     rmSync(join(bin, "ccx-permission-hook"));
     const gone = byName(await runDoctor(w.deps))["launch hooks"];
     expect(gone).toMatchObject({ level: "fail", fix: "ccx setup" });
     expect(gone?.detail).toBe(`missing: ${join(bin, "ccx-permission-hook")}`);
+    writeFileSync(join(bin, "ccx-permission-hook"), "");
+    // What runs the hooks: one process on a Mac, the script elsewhere.
+    const runs = join(bin, process.platform === "darwin" ? "ccx-relay" : "ccx-hook");
+    rmSync(runs);
+    for (const claudeVersion of ["2.1.100", "2.1.358"]) {
+      ensureLaunchSettings(w.ccxHome, { binDir: bin, userSettingsPath: w.install.settingsPath, claudeVersion });
+      expect(byName(await runDoctor(w.deps))["launch hooks"]?.detail).toBe(`missing: ${runs}`);
+    }
     rmSync(join(w.ccxHome, "launch-settings.json"));
     expect(byName(await runDoctor(w.deps))["launch hooks"]).toMatchObject({ level: "warn", fix: "ccx setup" });
   });

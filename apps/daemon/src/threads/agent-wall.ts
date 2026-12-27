@@ -22,6 +22,9 @@ const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex" };
 const nameOf = (agent: string): string => NAMES[agent] ?? agent;
 const agentOf = (of: { agent?: string }): string => of.agent ?? DEFAULT_AGENT;
 
+/** What stands behind /v1/ in the paths that name something of a thread's (threadOf, and the event stream). */
+const KINDS: ReadonlySet<string> = new Set(["threads", "terminals", "permissions", "events"]);
+
 export class AgentWall {
   constructor(private readonly deps: AgentWallDeps) {}
 
@@ -29,6 +32,11 @@ export class AgentWall {
   agentOf(callerId: string): string | undefined {
     const caller = this.deps.store.getThread(callerId);
     return caller && agentOf(caller);
+  }
+
+  /** Whether check() has anything to look up for this URL: not for the hooks, which come many times a second. */
+  concerns(url: URL): boolean {
+    return KINDS.has(url.pathname.split("/")[2] ?? "") || Boolean(url.searchParams.get("sessionId"));
   }
 
   /** Refuses a request of `agent` for something of another agent's. */

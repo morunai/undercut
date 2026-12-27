@@ -461,6 +461,10 @@ enum Automation {
                   let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0),
                   let e = NSEvent(cgEvent: cg) else { return }
             view.scrollWheel(with: e)
+        case "bench":
+            // `bench:<plan.json>`: the scenarios of scripts/bench.ts, one "BENCH {…}" line each (App/Bench.swift).
+            guard model.config.isIsolated, parts.count > 1 else { return }
+            Bench.run(plan: String(command.dropFirst("bench:".count)), model: model)
         case "activate":
             guard !DebugLaunch.background else { return }
             NSApp.activate(ignoringOtherApps: true)
@@ -585,4 +589,5 @@ enum Automation {
         }
     }
 }
+
 #endif

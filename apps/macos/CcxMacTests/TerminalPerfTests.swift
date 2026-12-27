@@ -38,7 +38,8 @@ final class TerminalPerfTests: XCTestCase {
         }
         func line(_ v: [Double]) -> String {
             let s = v.sorted()
-            return String(format: "mean %.3f median %.3f p95 %.3f", v.reduce(0, +) / Double(v.count), s[s.count / 2], s[s.count * 95 / 100])
+            return String(format: "mean %.3f p10 %.3f median %.3f p95 %.3f", v.reduce(0, +) / Double(v.count),
+                          s[s.count / 10], s[s.count / 2], s[s.count * 95 / 100])
         }
         print("TERMINAL-PERF \(name ?? stream) frames=\(feeds.count) scale=\(NSScreen.main?.backingScaleFactor ?? 0) "
             + "feed ms: \(line(feeds)) | draw ms: \(line(draws))")

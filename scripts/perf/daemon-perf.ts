@@ -111,7 +111,7 @@ async function main(): Promise<void> {
     for (let i = 0; i < 200; i++) {
       try {
         token = readFileSync(join(home, "token"), "utf8").trim();
-        if ((await fetch(`${base}/v1/health`, { headers: headers() })).ok) break;
+        if ((await fetch(`${base}/v1/state`, { headers: headers() })).ok) break;
       } catch {}
       await Bun.sleep(50);
     }

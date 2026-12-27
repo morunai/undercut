@@ -7,15 +7,15 @@ import {
   blackhole,
   closedPortUrl,
   FIXTURES,
+  fullQueue,
   mockDaemon,
   must,
   run,
-  SHELLS,
+  runners,
   TOKEN,
   tempHome,
 } from "./helpers";
 
-const WRAP = join(BIN, "ccx-statusline");
 const daemon = mockDaemon();
 afterAll(() => daemon.stop());
 
@@ -56,8 +56,8 @@ const env = (home: string, extra: Record<string, string | undefined> = {}) => ({
   ...extra,
 });
 
-for (const sh of SHELLS) {
-  describe(`ccx-statusline under ${sh}`, () => {
+for (const { what, argv } of runners("ccx-statusline")) {
+  describe(what, () => {
     for (const [oname, orig] of originals) {
       for (const [iname, input] of inputs) {
         test(`byte-identical to the original: ${oname} / ${iname}`, async () => {
@@ -65,7 +65,7 @@ for (const sh of SHELLS) {
           try {
             const n = daemon.requests.length;
             const direct = await run(["/bin/sh", "-c", orig], { stdin: input, env: env(h.dir) });
-            const wrapped = await run([sh, WRAP], { stdin: input, env: env(h.dir) });
+            const wrapped = await run(argv, { stdin: input, env: env(h.dir) });
             expect(Array.from(wrapped.stdout)).toEqual(Array.from(direct.stdout));
             expect(Array.from(wrapped.stderr)).toEqual(Array.from(direct.stderr));
             expect(wrapped.code).toBe(direct.code);
@@ -87,7 +87,7 @@ for (const sh of SHELLS) {
         const h = withHome(null);
         try {
           const n = daemon.requests.length;
-          const r = await run([sh, WRAP], { stdin: input, env: env(h.dir) });
+          const r = await run(argv, { stdin: input, env: env(h.dir) });
           expect(r.code).toBe(0);
           expect(r.stdout.length + r.stderr.length).toBe(0);
           expect(await daemon.waitFor(n + 1)).toBe(true);
@@ -111,7 +111,7 @@ for (const sh of SHELLS) {
           stdin: must(inputs[0])[1],
           env: env(h.dir),
         });
-        const wrapped = await run([sh, WRAP], { stdin: must(inputs[0])[1], env: env(h.dir) });
+        const wrapped = await run(argv, { stdin: must(inputs[0])[1], env: env(h.dir) });
         expect(Array.from(wrapped.stdout)).toEqual(Array.from(direct.stdout));
         expect(wrapped.code).toBe(direct.code);
         await Bun.sleep(150);
@@ -128,7 +128,7 @@ for (const sh of SHELLS) {
         const e = env(h.dir, { CCX_DAEMON_URL: `http://127.0.0.1:1@127.0.0.1:${port}` });
         const n = daemon.requests.length;
         const direct = await run(["/bin/sh", "-c", must(originals[0])[1]], { stdin: must(inputs[0])[1], env: e });
-        const wrapped = await run([sh, WRAP], { stdin: must(inputs[0])[1], env: e });
+        const wrapped = await run(argv, { stdin: must(inputs[0])[1], env: e });
         expect(Array.from(wrapped.stdout)).toEqual(Array.from(direct.stdout));
         expect(Array.from(wrapped.stderr)).toEqual(Array.from(direct.stderr));
         expect(wrapped.code).toBe(direct.code);
@@ -139,12 +139,13 @@ for (const sh of SHELLS) {
       }
     });
 
-    test("daemon down or hung does not delay the statusline", async () => {
+    test("daemon down, hung or frozen does not delay the statusline", async () => {
       const bh = await blackhole();
+      const full = await fullQueue();
       const h = withHome("cat");
       try {
-        for (const url of [await closedPortUrl(), bh.url]) {
-          const r = await run([sh, WRAP], { stdin: must(inputs[0])[1], env: env(h.dir, { CCX_DAEMON_URL: url }) });
+        for (const url of [await closedPortUrl(), bh.url, full.url]) {
+          const r = await run(argv, { stdin: must(inputs[0])[1], env: env(h.dir, { CCX_DAEMON_URL: url }) });
           expect(Array.from(r.stdout)).toEqual(Array.from(must(inputs[0])[1]));
           expect(r.code).toBe(0);
           // The relay is backgrounded with stdout/stderr detached: the 0.5 s curl timeout is not on our path.
@@ -152,14 +153,15 @@ for (const sh of SHELLS) {
         }
       } finally {
         bh.stop();
+        full.stop();
         h.cleanup();
       }
     });
 
     test("does not recurse if the stashed original is the wrapper itself", async () => {
-      const h = withHome(`${sh} '${WRAP}'`);
+      const h = withHome(argv.map((a) => `'${a}'`).join(" "));
       try {
-        const r = await run([sh, WRAP], {
+        const r = await run(argv, {
           stdin: must(inputs[0])[1],
           env: env(h.dir, { CCX_DAEMON_URL: await closedPortUrl() }),
         });
@@ -172,3 +174,19 @@ for (const sh of SHELLS) {
     });
   });
 }
+
+test("the original runs with the environment and signals claude gave the wrapper", async () => {
+  // A pipeline whose first part must die of SIGPIPE, and variables the relay looks at itself.
+  const orig = 'yes | head -1; printf "%s," "$PERL5OPT"; env | grep -c PERL_BADLANG; true';
+  const h = withHome(orig);
+  try {
+    const r = await run([join(BIN, "ccx-statusline")], { stdin: "{}", env: env(h.dir, { PERL5OPT: "-w" }) });
+    expect({ code: r.code, out: new TextDecoder().decode(r.stdout), err: r.stderr.length }).toEqual({
+      code: 0,
+      out: "y\n-w,0\n",
+      err: 0,
+    });
+  } finally {
+    h.cleanup();
+  }
+});

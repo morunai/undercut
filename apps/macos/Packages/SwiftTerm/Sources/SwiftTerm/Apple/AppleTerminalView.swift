@@ -361,7 +361,11 @@ extension TerminalView {
         // Install carret view
         if caretView == nil {
             let v = CaretView(frame: CGRect(origin: .zero, size: CGSize(width: cellDimension.width, height: cellDimension.height)), cursorStyle: terminal.options.cursorStyle, terminal: self)
+            #if os(macOS)
+            layer?.addSublayer(v.layer)
+            #else
             addSubview(v)
+            #endif
             caretView = v
         } else {
             updateCaretView ()
@@ -672,10 +676,20 @@ extension TerminalView {
         var result: [Int] = []
         for row in first..<last {
             let line = buffer.lines[row]
-            for column in 0..<buffer.cols where line[column].attribute.style.contains(.blink) {
-                result.append(row)
-                break
+            #if os(macOS)
+            // Asked for with every drawing: a line is looked at once.
+            let known = blinkLines.count > row - first ? blinkLines[row - first] : nil
+            if let known, known.line === line, known.generation == line.generation {
+                if known.blinks { result.append(row) }
+                continue
             }
+            #endif
+            let blinks = (0..<buffer.cols).contains { line[$0].attribute.style.contains(.blink) }
+            if blinks { result.append(row) }
+            #if os(macOS)
+            while blinkLines.count <= row - first { blinkLines.append(nil) }
+            blinkLines[row - first] = (line, line.generation, blinks)
+            #endif
         }
         return result
     }
@@ -1824,7 +1838,12 @@ extension TerminalView {
         // store only on a full-view redraw, so a partial repaint (a restricted DECSTBM
         // scroll region, line insert/delete) otherwise keeps stale glyphs/backgrounds.
         // Clear to transparent — not fill — so a translucent background is preserved.
-        context.clear(dirtyRect)
+        // (ccx: as a copied colour: where CoreGraphics draws in memory, `clear` took longer than the text)
+        context.saveGState()
+        context.setBlendMode(.copy)
+        context.setFillColor(gray: 0, alpha: 0)
+        context.fill(dirtyRect)
+        context.restoreGState()
         #endif
 
         for row in firstRow...lastRow {
@@ -2441,6 +2460,13 @@ extension TerminalView {
         let buffer = terminal.displayBuffer
         let vy = buffer.yBase + buffer.y
         
+        #if os(macOS)
+        let inView = vy < buffer.yDisp + buffer.rows
+        if metalView == nil {
+            caretView.isHidden = !(inView && (!terminal.cursorHidden || isComposingText))
+        }
+        if !inView { return }
+        #else
         if vy >= buffer.yDisp + buffer.rows {
             caretView.removeFromSuperview()
             return
@@ -2449,6 +2475,7 @@ extension TerminalView {
         } else if terminal.cursorHidden == true && caretView.superview == self && !isComposingText {
             caretView.removeFromSuperview()
         }
+        #endif
         let doublePosition = buffer.lines [vy].renderMode == .single ? 1.0 : 2.0
         #if os(iOS) || os(visionOS)
         let offset = (cellDimension.height * (CGFloat(buffer.y+(buffer.yBase))))
@@ -2472,12 +2499,15 @@ extension TerminalView {
            caretCol >= 0, caretCol < bidiLayout.logicalToVisualCol.count {
             caretCol = bidiLayout.logicalToVisualCol[caretCol]
         }
-        caretView.frame.origin = CGPoint(x: lineOrigin.x + (cellDimension.width * doublePosition * CGFloat(caretCol)), y: lineOrigin.y)
-        caretView.frame.size.width = cellDimension.width * doublePosition * CGFloat(cursorColumnWidth)
-        caretView.setText (ch: charUnderCursor)
+        let caret = CGRect(x: lineOrigin.x + (cellDimension.width * doublePosition * CGFloat(caretCol)), y: lineOrigin.y,
+                           width: cellDimension.width * doublePosition * CGFloat(cursorColumnWidth), height: caretView.frame.height)
         #if os(macOS)
-        layoutMarkedText()
+        // Text being composed takes the caret along: it is placed and drawn once.
+        if layoutMarkedText(at: caret) { return }
+        caretView.isRaised = false
         #endif
+        caretView.frame = caret
+        caretView.setText (ch: charUnderCursor)
     }
     
     // Does not use a default argument and merge, because it is called back

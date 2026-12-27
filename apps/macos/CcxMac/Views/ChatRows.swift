@@ -110,7 +110,7 @@ private struct RowActions: ViewModifier {
     @FocusState private var focused: Bool
 
     func body(content: Content) -> some View {
-        let room = (ChatPage.gap + 4) * k
+        let room = (ChatPage.gap + ChatPage.overhang) * k
         content
             .padding(.bottom, room)
             .overlay(alignment: Alignment(horizontal: alignment, vertical: .bottom)) {

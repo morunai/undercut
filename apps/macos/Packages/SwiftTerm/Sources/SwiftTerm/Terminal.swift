@@ -1446,6 +1446,12 @@ open class Terminal {
                 // 0x10FFFF; the minimum rejects overlong encodings.
                 let minimum: UInt32 = n == 2 ? 0x80 : (n == 3 ? 0x800 : 0x10000)
                 if wellFormed, value >= minimum, let scalar = Unicode.Scalar(value) {
+                    // (ccx: letters with accents, lines and blocks fill rows; they take one column and never join
+                    // what is before them)
+                    if Self.isPlainLetterOrLine(value) {
+                        insertCharacter(makeCharData(attribute: curAttr, scalar: scalar, size: 1))
+                        continue
+                    }
                     ch = Character(scalar)
                 } else {
                     // Invalid UTF-8 sequence, fall back to interpreting the first byte
@@ -1613,6 +1619,11 @@ open class Terminal {
         }
         updateRange(borrowing: buffer, buffer.y)
         readingBuffer.done ()
+    }
+
+    /// Latin letters, box drawing and block elements.
+    static func isPlainLetterOrLine(_ value: UInt32) -> Bool {
+        (0xc0...0x24f).contains(value) || (0x1e00...0x1eff).contains(value) || (0x2500...0x259f).contains(value)
     }
 
     private func code (for char: Character) -> Int32
