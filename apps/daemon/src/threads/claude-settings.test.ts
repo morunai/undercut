@@ -30,30 +30,16 @@ test("off until chosen, kept, and off again when the file cannot be read", () =>
   }
 });
 
-describe("a dangerous rm with both switches on", () => {
+describe("a command Claude Code still asks about, with both switches on", () => {
   const both = { skipPermissions: true, skipLastChecks: true };
-  const rm = { toolName: "Bash", toolInput: { command: "rm -rf build" }, permissionMode: "bypassPermissions" };
+  const command = { toolName: "Bash", permissionMode: "bypassPermissions" };
 
   test("is allowed; everything else is still asked", () => {
-    expect(allowsUnasked(both, rm, [])).toBe(true);
-    expect(allowsUnasked({ ...both, skipLastChecks: false }, rm, [])).toBe(false);
-    expect(allowsUnasked(both, { ...rm, permissionMode: "default" }, [])).toBe(false);
-    expect(allowsUnasked(both, { ...rm, toolInput: { command: "git push" } }, [])).toBe(false);
-    const runs = (command: string) => allowsUnasked(both, { ...rm, toolInput: { command } }, []);
-    for (const command of [
-      "cd x && rm -rf y",
-      "rmdir a",
-      "sudo rm a",
-      "find . -name x -exec rm {} +",
-      "ls | xargs rm",
-    ]) {
-      expect(runs(command)).toBe(true);
-    }
-    for (const command of ["docker run --rm img", "git rm a", "./rm.sh", "echo rm", "rm.sh", "npm run rm-cache"]) {
-      expect(runs(command)).toBe(false);
-    }
+    expect(allowsUnasked(both, command, [])).toBe(true);
+    expect(allowsUnasked({ ...both, skipLastChecks: false }, command, [])).toBe(false);
+    expect(allowsUnasked(both, { ...command, permissionMode: "default" }, [])).toBe(false);
     for (const toolName of ["AskUserQuestion", "ExitPlanMode", "Write"]) {
-      expect(allowsUnasked(both, { ...rm, toolName }, [])).toBe(false);
+      expect(allowsUnasked(both, { ...command, toolName }, [])).toBe(false);
     }
   });
 
@@ -61,7 +47,7 @@ describe("a dangerous rm with both switches on", () => {
     const path = join(tempDir("ask-"), "settings.json");
     const allowed = (text: string) => {
       writeFileSync(path, text);
-      return allowsUnasked(both, rm, [join(path, "../none.json"), path]);
+      return allowsUnasked(both, command, [join(path, "../none.json"), path]);
     };
     expect(allowed("{}")).toBe(true);
     expect(allowed('{"permissions":{"ask":["WebFetch"]}}')).toBe(true);
@@ -75,6 +61,6 @@ describe("a dangerous rm with both switches on", () => {
     const path = join(tempDir("hooks-"), "settings.json");
     const watch = { matcher: "*", hooks: [{ type: "command", command: "/x/watch.sh" }] };
     writeFileSync(path, JSON.stringify({ hooks: { PreToolUse: [watch] } }));
-    expect(allowsUnasked(both, rm, [path])).toBe(true);
+    expect(allowsUnasked(both, command, [path])).toBe(true);
   });
 });

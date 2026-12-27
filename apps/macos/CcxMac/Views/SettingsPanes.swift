@@ -97,7 +97,7 @@ struct ClaudePane: View {
                     if on { confirming = .lastChecks } else { save(true, false) }
                 })) {
                     label("Also skip the last safety checks",
-                          "Commands like rm -rf on important folders, and Claude in Chrome on any site, run without asking too. Questions and plans still wait for you.",
+                          "Commands Claude Code asks about even then, like rm -rf on important folders, and Claude in Chrome on any site, run without asking too. Questions and plans still wait for you.",
                           "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1")
                 }
                 .disabled(settings?.skipPermissions != true)

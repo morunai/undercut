@@ -32,8 +32,8 @@ describe.skipIf(!claude)("what Claude asks", () => {
     expect(permissions.filter((p) => p.status === "pending").map((p) => p.threadId)).toEqual([before.id]);
   });
 
-  // The command does nothing: `false` comes first, and the folder does not exist.
-  test("a dangerous rm asks with the first switch alone, and runs unasked with both; a question still asks", async () => {
+  // The commands do nothing: `false` comes first, and the folder does not exist.
+  test("what Claude checks last asks with the first switch alone, and runs unasked with both; a question still asks", async () => {
     const set = (skipLastChecks: boolean) =>
       on.api("PUT", "/v1/settings/claude", { skipPermissions: true, skipLastChecks });
     await set(false);
@@ -43,11 +43,18 @@ describe.skipIf(!claude)("what Claude asks", () => {
     await until(() => t.screen().includes("Dangerous rm operation"), "the question on screen");
     t.key("Escape");
     await t.is("idle");
+    // Shell syntax its checks cannot read.
+    await t.send("do:odd");
+    await t.is("needs_input");
+    t.key("Escape");
+    await t.is("idle");
     await set(true);
     const from = Date.now();
-    await t.turn("do:danger");
+    for (const prompt of ["do:danger", "do:odd"]) {
+      await t.turn(prompt);
+      expect(on.model.asked.at(-1)).toContain("Exit code 1");
+    }
     expect(t.statuses(from)).not.toContain("needs_input");
-    expect(on.model.asked.at(-1)).toContain("Exit code 1");
     await t.send("do:choose");
     await t.is("needs_input");
 
