@@ -9,6 +9,8 @@ struct ChatScroll<Rows: View, Tail: View>: NSViewRepresentable {
     let settings: TerminalSettings
     let key: TranscriptKey
     let end: ChatEnd
+    /// Its size when it opens: the rows are laid out for it at once, and not for no width before.
+    let opening: CGSize
     /// Made once: what changes later is observed by the content itself.
     let rows: (ChatScrollState) -> Rows
     let tail: () -> Tail
@@ -16,10 +18,11 @@ struct ChatScroll<Rows: View, Tail: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> ChatScrollView {
         let state = ChatScrollState(end: end) { [model, key] in ChatColumn.isWorking(key, in: model.store) }
         let document = ChatDocumentView(state: state)
+        document.frame.size.width = opening.width
         let surroundings = ChatSurroundings(model: model, settings: settings, end: end, threadId: key.threadId)
         document.show(ChatHost(rootView: ChatPart(content: rows(state)) { [weak document] in document?.measured($0, part: 0) }.modifier(surroundings)),
                       ChatHost(rootView: ChatPart(content: tail()) { [weak document] in document?.measured($0, part: 1) }.modifier(surroundings)))
-        return ChatScrollView(state: state, document: document, model: model, key: key)
+        return ChatScrollView(frame: NSRect(origin: .zero, size: opening), state: state, document: document, model: model, key: key)
     }
 
     func updateNSView(_ view: ChatScrollView, context: Context) {}
@@ -81,7 +84,10 @@ final class ChatDocumentView: NSView {
         self.parts = parts
         // `layout` places them; resized with this view, all of them would lay out again whenever one grows.
         autoresizesSubviews = false
-        for part in parts { addSubview(part) }
+        for part in parts {
+            part.frame.size.width = frame.width
+            addSubview(part)
+        }
     }
 
     override func setFrameSize(_ size: NSSize) {
@@ -210,11 +216,11 @@ final class ChatScrollView: NSScrollView {
     private let model: AppModel
     private let key: TranscriptKey
 
-    init(state: ChatScrollState, document: ChatDocumentView, model: AppModel, key: TranscriptKey) {
+    init(frame: NSRect, state: ChatScrollState, document: ChatDocumentView, model: AppModel, key: TranscriptKey) {
         self.state = state
         self.model = model
         self.key = key
-        super.init(frame: .zero)
+        super.init(frame: frame)
         contentView = clip
         documentView = document
         clip.document = document

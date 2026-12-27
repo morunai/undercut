@@ -132,7 +132,7 @@ private struct ChatMessages: View {
         let store = model.store
         let feed = store.feed(key)
         GeometryReader { viewport in
-            ChatScroll(model: model, settings: settings, key: key, end: end) { scroll in
+            ChatScroll(model: model, settings: settings, key: key, end: end, opening: viewport.size) { scroll in
                 ChatColumn(key: key, feed: feed, viewport: viewport.size.height, scroll: scroll, end: end)
             } tail: {
                 ChatTail(key: key, feed: feed)
