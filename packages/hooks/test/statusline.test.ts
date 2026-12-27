@@ -7,6 +7,7 @@ import {
   blackhole,
   closedPortUrl,
   FIXTURES,
+  fullQueue,
   mockDaemon,
   must,
   run,
@@ -138,11 +139,12 @@ for (const { what, argv } of runners("ccx-statusline")) {
       }
     });
 
-    test("daemon down or hung does not delay the statusline", async () => {
+    test("daemon down, hung or frozen does not delay the statusline", async () => {
       const bh = await blackhole();
+      const full = await fullQueue();
       const h = withHome("cat");
       try {
-        for (const url of [await closedPortUrl(), bh.url]) {
+        for (const url of [await closedPortUrl(), bh.url, full.url]) {
           const r = await run(argv, { stdin: must(inputs[0])[1], env: env(h.dir, { CCX_DAEMON_URL: url }) });
           expect(Array.from(r.stdout)).toEqual(Array.from(must(inputs[0])[1]));
           expect(r.code).toBe(0);
@@ -151,6 +153,7 @@ for (const { what, argv } of runners("ccx-statusline")) {
         }
       } finally {
         bh.stop();
+        full.stop();
         h.cleanup();
       }
     });

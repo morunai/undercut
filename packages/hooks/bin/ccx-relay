@@ -67,21 +67,21 @@ $head .= "Content-Type: application/json\r\nConnection: close\r\nContent-Length:
 my $request = $head . $body;
 
 if ($original eq '') {
-  alarm 1;    # whatever happens below
+  time_limit();
   # The daemon reads a request that was written also when nobody waits for the answer. A hook waits all the same, so
   # that the next one cannot overtake it.
   transmit(1) unless $statusline && transmit(0);
   exit 0;
 }
 
-# The original gets the same bytes. What does not fit into the socket at once is a job for a process of its own.
+# The original gets the same bytes. What cannot be sent at once is a job for a process of its own.
 if (!transmit(0)) {
   my $pid = fork;
   if (defined $pid && $pid == 0) {
     open STDIN, '<', '/dev/null';
     open STDOUT, '>', '/dev/null';
     open STDERR, '>', '/dev/null';
-    alarm 1;
+    time_limit();
     transmit(1);
     exit 0;
   }
@@ -134,15 +134,27 @@ sub hand_over {
 
 sub nonblocking { fcntl $_[0], 4, 0x0004 }    # F_SETFL, O_NONBLOCK
 
-# Connects when there is no connection yet, and writes what is left of $request. `$wait`: up to 0.5 s for room in the
-# socket and for the answer. Returns whether all of it was written, or never will be.
+# Ends this process after 0.5 s (HOOK_TOTAL_TIMEOUT_MS), whatever it waits for. The timer is setitimer(ITIMER_REAL),
+# which `alarm` also sets, but only to whole seconds; that one holds if the call is refused.
+sub time_limit {
+  alarm 1;
+  my $timer = pack 'qlx4qlx4', 0, 0, 0, 500_000;
+  syscall 83, 0, $timer, 0;
+}
+
+# Connects when there is no connection yet, and writes what is left of $request. `$wait`: for the connection, for room
+# in the socket and for the answer (time_limit). Returns whether all of it was written, or never will be.
 sub transmit {
   my ($wait) = @_;
   if (!defined fileno S) {
     my $ok = 0;
     # `localhost` is whichever of the two answers.
-    $ok = dial(2, pack('CCnC4x8', 16, 2, $port, 127, 0, 0, 1)) if $host ne '[::1]';
-    $ok = dial(30, pack('CCnNx15CN', 28, 30, $port, 0, 1, 0)) if !$ok && $host ne '127.0.0.1';
+    $ok = dial(2, pack('CCnC4x8', 16, 2, $port, 127, 0, 0, 1), $wait) if $host ne '[::1]';
+    $ok = dial(30, pack('CCnNx15CN', 28, 30, $port, 0, 1, 0), $wait) if defined $ok && !$ok && $host ne '127.0.0.1';
+    if (!defined $ok) {
+      close S;
+      return 0;
+    }
     if (!$ok) {
       $request = '';
       return 1;
@@ -167,13 +179,16 @@ sub transmit {
   return 1;
 }
 
+# Whether it is connected; undef when it takes longer than nobody notices (without `$wait`).
 sub dial {
-  my ($family, $address) = @_;
+  my ($family, $address, $wait) = @_;
   socket S, $family, 1, 0 or return 0;    # SOCK_STREAM
   nonblocking(\*S);
   binmode S;
   return 1 if connect S, $address;
-  return 0 if $! != 36 || !ready(0, 0.3);    # EINPROGRESS
+  return 0 if $! != 36;    # EINPROGRESS
+  # A daemon that listens takes well under a millisecond; one that is frozen and has a full queue never does.
+  return $wait ? 0 : undef if !ready(0, $wait ? 0.3 : 0.01);
   return defined getpeername S;
 }
 

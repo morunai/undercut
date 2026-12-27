@@ -7,11 +7,13 @@ import {
   basePath,
   blackhole,
   closedPortUrl,
+  fullQueue,
   mockDaemon,
   must,
   rawDaemon,
   run,
   runners,
+  slowReader,
   TOKEN,
   tempHome,
 } from "./helpers";
@@ -245,6 +247,25 @@ for (const { what, curl, argv } of runners("ccx-hook")) {
         expect(r.ms).toBeLessThan(900);
       } finally {
         bh.stop();
+      }
+    });
+
+    test("daemon that reads a large event slowly, or takes no connection: the 0.5 s are for all of it", async () => {
+      const slow = await slowReader();
+      const full = await fullQueue();
+      try {
+        const large = JSON.stringify({ tool_response: "x".repeat(3_900_000) });
+        for (const [url, stdin] of [
+          [slow.url, large],
+          [full.url, payload],
+        ] as const) {
+          const r = await run([...argv, "Stop"], { stdin, env: env({ CCX_DAEMON_URL: url }) });
+          expectSilent(r);
+          expect(r.ms).toBeLessThan(800);
+        }
+      } finally {
+        slow.stop();
+        full.stop();
       }
     });
 
