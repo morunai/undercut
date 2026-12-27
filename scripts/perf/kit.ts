@@ -189,8 +189,18 @@ export interface DaemonOptions {
   bin?: string;
   /** Claude panes show a turn in progress. */
   working?: boolean;
+  /** Also in the daemon's environment. */
+  env?: Record<string, string>;
   /** Fills the projects tree before the daemon starts (those files are history, never tailed from the start). */
   seed?: (projects: string) => void;
+}
+
+/** A client of a thread's terminal. */
+export interface Terminal {
+  type(text: string): void;
+  /** Called with the size of every frame of output. */
+  onFrame: ((bytes: number) => void) | undefined;
+  close(): void;
 }
 
 const live = new Set<IsolatedDaemon>();
@@ -209,6 +219,7 @@ export class IsolatedDaemon {
   private readonly socket = `ccx-scenario-${process.pid}-${live.size}-${Date.now().toString(36)}`;
   private child: ChildProcess | undefined;
   private command: string[] = [];
+  private env: Record<string, string> = {};
   private base = "";
   private token = "";
   private probes: Probe[] = [];
@@ -275,6 +286,27 @@ export class IsolatedDaemon {
     return ws;
   }
 
+  /** Resolves once the terminal is ready. */
+  async terminal(threadId: string, cols: number, rows: number): Promise<Terminal> {
+    const url = `${this.base.replace("http", "ws")}/v1/threads/${threadId}/pty?cols=${cols}&rows=${rows}`;
+    const ws = new WebSocket(url, { headers: this.headers } as never);
+    ws.binaryType = "arraybuffer";
+    const encoder = new TextEncoder();
+    const terminal: Terminal = {
+      type: (text) => ws.send(encoder.encode(text)),
+      onFrame: undefined,
+      close: () => ws.close(),
+    };
+    await new Promise<void>((ok, fail) => {
+      ws.onclose = (e) => fail(new Error(`terminal closed: ${e.reason}`));
+      ws.onmessage = (e) => {
+        if (typeof e.data !== "string") terminal.onFrame?.((e.data as ArrayBuffer).byteLength);
+        else if (e.data.includes('"ready"')) ok();
+      };
+    });
+    return terminal;
+  }
+
   probe(): Probe {
     const p = new Probe({ url: `${this.base}/v1/health`, token: this.token, pid: this.pid });
     this.probes.push(p);
@@ -321,6 +353,7 @@ export class IsolatedDaemon {
     writeFileSync(claude, fakeClaude(opts.working === true));
     chmodSync(claude, 0o755);
     opts.seed?.(this.projects);
+    this.env = opts.env ?? {};
     this.command = opts.bin
       ? [resolve(opts.bin), "daemon"]
       : [process.execPath, join(ROOT, "apps/daemon/src/cli/main.ts"), "daemon"];
@@ -350,6 +383,7 @@ export class IsolatedDaemon {
         CCX_CLAUDE_PROJECTS_DIR: this.projects,
         CCX_CLAUDE_BIN: join(this.work, "claude"),
         CCX_WORKTREE_ROOT: join(this.work, "worktrees"),
+        ...this.env,
       },
     });
     closeSync(fd);
