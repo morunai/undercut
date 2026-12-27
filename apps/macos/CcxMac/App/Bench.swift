@@ -285,7 +285,6 @@ enum Bench {
         let time = CACurrentMediaTime() - began
         let used = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e9
         let usedAll = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - all) / 1e9
-        let (dropped, worst) = refreshes.stop()
         let after = usage()
         let (dropped, worst) = refreshes?.stop() ?? (0, 0)
         let result: [String: Any] = ["name": name, "cpu": round(used / time * 1000) / 10,
