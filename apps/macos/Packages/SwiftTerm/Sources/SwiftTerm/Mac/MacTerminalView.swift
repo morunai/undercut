@@ -208,6 +208,8 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     var debug: TerminalDebugView?
     var pendingDisplay: Bool = false
     var textBlinkVisible = true
+    /// Whether the line in each screen row had blinking text when it was last looked at.
+    var blinkLines: [(line: BufferLine, generation: UInt64, blinks: Bool)?] = []
     var textBlinkTimer: Timer?
     var textBlinkObservers: [(NotificationCenter, NSObjectProtocol)] = []
     var textBlinkApplicationActive = true

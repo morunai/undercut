@@ -676,10 +676,20 @@ extension TerminalView {
         var result: [Int] = []
         for row in first..<last {
             let line = buffer.lines[row]
-            for column in 0..<buffer.cols where line[column].attribute.style.contains(.blink) {
-                result.append(row)
-                break
+            #if os(macOS)
+            // Asked for with every drawing: a line is looked at once.
+            let known = blinkLines.count > row - first ? blinkLines[row - first] : nil
+            if let known, known.line === line, known.generation == line.generation {
+                if known.blinks { result.append(row) }
+                continue
             }
+            #endif
+            let blinks = (0..<buffer.cols).contains { line[$0].attribute.style.contains(.blink) }
+            if blinks { result.append(row) }
+            #if os(macOS)
+            while blinkLines.count <= row - first { blinkLines.append(nil) }
+            blinkLines[row - first] = (line, line.generation, blinks)
+            #endif
         }
         return result
     }
@@ -1828,7 +1838,12 @@ extension TerminalView {
         // store only on a full-view redraw, so a partial repaint (a restricted DECSTBM
         // scroll region, line insert/delete) otherwise keeps stale glyphs/backgrounds.
         // Clear to transparent — not fill — so a translucent background is preserved.
-        context.clear(dirtyRect)
+        // (ccx: as a copied colour; `clear` goes through a compositing path that took longer than the text)
+        context.saveGState()
+        context.setBlendMode(.copy)
+        context.setFillColor(gray: 0, alpha: 0)
+        context.fill(dirtyRect)
+        context.restoreGState()
         #endif
 
         for row in firstRow...lastRow {
