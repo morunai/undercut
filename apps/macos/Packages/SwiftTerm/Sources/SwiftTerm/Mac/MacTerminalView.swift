@@ -3311,9 +3311,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             queueMetalDisplay()
             return
         }
-        if caretView.superview == nil {
-            addSubview(caretView)
-        }
+        // Settled with the next drawing (updateCaretVisibility), not here: a program hides the caret and shows it again
+        // with every screen it draws.
+        queuePendingDisplay()
     }
 
     open func hideCursor(source: Terminal) {
@@ -3321,7 +3321,14 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             queueMetalDisplay()
             return
         }
-        caretView.removeFromSuperview()
+        queuePendingDisplay()
+    }
+
+    /// The caret's view stays in place and is only hidden: adding or removing a view makes AppKit lay out everything
+    /// around the terminal, which for a window of SwiftUI views took longer than drawing the text.
+    func updateCaretVisibility(_ shown: Bool) {
+        if caretView.superview !== self { addSubview(caretView) }
+        if caretView.isHidden == shown { caretView.isHidden = !shown }
     }
     
     open func cursorStyleChanged (source: Terminal, newStyle: CursorStyle) {

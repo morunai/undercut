@@ -64,5 +64,8 @@
 18. Hyperlinks (OSC 8): the address is read as UTF-8 and may contain `;`; printing a link again reuses its payload
    (`hyperlinkAtoms`); payloads out of both buffers are released from time to time (`payloadLimit`) and their codes used
    again (`TinyAtom.lookup`; upstream runs out after 65 534 links). Tests: `CcxMacTests/TerminalLinkTests.swift`.
+19. The caret's view stays in the terminal and is hidden or shown once per drawing (`updateCaretVisibility`; upstream:
+   removed and added with every `CSI ? 25 l` / `h`, which made AppKit lay out the whole window with each screen a
+   program draws). Tests: `CcxMacTests/TerminalCaretTests.swift`.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–18, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–19, rebuild.

@@ -2441,6 +2441,13 @@ extension TerminalView {
         let buffer = terminal.displayBuffer
         let vy = buffer.yBase + buffer.y
         
+        #if os(macOS)
+        let inView = vy < buffer.yDisp + buffer.rows
+        if metalView == nil {
+            updateCaretVisibility(inView && (!terminal.cursorHidden || isComposingText))
+        }
+        if !inView { return }
+        #else
         if vy >= buffer.yDisp + buffer.rows {
             caretView.removeFromSuperview()
             return
@@ -2449,6 +2456,7 @@ extension TerminalView {
         } else if terminal.cursorHidden == true && caretView.superview == self && !isComposingText {
             caretView.removeFromSuperview()
         }
+        #endif
         let doublePosition = buffer.lines [vy].renderMode == .single ? 1.0 : 2.0
         #if os(iOS) || os(visionOS)
         let offset = (cellDimension.height * (CGFloat(buffer.y+(buffer.yBase))))
