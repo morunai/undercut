@@ -24,9 +24,10 @@
 # measuring cold-start latency; see README.md ("Latency").
 
 # The same in one process, where macOS has perl. The rest of this file is what
-# runs without it.
+# runs without it, and on Linux, whose system calls have other numbers (dyld is
+# on every Mac and nowhere else).
 relay=${0%/*}/ccx-relay
-if [ -r "$relay" ] && [ -x /usr/bin/perl ]; then
+if [ -r "$relay" ] && [ -x /usr/bin/perl ] && [ -e /usr/lib/dyld ]; then
   PERL_BADLANG=0 exec /usr/bin/perl -t "$relay" "$@"
 fi
 

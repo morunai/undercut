@@ -20,7 +20,7 @@
 
 # The same in one process (see ccx-hook).
 relay=${0%/*}/ccx-relay
-if [ -r "$relay" ] && [ -x /usr/bin/perl ]; then
+if [ -r "$relay" ] && [ -x /usr/bin/perl ] && [ -e /usr/lib/dyld ]; then
   PERL_BADLANG=0 exec /usr/bin/perl -t "$relay" --statusline "$@"
 fi
 

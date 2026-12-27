@@ -11,6 +11,7 @@ import {
   mockDaemon,
   must,
   rawDaemon,
+  RELAYS,
   run,
   runners,
   slowReader,
@@ -328,7 +329,7 @@ test("ccx-hook runs directly via its shebang", async () => {
   expect(daemon.requests.length).toBe(n + 1);
 });
 
-test("ccx-relay takes neither perl options nor layers from the environment, and says nothing about an unknown locale", async () => {
+test.skipIf(!RELAYS)("ccx-relay takes neither perl options nor layers from the environment, and says nothing about an unknown locale", async () => {
   const e = env({ PERL5OPT: "-MNo::Such::Module", PERL_UNICODE: "SDA", LC_ALL: "xx_XX.UTF-8" });
   const body = `{"text":"${"héllo ".repeat(200)}"}`;
   const n = daemon.requests.length;

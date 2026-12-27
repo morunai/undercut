@@ -214,12 +214,16 @@ const ALONE = mkdtempSync(join(tmpdir(), "ccx-hooks-alone-"));
 for (const name of ["ccx-hook", "ccx-statusline"]) copyFileSync(join(BIN, name), join(ALONE, name));
 process.on("exit", () => rmSync(ALONE, { recursive: true, force: true }));
 
+/** `ccx-relay` is for macOS; elsewhere the scripts do without it. */
+export const RELAYS = process.platform === "darwin";
+
 /** Every way `ccx-hook` / `ccx-statusline` is run: with sh and curl, through ccx-relay, and ccx-relay directly. */
 export function runners(name: "ccx-hook" | "ccx-statusline"): { what: string; curl: boolean; argv: string[] }[] {
   const out = SHELLS.flatMap((sh) => [
     { what: `${name} under ${sh}, curl`, curl: true, argv: [sh, join(ALONE, name)] },
-    { what: `${name} under ${sh}`, curl: false, argv: [sh, join(BIN, name)] },
+    { what: `${name} under ${sh}`, curl: !RELAYS, argv: [sh, join(BIN, name)] },
   ]);
+  if (!RELAYS) return out;
   const direct = ["/usr/bin/perl", "-t", RELAY, ...(name === "ccx-statusline" ? ["--statusline"] : [])];
   return [...out, { what: "ccx-relay", curl: false, argv: direct }];
 }

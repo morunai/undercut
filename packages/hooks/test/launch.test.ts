@@ -20,7 +20,7 @@ import {
   renderLaunchSettings,
   resolveOptions,
 } from "../src/installer";
-import { BIN, basePath, mockDaemon, must, run, SHELLS, tempHome } from "./helpers";
+import { BIN, basePath, mockDaemon, must, RELAYS, run, SHELLS, tempHome } from "./helpers";
 
 const HOOK = join(BIN, "ccx-hook");
 const PERMISSION_HOOK = join(BIN, "ccx-permission-hook");
@@ -130,7 +130,7 @@ describe("renderLaunchSettings", () => {
     expect(launchSettingsPath("/h")).toBe(`/h/${LAUNCH_SETTINGS_FILE}`);
   });
 
-  test("with perl the hooks and the statusline start ccx-relay at once; the permission hook stays a script", async () => {
+  test.skipIf(!RELAYS)("with perl the hooks and the statusline start ccx-relay at once; the permission hook stays a script", async () => {
     const perl = { ...opts, perl: "/usr/bin/perl" };
     const relay = `[ ! -r ${BIN}/ccx-relay ] || PERL_BADLANG=0 exec /usr/bin/perl -t ${BIN}/ccx-relay`;
     expect(launchHookCommand(perl, "Stop")).toBe(`${relay} Stop ${LAUNCH_HOOK_ARG}`);
@@ -149,7 +149,7 @@ describe("renderLaunchSettings", () => {
     }
   });
 
-  test("a claude that knows `args` starts ccx-relay without a shell, also from a path with a space", async () => {
+  test.skipIf(!RELAYS)("a claude that knows `args` starts ccx-relay without a shell, also from a path with a space", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ccx hooks "));
     try {
       ensureHookScripts(dir);

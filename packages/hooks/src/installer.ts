@@ -164,9 +164,9 @@ export function defaultShell(): string | null {
   return existsSync("/bin/dash") ? "/bin/dash" : null;
 }
 
-/** What runs `ccx-relay`, where macOS still has it. */
+/** What runs `ccx-relay`, where macOS still has it. Not on Linux: the numbers of its system calls are those of macOS. */
 export function defaultPerl(): string | null {
-  return existsSync("/usr/bin/perl") ? "/usr/bin/perl" : null;
+  return process.platform === "darwin" && existsSync("/usr/bin/perl") ? "/usr/bin/perl" : null;
 }
 
 export function resolveOptions(partial: Partial<Options> & { settingsPath?: string }): Options {
