@@ -146,8 +146,10 @@ struct FadeIn: ViewModifier {
     init(isOn: Bool) { _isOn = State(initialValue: isOn) }
 
     func body(content: Content) -> some View {
-        content.overlay {
-            if isOn { Sheet().allowsHitTesting(false).accessibilityHidden(true) }
+        if isOn {
+            content.overlay { Sheet().allowsHitTesting(false).accessibilityHidden(true) }
+        } else {
+            content
         }
     }
 
