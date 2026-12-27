@@ -422,13 +422,27 @@ private struct ChatQueue: View {
 private extension ChatRowBox {
     /// About how high it is at least, at the 14 pt design size. Not measured: that is what takes the time.
     var leastHeight: CGFloat {
-        let text: String? = switch item {
-        case .assistant(let m): m.text
+        switch item {
+        case .assistant(let m): 24 + CGFloat(Self.leastLines(m.text ?? "")) * 22
         // A long one shows its start only.
-        case .user(let m): m.text.map { String($0.prefix(800)) }
-        default: nil
+        case .user(let m): 24 + CGFloat((m.text?.prefix(800).utf8.count ?? 0) / 130) * 22
+        default: 24
         }
-        return 24 + CGFloat((text?.utf8.count ?? 0) / 130) * 22
+    }
+
+    /// The lines Markdown keeps (of a list, a table, code) and those a paragraph runs over.
+    private static func leastLines(_ text: String) -> Int {
+        var lines = 0, prose = 0, inCode = false
+        for line in text.utf8.split(separator: UInt8(ascii: "\n")) {
+            if line.starts(with: "```".utf8) {
+                inCode.toggle()
+            } else if inCode || line.first.map("-*#|".utf8.contains) == true {
+                lines += 1
+            } else {
+                prose += line.count
+            }
+        }
+        return lines + prose / 130
     }
 }
 
