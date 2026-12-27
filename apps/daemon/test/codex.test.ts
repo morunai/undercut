@@ -134,8 +134,10 @@ test("its chat, prompts and Stop over the API, and what an installed app offers 
   await waitUntil(async () => (await chat()).at(-1) === "[Request interrupted by user]");
   expect((await chat()).slice(2, 4)).toEqual(["slow one", "two"]);
   // Typed there: only a command, and text that is not to be sent.
-  await api("POST", `${path}/prompt`, { text: "/compact", asCommand: true });
-  await waitUntil(async () => (await screen(thread.id)).includes("fake-codex got: /compact"));
+  const typed = await api("POST", `${path}/prompt`, { text: "/compact", asCommand: true });
+  expect({ typed, screen: await screen(thread.id) }).toMatchObject({ typed: { delivery: "submitted" } });
+  await waitUntil(async () => (await screen(thread.id)).includes("fake-codex got: /compact")).catch(() => {});
+  expect(await screen(thread.id)).toContain("fake-codex got: /compact");
 
   await expect(daemon.threads.chooseModel(thread.id, {})).rejects.toThrow("choose the model in its terminal");
   const refused = await api<{ error: { message: string } }>("POST", `${path}/trust`);
