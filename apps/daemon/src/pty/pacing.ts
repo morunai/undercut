@@ -8,6 +8,10 @@
  *
  * - Coalescing: the first chunk after a quiet moment goes out at once (keystroke echo is never delayed); chunks
  *   arriving within COALESCE_MS of a send are joined into one frame.
+ * - Whole redraws: tmux hides and shows the cursor in a write of its own some 200 µs after a redraw, and macOS hands over
+ *   at most FULL_READ bytes of a terminal per read, some 50 µs apart. Sent as they come, a step of the wheel was drawn
+ *   twice: 1024 bytes of it at once, the rest COALESCE_MS later. So output that begins with REDRAW bytes or more (no
+ *   echo of a key) waits for the read that ends the write, and SETTLE_MS more.
  * - Flood pacing: more than FLOOD_CHUNKS chunks within FLOOD_WINDOW_MS suspend the tty's output (`tcflow(TCOOFF)`,
  *   as Ctrl-S would, but out of band) for STOP_MS. tmux's writes then back up, it notices the client can't keep up
  *   and skips redraws until the next frame: the producer finishes as fast as without a client. Typed input resumes
@@ -19,6 +23,12 @@
  */
 
 export const COALESCE_MS = 4;
+/** What one read of a macOS pty returns at most: a chunk of this size is probably not the end of a write. */
+export const FULL_READ = 1024;
+/** Output that begins with less goes out at once: the echo of a key takes some ten bytes. */
+export const REDRAW = 256;
+/** How long the end of a redraw waits for the cursor. */
+export const SETTLE_MS = 1;
 /** A frame is sent without waiting once this much is pending. */
 export const MAX_FRAME = 256 * 1024;
 export const FLOOD_WINDOW_MS = 16;
@@ -49,6 +59,8 @@ export class OutputPacer {
   private pendingBytes = 0;
   private lastSent = Number.NEGATIVE_INFINITY;
   private flushTimer: unknown;
+  /** `pending` began with a redraw after a quiet moment: `open` until a read that is not full ends that write. */
+  private redraw: "open" | "ended" | undefined;
   private windowStart = Number.NEGATIVE_INFINITY;
   private windowChunks = 0;
   private resumeTimer: unknown;
@@ -86,10 +98,14 @@ export class OutputPacer {
     if (this.closed) return;
     const now = this.clock.now();
     this.pace(now);
+    const full = chunk.length % FULL_READ === 0;
     if (this.pending.length === 0 && now - this.lastSent >= COALESCE_MS) {
-      this.lastSent = now;
-      this.send(chunk);
-      return;
+      if (chunk.length < REDRAW) {
+        this.lastSent = now;
+        this.send(chunk);
+        return;
+      }
+      this.redraw = "open";
     }
     // Copied: the reader may reuse its buffer once the callback returns.
     this.pending.push(chunk.slice());
@@ -98,7 +114,17 @@ export class OutputPacer {
       this.flush();
       return;
     }
-    this.flushTimer ??= this.clock.setTimeout(() => this.flush(), Math.max(0, COALESCE_MS - (now - this.lastSent)));
+    if (this.redraw === "open" && !full) {
+      this.redraw = "ended";
+      this.flushIn(SETTLE_MS);
+    } else if (this.flushTimer === undefined) {
+      this.flushIn(this.redraw ? COALESCE_MS : Math.max(0, COALESCE_MS - (now - this.lastSent)));
+    }
+  }
+
+  private flushIn(ms: number): void {
+    if (this.flushTimer !== undefined) this.clock.clearTimeout(this.flushTimer);
+    this.flushTimer = this.clock.setTimeout(() => this.flush(), ms);
   }
 
   /** The user typed: output flows again at once (the echo must not wait for the pacing frame), unless held. */
@@ -120,6 +146,7 @@ export class OutputPacer {
   }
 
   private flush(): void {
+    this.redraw = undefined;
     if (this.flushTimer !== undefined) {
       this.clock.clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
