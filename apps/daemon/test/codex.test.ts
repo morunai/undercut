@@ -57,7 +57,9 @@ async function api<T>(method: string, path: string, body?: unknown): Promise<T &
 }
 const create = (body: object) =>
   api<CreateThreadResponse & { error?: { message: string } }>("POST", "/v1/threads", { repoPath: folder, ...body });
-const screen = async (id: string) => (await tmux.capture(id, { scrollback: 50 })).replace(/\n/g, "");
+/** Without spaces: one at the end of a row is lost, and where rows end depends on how long the folder's name is. */
+const unspaced = (text: string) => text.replace(/\s/g, "");
+const screen = async (id: string) => unspaced(await tmux.capture(id, { scrollback: 50 }));
 const serverPid = (id: string) => Number(readFileSync(`${codexSocket(ccxHome, id)}.pid`, "utf8"));
 const alive = (pid: number) => spawnSync("kill", ["-0", String(pid)]).status === 0;
 
@@ -79,10 +81,10 @@ test("a Codex thread opens in its folder with its prompt, is Codex's in the stat
   expect(made.httpStatus).toBe(201);
   const { thread } = made;
   expect(thread.agent).toBe("codex");
-  await waitUntil(async () => (await screen(thread.id)).includes("fake-codex thread"), 10_000);
+  await waitUntil(async () => (await screen(thread.id)).includes(unspaced("fake-codex thread")), 10_000);
   const shown = await screen(thread.id);
-  expect(shown).toContain(`"-C","${folder}","--","fix the login"]`);
-  expect(shown).toContain(`fake-codex thread: ${thread.id} cwd: ${folder}`);
+  expect(shown).toContain(unspaced(`"-C","${folder}","--","fix the login"]`));
+  expect(shown).toContain(unspaced(`fake-codex thread: ${thread.id} cwd: ${folder}`));
   const agents = await api<ListAgentsResponse>("GET", "/v1/agents");
   expect(agents.agents.find((a) => a.id === "codex")).toMatchObject({ ready: true, version: "0.177.4" });
 
@@ -98,7 +100,7 @@ test("a Codex thread opens in its folder with its prompt, is Codex's in the stat
 
 test("its terminal ends: the server goes too, and opening the thread starts both again", async () => {
   const { thread } = await create({ agent: "codex" });
-  await waitUntil(async () => (await screen(thread.id)).includes("fake-codex thread"), 10_000);
+  await waitUntil(async () => (await screen(thread.id)).includes(unspaced("fake-codex thread")), 10_000);
   const pid = serverPid(thread.id);
   await tmux.sendKeys(thread.id, ["C-d"]);
   await waitUntil(() => !alive(pid));
@@ -106,7 +108,7 @@ test("its terminal ends: the server goes too, and opening the thread starts both
     (await api<StateSnapshot>("GET", "/v1/state")).threads.find((t) => t.id === thread.id) as Thread;
   await waitUntil(async () => (await now()).status === "exited");
   expect((await api("POST", `/v1/threads/${thread.id}/open`)).httpStatus).toBe(200);
-  await waitUntil(async () => (await screen(thread.id)).includes("fake-codex thread"), 10_000);
+  await waitUntil(async () => (await screen(thread.id)).includes(unspaced("fake-codex thread")), 10_000);
   expect(serverPid(thread.id)).not.toBe(pid);
   expect((await now()).agent).toBe("codex");
   await api("DELETE", `/v1/threads/${thread.id}`);
@@ -136,8 +138,8 @@ test("its chat, prompts and Stop over the API, and what an installed app offers 
   // Typed there: only a command, and text that is not to be sent.
   const typed = await api("POST", `${path}/prompt`, { text: "/compact", asCommand: true });
   expect({ typed, screen: await screen(thread.id) }).toMatchObject({ typed: { delivery: "submitted" } });
-  await waitUntil(async () => (await screen(thread.id)).includes("fake-codex got: /compact")).catch(() => {});
-  expect(await screen(thread.id)).toContain("fake-codex got: /compact");
+  await waitUntil(async () => (await screen(thread.id)).includes(unspaced("fake-codex got: /compact"))).catch(() => {});
+  expect(await screen(thread.id)).toContain(unspaced("fake-codex got: /compact"));
 
   await expect(daemon.threads.chooseModel(thread.id, {})).rejects.toThrow("choose the model in its terminal");
   const refused = await api<{ error: { message: string } }>("POST", `${path}/trust`);
@@ -153,7 +155,7 @@ test("its chat, prompts and Stop over the API, and what an installed app offers 
   // Its id is Codex's to choose.
   expect(fork.thread.pendingSessionId).toBeUndefined();
   await waitUntil(
-    async () => (await screen(fork.thread.id)).includes(`"fork","${source}","--","the other way"]`),
+    async () => (await screen(fork.thread.id)).includes(unspaced(`"fork","${source}","--","the other way"]`)),
     10_000,
   );
   await api("DELETE", `/v1/threads/${fork.thread.id}`);
@@ -167,7 +169,7 @@ test("without `agent`, and with `claude`, a thread is Claude's as ever", async (
   for (const body of [{}, { agent: "claude" }]) {
     const { thread } = await create(body);
     expect(thread.agent).toBeUndefined();
-    await waitUntil(async () => (await screen(thread.id)).includes("fake-claude args"));
+    await waitUntil(async () => (await screen(thread.id)).includes(unspaced("fake-claude args")));
     await api("DELETE", `/v1/threads/${thread.id}`);
   }
 });
