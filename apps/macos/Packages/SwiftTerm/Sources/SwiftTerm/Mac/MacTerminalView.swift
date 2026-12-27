@@ -208,6 +208,8 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     var debug: TerminalDebugView?
     var pendingDisplay: Bool = false
     var textBlinkVisible = true
+    /// Whether the line in each screen row had blinking text when it was last looked at.
+    var blinkLines: [(line: BufferLine, generation: UInt64, blinks: Bool)?] = []
     var textBlinkTimer: Timer?
     var textBlinkObservers: [(NotificationCenter, NSObjectProtocol)] = []
     var textBlinkApplicationActive = true
@@ -318,6 +320,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     var transparent = TTColor.transparent ()
     /// The rows as last laid out (RowPictures.swift).
     let rowPictures = RowPictures()
+    let rowLayers = RowLayers()
+    /// Rows are layers of their own (`Mac/RowLayers.swift`). Off: the view always draws them itself.
+    public var drawsRowsInLayers = true
     /// Counts changes of the fonts and colours that pictures were laid out with.
     var renderGeneration = 0
     var isBigSur = true
@@ -508,7 +513,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// view has drawn its first frame so the hierarchy is never empty.
     private func insertMetalView(_ newView: MTKView, replacing oldView: MTKView?) {
         if let caretView = caretView {
-            addSubview(newView, positioned: .below, relativeTo: caretView)
+            addSubview(newView, positioned: .below, relativeTo: scroller)
             caretView.disableAnimations()
             caretView.isHidden = true
         } else if let oldView = oldView {
@@ -600,7 +605,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // Nothing is drawn meanwhile: no pictures to keep.
-        if window == nil { rowPictures.clear() }
+        if window == nil {
+            rowPictures.clear()
+            rowLayers.remove()
+        }
+        caretView.updateScale()
         startWindowMouseMovedFallback()
         updateTextBlinkLifecycle()
 #if canImport(MetalKit)
@@ -611,6 +620,11 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 #endif
     }
     
+    open override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        caretView?.updateScale()
+    }
+
     func startDisplayUpdates ()
     {
         // Not used on Mac
@@ -1863,9 +1877,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// (e.g. dictation hypotheses or IME composition) at the current cursor position.
     private func updateMarkedTextOverlay() {
         guard let markedTextStorage, markedTextStorage.length > 0 else {
-            guard markedTextOverlay != nil else { return }
-            markedTextOverlay?.removeFromSuperview()
-            markedTextOverlay = nil
+            guard let overlay = markedTextOverlay, !overlay.isHidden else { return }
+            // It stays for the next word (Telex composes each one): coming and going, it had the window laid out.
+            overlay.isHidden = true
             // The caret goes back to the terminal's cursor.
             updateCursorPosition()
             return
@@ -1875,9 +1889,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     }
 
     /// The composed text at the terminal's cursor, and the caret where the input method has its insertion point
-    /// inside that text. Called by `updateCursorPosition`, with the caret at the terminal's cursor.
-    func layoutMarkedText() {
-        guard let markedTextStorage, markedTextStorage.length > 0 else { return }
+    /// inside that text. Called by `updateCursorPosition`; `cursor` is where the terminal's own caret goes. false: no
+    /// text is being composed.
+    func layoutMarkedText(at cursor: CGRect) -> Bool {
+        guard let markedTextStorage, markedTextStorage.length > 0 else { return false }
 
         let overlay: DictationOverlayTextView
         if let existing = markedTextOverlay {
@@ -1895,7 +1910,8 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             markedTextOverlay = tv
             overlay = tv
         }
-        if overlay.superview !== self { addSubview(overlay, positioned: .above, relativeTo: nil) }
+        if subviews.last !== overlay { addSubview(overlay, positioned: .above, relativeTo: nil) }
+        if overlay.isHidden { overlay.isHidden = false }
 
         // Match the terminal's effective background so the overlay blends in
         // with whatever the rest of the view is rendering. `nativeBackgroundColor`
@@ -1937,7 +1953,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         let rightInset: CGFloat = 4
         let overlayX = horizontalInset
         let overlayWidth = max(cellDimension.width, bounds.width - horizontalInset - rightInset)
-        let caretX = max(horizontalInset, caretView.frame.origin.x)
+        let caretX = max(horizontalInset, cursor.minX)
         let exclusionWidth = max(0, caretX - overlayX)
 
         if let container = overlay.textContainer {
@@ -1951,29 +1967,27 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         overlay.layoutManager?.ensureLayout(for: overlay.textContainer!)
         let overlayHeight = overlay.layoutManager?.usedRect(for: overlay.textContainer!).height ?? lineHeight
 
-        overlay.frame = NSRect(
+        let overlayFrame = NSRect(
             x: overlayX,
-            y: caretView.frame.maxY - overlayHeight,
+            y: cursor.maxY - overlayHeight,
             width: overlayWidth,
             height: overlayHeight
         )
+        if overlay.frame != overlayFrame { overlay.frame = overlayFrame }
 
         // The caret after the composed text (or inside it, where the input method says), above the overlay; also when
         // the program hides the terminal's own caret and draws one, which the overlay covers.
         guard let caret = markedTextRect(at: markedSelectedRange.location == NSNotFound ? display.length : markedSelectedRange.location)
-        else { return }
+        else { return false }
+        caretView.isRaised = true
         caretView.frame = caret
         caretView.setText(ch: CharData.Null)
-        // Only when it is not there yet: adding it again would restart its blink.
-        let order = subviews
-        if let o = order.firstIndex(of: overlay), (order.firstIndex(of: caretView) ?? -1) < o {
-            addSubview(caretView, positioned: .above, relativeTo: overlay)
-        }
+        return true
     }
 
     /// The cell of a character of the composed text (its end: the cell after it) in this view.
     private func markedTextRect(at location: Int) -> CGRect? {
-        guard let overlay = markedTextOverlay, let layout = overlay.layoutManager, let container = overlay.textContainer,
+        guard let overlay = markedTextOverlay, !overlay.isHidden, let layout = overlay.layoutManager, let container = overlay.textContainer,
               let length = overlay.textStorage?.length, length > 0 else { return nil }
         let location = location == NSNotFound ? 0 : min(max(0, location), length)
         let after = location == length
@@ -3311,7 +3325,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             queueMetalDisplay()
             return
         }
-        // Settled with the next drawing (updateCaretVisibility), not here: a program hides the caret and shows it again
+        // Settled with the next drawing (updateCursorPosition), not here: a program hides the caret and shows it again
         // with every screen it draws.
         queuePendingDisplay()
     }
@@ -3324,12 +3338,6 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         queuePendingDisplay()
     }
 
-    /// The caret's view stays in place and is only hidden: adding or removing a view makes AppKit lay out everything
-    /// around the terminal, which for a window of SwiftUI views took longer than drawing the text.
-    func updateCaretVisibility(_ shown: Bool) {
-        if caretView.superview !== self { addSubview(caretView) }
-        if caretView.isHidden == shown { caretView.isHidden = !shown }
-    }
     
     open func cursorStyleChanged (source: Terminal, newStyle: CursorStyle) {
         caretView.style = newStyle

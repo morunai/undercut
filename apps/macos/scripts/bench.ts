@@ -14,24 +14,25 @@
  *
  * Exits with 1 when a scenario goes over its limit, or got clearly worse than the results in `--compare`.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-type Result = { name: string; cpu: number; layouts: number; dropped: number; worst: number; memory: number };
-type Limit = Partial<Record<"cpu" | "layouts" | "dropped" | "worst", number>>;
+type Result = { name: string; cpu: number; all?: number; layouts: number; dropped: number; worst: number; memory: number };
+type Limit = Partial<Record<"cpu" | "layouts" | "dropped" | "worst" | "memory", number>>;
 
 /** Layouts are the same on every Mac, so their limits are tight; CPU and refreshes only catch what is far off. */
 const LIMITS: Record<string, Limit> = {
   idle: { cpu: 8, layouts: 5 },
   "8 threads working": { cpu: 15, layouts: 10 },
-  "scroll a program": { cpu: 70, layouts: 15, dropped: 10 },
-  "scroll, 8 threads working": { cpu: 75, layouts: 20, dropped: 10 },
-  "scroll a program, after use": { cpu: 70, layouts: 15, dropped: 10 },
-  "scroll a shell's history": { cpu: 70, layouts: 20, dropped: 10 },
-  "a program that keeps printing": { cpu: 40, layouts: 10, dropped: 5 },
-  typing: { cpu: 40, layouts: 15, dropped: 5 },
+  // Drawn as one picture by the GPU, a terminal costs about 120 MB more.
+  "scroll a program": { cpu: 60, layouts: 5, dropped: 10, memory: 150 },
+  "scroll, 8 threads working": { cpu: 65, layouts: 10, dropped: 10 },
+  "scroll a program, after use": { cpu: 60, layouts: 5, dropped: 10 },
+  "scroll a shell's history": { cpu: 60, layouts: 5, dropped: 10 },
+  "a program that keeps printing": { cpu: 25, layouts: 5, dropped: 5 },
+  typing: { cpu: 25, layouts: 5, dropped: 5 },
   "scroll the sidebar": { cpu: 80, dropped: 15 },
   "scroll a chat": { cpu: 85, dropped: 20 },
   "switch tabs": { cpu: 90, worst: 150 },
@@ -95,6 +96,8 @@ async function until<T>(what: string, get: () => T | Promise<T>, ms = 30_000): P
   throw new Error(`waited too long for ${what}`);
 }
 
+const running = (p: ChildProcess) => p.exitCode === null && p.signalCode === null;
+
 function standIns(): void {
   mkdirSync(join(home, "bin"), { recursive: true });
   mkdirSync(repo, { recursive: true });
@@ -154,11 +157,14 @@ async function bench(): Promise<Result[]> {
       CCX_AUTOMATION_SIZE: "1440x880",
     },
   });
+  const samplers = new Map<string, ChildProcess>();
   if (samples) mkdirSync(samples, { recursive: true });
   child.stdout.on("data", (d) => {
     log += d;
     const name = samples && /BENCH start (.*)/.exec(String(d))?.[1];
-    if (name) spawn("sample", [String(child.pid), "1", "-file", join(samples, `${name.replace(/\W+/g, "-")}.txt`)], { stdio: "ignore" });
+    if (!name) return;
+    const file = join(samples, `${name.replace(/\W+/g, "-")}.txt`);
+    samplers.set(file, spawn("sample", [String(child.pid), "1", "-file", file], { stdio: "ignore" }));
   });
   child.stderr.on("data", (d) => (log += d));
   const pid = child.pid as number;
@@ -212,7 +218,11 @@ async function bench(): Promise<Result[]> {
     await until("the scenarios", () => /BENCH (done|failed)/.test(log) || child.exitCode !== null, 120_000);
     send(pid, `picture:${join(tmpdir(), "ccx-bench.png")}`);
     await sleep(500);
+    // `sample` needs the app until it has written its file, and can hang for good: it is not left behind.
+    for (const end = Date.now() + 20_000; Date.now() < end && [...samplers.values()].some(running); ) await sleep(200);
   } finally {
+    for (const s of samplers.values()) if (running(s)) s.kill("SIGKILL");
+    for (const file of samplers.keys()) if (!existsSync(file)) console.error(`no profile: ${file}`);
     child.kill();
     await sleep(500);
     spawnSync(isolated, ["--clean", state], { env, stdio: "ignore" });
@@ -232,7 +242,7 @@ for (const name of Object.keys(LIMITS))
   if (!results.some((r) => r.name === name) && !only && !(quick && name.endsWith("after use"))) problems.push(`${name}: did not run`);
 
 const cell = (v: unknown, n: number) => String(v).padStart(n);
-console.log(`${"".padEnd(32)}${cell("cpu %", 8)}${cell("layouts/s", 11)}${cell("dropped %", 11)}${cell("worst ms", 10)}${cell("MB", 6)}`);
+console.log(`${"".padEnd(32)}${cell("cpu %", 8)}${cell("all %", 8)}${cell("layouts/s", 11)}${cell("dropped %", 11)}${cell("worst ms", 10)}${cell("MB", 6)}`);
 for (const r of results) {
   const over = Object.entries(LIMITS[r.name] ?? {}).filter(([k, max]) => r[k as keyof Limit] > max);
   for (const [k, max] of over) problems.push(`${r.name}: ${k} ${r[k as keyof Limit]}, the limit is ${max}`);
@@ -240,7 +250,7 @@ for (const r of results) {
   if (was && r.cpu > was.cpu * 1.3 + 3) problems.push(`${r.name}: cpu ${r.cpu}, was ${was.cpu}`);
   if (was && r.layouts > was.layouts * 1.5 + 5) problems.push(`${r.name}: layouts ${r.layouts}, was ${was.layouts}`);
   console.log(
-    `${r.name.padEnd(32)}${cell(r.cpu, 8)}${cell(r.layouts, 11)}${cell(r.dropped, 11)}${cell(r.worst, 10)}${cell(r.memory, 6)}${over.length ? "  <" : ""}`,
+    `${r.name.padEnd(32)}${cell(r.cpu, 8)}${cell(r.all ?? "", 8)}${cell(r.layouts, 11)}${cell(r.dropped, 11)}${cell(r.worst, 10)}${cell(r.memory, 6)}${over.length ? "  <" : ""}`,
   );
 }
 if (save) writeFileSync(save, `${JSON.stringify(results, null, 2)}\n`);
