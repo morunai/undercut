@@ -20,14 +20,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 type Result = { name: string; cpu: number; layouts: number; dropped: number; worst: number; memory: number; work?: number; wakeups?: number };
-type Limit = Partial<Record<"cpu" | "layouts" | "dropped" | "worst", number>>;
+type Limit = Partial<Record<"cpu" | "layouts" | "dropped" | "worst" | "work", number>>;
 
-/** Layouts are the same on every Mac, so their limits are tight; CPU and refreshes only catch what is far off. */
+/** Layouts are the same on every Mac, so their limits are tight; instructions nearly so. CPU and refreshes only catch what is far off. */
 const LIMITS: Record<string, Limit> = {
   idle: { cpu: 8, layouts: 5 },
   "8 threads working": { cpu: 15, layouts: 10 },
   "idle after a turn": { cpu: 5, layouts: 5 },
-  "a burst of updates": { cpu: 60, dropped: 10 },
+  "a burst of updates": { cpu: 60, work: 1200 },
   "scroll a program": { cpu: 70, layouts: 15, dropped: 10 },
   "scroll, 8 threads working": { cpu: 75, layouts: 20, dropped: 10 },
   "scroll a program, after use": { cpu: 70, layouts: 15, dropped: 10 },
@@ -239,10 +239,11 @@ for (const name of Object.keys(LIMITS))
 const cell = (v: unknown, n: number) => String(v).padStart(n);
 console.log(`${"".padEnd(32)}${cell("cpu %", 8)}${cell("layouts/s", 11)}${cell("dropped %", 11)}${cell("worst ms", 10)}${cell("MB", 6)}${cell("Minstr/s", 10)}${cell("wakes/s", 9)}`);
 for (const r of results) {
-  const over = Object.entries(LIMITS[r.name] ?? {}).filter(([k, max]) => r[k as keyof Limit] > max);
+  const over = Object.entries(LIMITS[r.name] ?? {}).filter(([k, max]) => (r[k as keyof Limit] ?? 0) > max);
   for (const [k, max] of over) problems.push(`${r.name}: ${k} ${r[k as keyof Limit]}, the limit is ${max}`);
   const was = before.find((b) => b.name === r.name);
   if (was && r.cpu > was.cpu * 1.3 + 3) problems.push(`${r.name}: cpu ${r.cpu}, was ${was.cpu}`);
+  if (was?.work && r.work && r.work > was.work * 1.3 + 10) problems.push(`${r.name}: Minstr/s ${r.work}, was ${was.work}`);
   if (was && r.layouts > was.layouts * 1.5 + 5) problems.push(`${r.name}: layouts ${r.layouts}, was ${was.layouts}`);
   console.log(
     `${r.name.padEnd(32)}${cell(r.cpu, 8)}${cell(r.layouts, 11)}${cell(r.dropped, 11)}${cell(r.worst, 10)}${cell(r.memory, 6)}${cell(r.work ?? "", 10)}${cell(r.wakeups ?? "", 9)}${over.length ? "  <" : ""}`,
