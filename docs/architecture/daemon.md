@@ -67,7 +67,7 @@ apps/daemon/src/
   daemon.ts                 wiring and start-up order (see "Start-up and shutdown")
   cli/                      `ccx` (daemon, project, thread, watch, token, attach, ssh-attach, install)
   testing/                  test helpers (private tmux socket, fake claude, temp dirs)
-packages/hooks              hook scripts (`ccx-hook`), permission hook, statusline relay, installer
+packages/hooks              hook and statusline transport (`ccx-relay`, `ccx-hook`), permission hook, installer
 packages/mcp                stdio MCP server (D33)
 packages/push               APNs sender (0002 D20)
 ```

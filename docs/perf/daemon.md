@@ -279,3 +279,53 @@ promises that are already resolved never lets a request in (`letOthersRun`).
 
 Left alone: agent rows are never pruned and all of them travel in the snapshot, because both apps look up the subagent of an old
 tool call by its id and list finished ones; timers do not slow down without clients, as an idle pass now costs next to nothing.
+
+## Hooks, redraws and start-up, 2026-12-27
+
+Before is commit `c4b0e96`, after is this change, both as the binary `ccxd`, in turns; load average 5 to 20.
+
+**Hooks were the largest cost.** With 8 of 40 threads working (`daemon-scenarios.ts mixed --threads 40`: per thread and second
+two tool hooks, four batches of the reply, three statuslines) the daemon takes 3 to 7 % of a core, depending on how fast macOS
+runs it. The hook processes for the same traffic, 72 a second at 8.3 ms of CPU, come to about 60 % (calculated). Now 40 %, of which 21 are the
+`/bin/sh` that Claude Code starts each of them with. The numbers and what else was tried: packages/hooks/README.md, "Latency".
+
+| `process-cost.ts --runs 80` | Before | After |
+|---|---|---|
+| Hook, as Claude Code runs it: wall p50 / CPU | 12.1 / 8.3 ms | 7.4 / 5.5 ms |
+| `ccxd version`: wall p50 / CPU | 29.8 / 28.8 ms | 10.9 / 9.9 ms |
+| `ccxd mcp` until its tools are listed, once per session: wall p50 / CPU | 44.0 / 54.0 ms | 19.1 / 26.3 ms |
+| Footprint of an idle `ccxd mcp` | 21.6 MB | 19.2 MB |
+| Daemon started until `GET /v1/state` answers, 20 threads | 128 to 137 ms | 116 to 120 ms |
+
+| `daemon-scenarios.ts pty` | Before | After |
+|---|---|---|
+| A typed key until its echo, p50 | 0.24 ms | 0.24 ms |
+| A step of the wheel: frames | 2.0 | 1.0 |
+| A step of the wheel until all of it is there, p50, 40 / 120 per second | 4.5 / 4.4 ms | 2.4 / 2.3 ms |
+| … until its first byte is there | 1.1 / 1.0 ms | 2.4 / 2.3 ms |
+| `cat` of 32 MiB until the prompt is back (`daemon-perf.ts`) | 0.73 / 0.75 s | 0.75 / 0.72 s |
+
+| `daemon-scenarios.ts mixed --threads 40`, six runs before, six after | Before | After |
+|---|---|---|
+| Daemon instructions (M/s) | 92 to 102 | 81 to 89 |
+| Hook answered, p99 | 2.4 to 12.2 ms | 0.7 to 3.5 ms |
+| Health p99 | 2.2 to 9.8 ms | 0.5 to 2.7 ms |
+
+Daemon CPU in percent varies more between two runs of the same binary (2.3 to 7.3) than between the two. After five minutes of
+this the daemon holds 85 MB. Idle with 40 threads is unchanged: 0.4 to 1.1 % in total, 10 programs a minute.
+
+What changed:
+
+1. **One perl process per hook and statusline** instead of a shell, curl, mktemp and cat (`packages/hooks/bin/ccx-relay`).
+2. **A redraw is one frame** (`pty/pacing.ts`). macOS hands over 1024 bytes of a terminal per read; the first went out at once and
+   the rest 4 ms later, so clients drew each step of the wheel twice, the second time with the cursor hidden and shown again.
+3. **Bytecode in the binary** (`scripts/build-daemon-binary.sh`): nothing is parsed at start. The binary grows by 6 MB.
+4. **Requests of hooks** look nothing up for the wall between agents, and a body of known length is read without a stream (10
+   instead of 38 µs).
+
+Tried and dropped: loading the MCP server before the rest of the CLI (0.3 MB less per session); a cache in front of the store
+(a thread is read in 4 µs).
+
+Left: 9 MB of each session's MCP server are the MCP SDK and its schemas. Claude Code can also send hooks over HTTP itself, which
+would save the processes altogether; that needs a check with the real claude (SessionStart, headers from the environment, a
+daemon that is down).
