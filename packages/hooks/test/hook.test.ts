@@ -7,11 +7,13 @@ import {
   basePath,
   blackhole,
   closedPortUrl,
+  fullQueue,
   mockDaemon,
   must,
   rawDaemon,
   run,
-  SHELLS,
+  runners,
+  slowReader,
   TOKEN,
   tempHome,
 } from "./helpers";
@@ -48,11 +50,11 @@ function expectSilent(r: { code: number; stdout: Uint8Array; stderr: Uint8Array 
   expect(r.stderr.length).toBe(0);
 }
 
-for (const sh of SHELLS) {
-  describe(`ccx-hook under ${sh}`, () => {
+for (const { what, curl, argv } of runners("ccx-hook")) {
+  describe(what, () => {
     test("POSTs stdin unchanged with bearer token and thread header", async () => {
       const n = daemon.requests.length;
-      const r = await run([sh, HOOK, "PreToolUse"], { stdin: payload, env: env() });
+      const r = await run([...argv, "PreToolUse"], { stdin: payload, env: env() });
       expectSilent(r);
       expect(daemon.requests.length).toBe(n + 1);
       const req = must(daemon.requests.at(-1));
@@ -66,7 +68,7 @@ for (const sh of SHELLS) {
 
     test("sends the D8 fallbacks: X-Ccx-Tmux-Pane from TMUX_PANE and X-Ccx-Claude-Pid = the parent pid", async () => {
       const n = daemon.requests.length;
-      const r = await run(["/bin/sh", "-c", `exec ${sh} '${HOOK}' SessionStart`], {
+      const r = await run(["/bin/sh", "-c", `exec ${argv.map((a) => `'${a}'`).join(" ")} SessionStart`], {
         stdin: payload,
         env: env({ TMUX: "/private/tmp/tmux-501/ccx,123,0", TMUX_PANE: "%17" }),
       });
@@ -79,7 +81,7 @@ for (const sh of SHELLS) {
       for (const bad of ["%1\r\nX-Evil: 1", "7", "%", "%1a"]) {
         const m = daemon.requests.length;
         const e = env({ TMUX: "/private/tmp/tmux-501/ccx,123,0", TMUX_PANE: bad });
-        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: e }));
+        expectSilent(await run([...argv, "Stop"], { stdin: payload, env: e }));
         expect(daemon.requests.length).toBe(m + 1);
         expect(daemon.requests.at(-1)?.headers["x-ccx-tmux-pane"]).toBeUndefined();
         expect(daemon.requests.at(-1)?.headers["x-evil"]).toBeUndefined();
@@ -96,7 +98,7 @@ for (const sh of SHELLS) {
       ];
       for (const [extra, pane] of cases) {
         const n = daemon.requests.length;
-        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ TMUX_PANE: "%7", ...extra }) }));
+        expectSilent(await run([...argv, "Stop"], { stdin: payload, env: env({ TMUX_PANE: "%7", ...extra }) }));
         expect(daemon.requests.length).toBe(n + 1);
         expect(daemon.requests.at(-1)?.headers["x-ccx-tmux-pane"]).toBe(pane);
       }
@@ -104,7 +106,7 @@ for (const sh of SHELLS) {
 
     test("omits X-Ccx-Thread-Id when CCX_THREAD_ID is unset (plain terminal) but still reports", async () => {
       const n = daemon.requests.length;
-      expectSilent(await run([sh, HOOK, "SessionStart"], { stdin: payload, env: env({ CCX_THREAD_ID: undefined }) }));
+      expectSilent(await run([...argv, "SessionStart"], { stdin: payload, env: env({ CCX_THREAD_ID: undefined }) }));
       expect(daemon.requests.length).toBe(n + 1);
       const req = must(daemon.requests.at(-1));
       expect(req.path).toBe("/v1/hooks/SessionStart");
@@ -113,7 +115,7 @@ for (const sh of SHELLS) {
 
     test("drops a thread id that could inject headers, still reports", async () => {
       const n = daemon.requests.length;
-      expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_THREAD_ID: "t1\r\nX-Evil: 1" }) }));
+      expectSilent(await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_THREAD_ID: "t1\r\nX-Evil: 1" }) }));
       expect(daemon.requests.length).toBe(n + 1);
       expect(daemon.requests.at(-1)?.headers["x-ccx-thread-id"]).toBeUndefined();
       expect(daemon.requests.at(-1)?.headers["x-evil"]).toBeUndefined();
@@ -126,7 +128,7 @@ for (const sh of SHELLS) {
         new TextEncoder().encode("not json\n\n"),
       ]) {
         const n = daemon.requests.length;
-        expectSilent(await run([sh, HOOK, "Notification"], { stdin: body, env: env() }));
+        expectSilent(await run([...argv, "Notification"], { stdin: body, env: env() }));
         expect(daemon.requests.length).toBe(n + 1);
         expect(Array.from(must(daemon.requests.at(-1)).body)).toEqual(Array.from(body));
       }
@@ -135,7 +137,7 @@ for (const sh of SHELLS) {
     test("forwards a large (1 MiB) payload intact", async () => {
       const big = JSON.stringify({ tool_response: "x".repeat(1 << 20) });
       const n = daemon.requests.length;
-      expectSilent(await run([sh, HOOK, "PostToolUse"], { stdin: big, env: env() }));
+      expectSilent(await run([...argv, "PostToolUse"], { stdin: big, env: env() }));
       expect(daemon.requests.length).toBe(n + 1);
       expect(daemon.requests.at(-1)?.body.length).toBe(big.length);
     });
@@ -144,7 +146,7 @@ for (const sh of SHELLS) {
       const raw = await rawDaemon();
       try {
         const big = JSON.stringify({ tool_response: "y".repeat(3 << 19) }); // ~1.5 MiB
-        const r = await run([sh, HOOK, "PostToolUse"], { stdin: big, env: env({ CCX_DAEMON_URL: raw.url }) });
+        const r = await run([...argv, "PostToolUse"], { stdin: big, env: env({ CCX_DAEMON_URL: raw.url }) });
         expectSilent(r);
         expect(raw.got.length).toBe(1);
         expect(raw.got[0]?.head).not.toMatch(/^expect:/im);
@@ -166,12 +168,12 @@ for (const sh of SHELLS) {
         `http://${"127.0.0.1"}:${port}#x`,
       ]) {
         const n = daemon.requests.length;
-        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: url }) }));
+        expectSilent(await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: url }) }));
         expect(daemon.requests.length).toBe(n);
       }
       for (const url of [`http://127.0.0.1:${port}/`, `http://localhost:${port}`]) {
         const n = daemon.requests.length;
-        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: url }) }));
+        expectSilent(await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: url }) }));
         expect(daemon.requests.length).toBe(n + 1);
       }
     });
@@ -180,7 +182,7 @@ for (const sh of SHELLS) {
       const h = tempHome(`${TOKEN}\r\n`);
       try {
         const n = daemon.requests.length;
-        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_HOME: h.dir }) }));
+        expectSilent(await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_HOME: h.dir }) }));
         expect(daemon.requests.at(-1)?.headers.authorization).toBe(`Bearer ${TOKEN}`);
         expect(daemon.requests.length).toBe(n + 1);
       } finally {
@@ -193,7 +195,7 @@ for (const sh of SHELLS) {
         const h = tempHome(tok);
         try {
           const n = daemon.requests.length;
-          expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_HOME: h.dir }) }));
+          expectSilent(await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_HOME: h.dir }) }));
           expect(daemon.requests.length).toBe(n);
         } finally {
           h.cleanup();
@@ -207,7 +209,7 @@ for (const sh of SHELLS) {
         mkdirSync(join(h.dir, ".ccx"));
         writeFileSync(join(h.dir, ".ccx", "token"), TOKEN);
         const n = daemon.requests.length;
-        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_HOME: undefined, HOME: h.dir }) }));
+        expectSilent(await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_HOME: undefined, HOME: h.dir }) }));
         expect(daemon.requests.length).toBe(n + 1);
       } finally {
         h.cleanup();
@@ -225,14 +227,14 @@ for (const sh of SHELLS) {
         ["Statusline"],
         ["Bogus"],
       ]) {
-        expectSilent(await run([sh, HOOK, ...args], { stdin: payload, env: env() }));
+        expectSilent(await run([...argv, ...args], { stdin: payload, env: env() }));
       }
       expect(daemon.requests.length).toBe(n);
     });
 
     test("daemon down (connection refused): silent exit 0, fast", async () => {
       const url = await closedPortUrl();
-      const r = await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: url }) });
+      const r = await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: url }) });
       expectSilent(r);
       expect(r.ms).toBeLessThan(300);
     });
@@ -240,7 +242,7 @@ for (const sh of SHELLS) {
     test("daemon hung (accepts, never answers): silent exit 0 within the 0.5 s budget", async () => {
       const bh = await blackhole();
       try {
-        const r = await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: bh.url }) });
+        const r = await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: bh.url }) });
         expectSilent(r);
         expect(r.ms).toBeLessThan(900);
       } finally {
@@ -248,21 +250,40 @@ for (const sh of SHELLS) {
       }
     });
 
+    test("daemon that reads a large event slowly, or takes no connection: the 0.5 s are for all of it", async () => {
+      const slow = await slowReader();
+      const full = await fullQueue();
+      try {
+        const large = JSON.stringify({ tool_response: "x".repeat(3_900_000) });
+        for (const [url, stdin] of [
+          [slow.url, large],
+          [full.url, payload],
+        ] as const) {
+          const r = await run([...argv, "Stop"], { stdin, env: env({ CCX_DAEMON_URL: url }) });
+          expectSilent(r);
+          expect(r.ms).toBeLessThan(800);
+        }
+      } finally {
+        slow.stop();
+        full.stop();
+      }
+    });
+
     test("daemon returning 500: still silent exit 0", async () => {
       const bad = mockDaemon(500);
       try {
-        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: bad.url }) }));
+        expectSilent(await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: bad.url }) }));
         expect(bad.requests.length).toBe(1);
       } finally {
         bad.stop();
       }
     });
 
-    test("curl not on PATH: silent exit 0", async () => {
-      expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ PATH: "/nonexistent" }) }));
+    test.if(curl)("curl not on PATH: silent exit 0", async () => {
+      expectSilent(await run([...argv, "Stop"], { stdin: payload, env: env({ PATH: "/nonexistent" }) }));
     });
 
-    test("token never appears in curl argv, and ~/.curlrc is ignored", async () => {
+    test.if(curl)("token never appears in curl argv, and ~/.curlrc is ignored", async () => {
       const h = tempHome();
       try {
         const fake = join(h.dir, "fakebin");
@@ -271,11 +292,11 @@ for (const sh of SHELLS) {
         writeFileSync(join(fake, "curl"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argvLog}'\ncat >/dev/null\n`);
         chmodSync(join(fake, "curl"), 0o755);
         expectSilent(
-          await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_HOME: h.dir, PATH: `${fake}:${basePath}` }) }),
+          await run([...argv, "Stop"], { stdin: payload, env: env({ CCX_HOME: h.dir, PATH: `${fake}:${basePath}` }) }),
         );
-        const argv = readFileSync(argvLog, "utf8");
-        expect(argv).not.toContain(TOKEN);
-        expect(argv.split("\n")[0]).toBe("-q"); // -q must be first to disable .curlrc
+        const seen = readFileSync(argvLog, "utf8");
+        expect(seen).not.toContain(TOKEN);
+        expect(seen.split("\n")[0]).toBe("-q"); // -q must be first to disable .curlrc
       } finally {
         h.cleanup();
       }
@@ -283,7 +304,7 @@ for (const sh of SHELLS) {
   });
 }
 
-test("the script's event allowlist is exactly the non-blocking HOOK_REGISTRATIONS, LIVE_TEXT_HOOK and TURN_FAILED_HOOK (ADR 0002 D14)", () => {
+test("the event allowlist of both transports is exactly the non-blocking HOOK_REGISTRATIONS, LIVE_TEXT_HOOK and TURN_FAILED_HOOK (ADR 0002 D14)", () => {
   const text = readFileSync(HOOK, "utf8");
   const block = /case \$event in\n([\s\S]*?)\) ;;\n/.exec(text)?.[1] ?? "";
   const names = block
@@ -291,12 +312,13 @@ test("the script's event allowlist is exactly the non-blocking HOOK_REGISTRATION
     .split("|")
     .map((n) => n.trim())
     .filter(Boolean);
-  expect(names.sort()).toEqual(
-    [...HOOK_REGISTRATIONS, LIVE_TEXT_HOOK, TURN_FAILED_HOOK]
-      .filter((r) => !r.blocking)
-      .map((r) => r.event)
-      .sort(),
-  );
+  const events = [...HOOK_REGISTRATIONS, LIVE_TEXT_HOOK, TURN_FAILED_HOOK]
+    .filter((r) => !r.blocking)
+    .map((r) => r.event)
+    .sort();
+  expect(names.sort()).toEqual(events);
+  const relay = /\$event =~ \/\\A\(\?:([A-Za-z|]*)\)\\z\//.exec(readFileSync(join(BIN, "ccx-relay"), "utf8"))?.[1];
+  expect(relay?.split("|").sort()).toEqual(events);
   expect(HOOK_REGISTRATIONS.filter((r) => r.blocking).map((r) => r.event)).toEqual(["PermissionRequest"]);
 });
 
@@ -304,4 +326,18 @@ test("ccx-hook runs directly via its shebang", async () => {
   const n = daemon.requests.length;
   expectSilent(await run([HOOK, "UserPromptSubmit"], { stdin: payload, env: env() }));
   expect(daemon.requests.length).toBe(n + 1);
+});
+
+test("ccx-relay takes neither perl options nor layers from the environment, and says nothing about an unknown locale", async () => {
+  const e = env({ PERL5OPT: "-MNo::Such::Module", PERL_UNICODE: "SDA", LC_ALL: "xx_XX.UTF-8" });
+  const body = `{"text":"${"héllo ".repeat(200)}"}`;
+  const n = daemon.requests.length;
+  expectSilent(await run([HOOK, "Stop"], { stdin: body, env: e }));
+  expect(daemon.requests.length).toBe(n + 1);
+  expect(new TextDecoder().decode(daemon.requests.at(-1)?.body)).toBe(body);
+});
+
+test("ccx-relay holds up under `use strict`, which it does not load itself", async () => {
+  const r = await run(["/usr/bin/perl", "-t", "-Mstrict", "-c", join(BIN, "ccx-relay")], {});
+  expect(new TextDecoder().decode(r.stderr)).toContain("syntax OK");
 });

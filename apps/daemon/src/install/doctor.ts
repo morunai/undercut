@@ -224,22 +224,29 @@ function installChecks(opts: CcxInstallOptions): DoctorCheck[] {
 /** The hooks of every claude Undercut starts: `$CCX_HOME/launch-settings.json` and the scripts it runs. */
 function launchCheck(ccxHome: string): DoctorCheck {
   const path = launchSettingsPath(ccxHome);
-  let settings: { hooks?: Record<string, { hooks?: { command?: unknown }[] }[]>; statusLine?: { command?: unknown } };
+  type Command = { command?: unknown; args?: unknown };
+  let settings: { hooks?: Record<string, { hooks?: Command[] }[]>; statusLine?: Command };
   try {
     settings = JSON.parse(readFileSync(path, "utf8"));
   } catch {
     return { name: "launch hooks", level: "warn", detail: `${path} not written yet`, fix: "ccx setup" };
   }
-  const commands = [
+  const commands: Command[] = [
     ...Object.values(settings.hooks ?? {}).flatMap((groups) => groups.flatMap((g) => g.hooks ?? [])),
     settings.statusLine ?? {},
-  ].flatMap((h) => (typeof h.command === "string" ? [h.command] : []));
-  // The scripts the commands run: words ending in /ccx-…, bare or single-quoted (shq).
+  ];
+  // The scripts the commands run: the command itself when it has `args` (no shell), else words ending in /ccx-…, bare
+  // or single-quoted (shq).
   const scripts = new Set<string>();
-  for (const command of commands) {
+  for (const { command, args } of commands) {
+    if (typeof command !== "string") continue;
+    if (Array.isArray(args)) {
+      scripts.add(command);
+      continue;
+    }
     for (const m of command.matchAll(/'((?:[^']|'\\'')*)'|(\S+)/g)) {
       const word = m[1] !== undefined ? m[1].replaceAll("'\\''", "'") : (m[2] ?? "");
-      if (/\/ccx-(hook|permission-hook|statusline)$/.test(word)) scripts.add(word);
+      if (/\/ccx-(hook|permission-hook|relay|statusline)$/.test(word)) scripts.add(word);
     }
   }
   const gone = [...scripts].filter((f) => !existsSync(f));

@@ -1,6 +1,6 @@
 # API contract: `packages/hooks` → daemon
 
-What `ccx-hook` and `ccx-statusline` send. The daemon (`apps/daemon`) must accept exactly this.
+What `ccx-hook` and `ccx-statusline` send, also when `ccx-relay` does it for them. The daemon (`apps/daemon`) must accept exactly this.
 Assumed daemon API (SPEC §4.2, §4.4, §4.7): `POST /v1/hooks/:event`, `POST /v1/statusline`,
 bearer token in `$CCX_HOME/token`, default base URL `http://127.0.0.1:47800`, `CCX_HOME` default `~/.ccx`.
 
@@ -12,7 +12,7 @@ bearer token in `$CCX_HOME/token`, default base URL `http://127.0.0.1:47800`, `C
 | `CCX_HOME`         | `$HOME/.ccx`             | Token file `$CCX_HOME/token`; statusline stash `$CCX_HOME/statusline.original.{json,cmd}`. The installer pins `CCX_HOME=...` into the commands only when it is not the default.                                                                                                                                                                                                                                                                             |
 | `CCX_THREAD_ID`    | unset                    | Sent as `X-Ccx-Thread-Id`. Unset for sessions started in a plain terminal.                                                                                                                                                                                                                                                                                                                                                                                  |
 | `TMUX_PANE`        | unset                    | Sent as `X-Ccx-Tmux-Pane` when it is `%<digits>` (thread fallback, ADR 0001 D8).                                                                                                                                                                                                                                                                                                                                                                            |
-| `$PPID`            | —                        | Sent as `X-Ccx-Claude-Pid`: Claude Code runs the hook via `sh -c`, which execs the script, so the parent is claude (D8).                                                                                                                                                                                                                                                                                                                                    |
+| `$PPID`            | —                        | Sent as `X-Ccx-Claude-Pid`: Claude Code runs the hook via `sh -c`, which execs the script, or directly, so the parent is claude (D8).                                                                                                                                                                                                                                                                                                                       |
 | `CCX_LAUNCH_HOOKS` | unset                    | Set to `1` by the daemon for the claude it launches, which also get ccx's hooks through `--settings $CCX_HOME/launch-settings.json` with the trailing argument `--ccx-launch`. With `CCX_LAUNCH_HOOKS=1`, a `ccx-hook` / `ccx-permission-hook` called **without** `--ccx-launch` (the globally installed copy) exits 0 silently and sends nothing, so each event reaches the daemon exactly once (docs/architecture/daemon.md "Hooks for managed threads"). |
 
 ## `POST /v1/hooks/<EventName>`
@@ -43,6 +43,7 @@ Content-Length: <n>
 - The response is ignored entirely (status, body). Respond fast; `204` is fine. Anything slower than
   0.3 s to connect / 0.5 s total is abandoned by the client and the event is lost (fire-and-forget,
   no retries, no queue).
+- `ccx-relay` sends `Connection: close`, and a statusline does not wait for the answer.
 - Requests never go through a proxy (`--noproxy '*'`), and `~/.curlrc` is ignored (`-q`).
 - No `Expect: 100-continue` is ever sent (curl's default for bodies > 1 MiB is disabled), so the daemon does not need
   to implement 100-continue; it just reads `Content-Length` bytes.

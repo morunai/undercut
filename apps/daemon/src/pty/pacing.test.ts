@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
   COALESCE_MS,
   FLOOD_CHUNKS,
+  FULL_READ,
   MAX_FRAME,
   OutputPacer,
   type PacerClock,
+  REDRAW,
+  SETTLE_MS,
   STOP_MS,
   type TtyFlow,
   ttyFlow,
@@ -62,6 +65,46 @@ describe("OutputPacer", () => {
     clock.advance(50);
     p.data(bytes("d"));
     expect(text(frames)).toEqual(["a", "bc", "d"]);
+  });
+
+  test("a redraw that comes in full reads is one frame, with the cursor that follows it", () => {
+    const clock = fakeClock();
+    const frames: Uint8Array[] = [];
+    const p = new OutputPacer((f) => frames.push(f), clock);
+    p.data(new Uint8Array(FULL_READ).fill(65));
+    p.data(new Uint8Array(FULL_READ).fill(66));
+    p.data(bytes("end"));
+    p.data(bytes("cursor"));
+    expect(frames.length).toBe(0);
+    clock.advance(SETTLE_MS);
+    expect(frames.map((f) => f.length)).toEqual([2 * FULL_READ + 9]);
+    // What comes right after is joined as ever, and a key after a quiet moment is not held.
+    p.data(bytes("x"));
+    expect(frames.length).toBe(1);
+    clock.advance(COALESCE_MS);
+    expect(frames.length).toBe(2);
+    clock.advance(50);
+    p.data(bytes("y"));
+    expect(frames.length).toBe(3);
+    // A redraw that fits into one read.
+    clock.advance(50);
+    p.data(new Uint8Array(REDRAW).fill(67));
+    p.data(bytes("cursor"));
+    clock.advance(SETTLE_MS);
+    expect(frames.map((f) => f.length).slice(3)).toEqual([REDRAW + 6]);
+  });
+
+  test("output that ends with a full read does not wait for more than COALESCE_MS", () => {
+    const clock = fakeClock();
+    const frames: Uint8Array[] = [];
+    const p = new OutputPacer((f) => frames.push(f), clock);
+    p.data(new Uint8Array(FULL_READ).fill(65));
+    clock.advance(COALESCE_MS);
+    expect(frames.map((f) => f.length)).toEqual([FULL_READ]);
+    clock.advance(50);
+    p.data(new Uint8Array(FULL_READ).fill(66));
+    p.close();
+    expect(frames.length).toBe(2);
   });
 
   test("a large backlog is sent without waiting; buffered chunks are copies", () => {

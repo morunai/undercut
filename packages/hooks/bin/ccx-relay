@@ -1,0 +1,201 @@
+#!/usr/bin/perl -t
+# ccx-relay <EventName> [--ccx-launch]       what ccx-hook does
+# ccx-relay --statusline [--ccx-launch]      what ccx-statusline does
+#
+# The same transport as those two scripts, in one process. They need sh and curl, and curl alone takes longer to load
+# than all of this; hooks run for every command and for every few lines of a reply, so that is most of what ccx costs
+# while Claude works (README.md, "Latency"). The scripts run this file when macOS has perl, and are the fallback.
+# Every rule here is explained there, and one set of tests runs against all of them.
+#
+#   - no modules: loading Socket.pm costs more than the whole request, `use strict` a tenth of it (a test checks
+#     the file with it)
+#   - -t: a PERL5OPT meant for the user's own scripts is not loaded; the warnings that come with -t are dropped
+
+# A handler, not IGNORE: the user's statusline command would inherit that.
+$SIG{PIPE} = sub { };
+$SIG{ALRM} = sub { exit 0 };
+$SIG{__WARN__} = sub { };
+delete $ENV{PERL_BADLANG};    # set by the command line, against a warning about unknown locales
+binmode STDIN;                # PERL_UNICODE
+
+my ($event, $flag) = @ARGV;
+$event = '' unless defined $event;
+my $launch = defined $flag && $flag eq '--ccx-launch';
+my $statusline = $event eq '--statusline';
+
+sub env { my $v = $ENV{ $_[0] }; defined $v ? $v : '' }
+my $home = env('CCX_HOME') ne '' ? env('CCX_HOME') : env('HOME') . '/.ccx';
+
+# The user's own statusline command.
+my $original = '';
+if ($statusline && env('CCX_STATUSLINE_WRAPPED') eq '') {
+  $original = slurp("$home/" . ($launch ? 'launch-statusline.cmd' : 'statusline.original.cmd'));
+}
+$ENV{CCX_STATUSLINE_WRAPPED} = 1 if $statusline;
+
+my $path = '';
+if ($statusline) {
+  $path = '/v1/statusline';
+}
+elsif ($event =~ /\A(?:SessionStart|SessionEnd|UserPromptSubmit|Notification|Stop|PreToolUse|PostToolUse|SubagentStart|SubagentStop|PreCompact|PostCompact|MessageDisplay|StopFailure)\z/
+  && ($launch || env('CCX_LAUNCH_HOOKS') ne '1'))
+{
+  $path = "/v1/hooks/$event";
+}
+
+my ($token) = slurp("$home/token") =~ /\A([^\n]*)/;
+$token =~ s/\s\z//;
+my $url = env('CCX_DAEMON_URL') ne '' ? env('CCX_DAEMON_URL') : 'http://127.0.0.1:47800';
+my ($host, $port) = $url =~ m{\Ahttp://(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})/?\z};
+my $send = $path ne '' && $token =~ m{\A[A-Za-z0-9._~+/=-]+\z} && defined $port;
+
+# Nobody to tell: the original gets stdin as it is.
+exec_original() if !$send && $original ne '';
+
+my $body = '';
+1 while sysread STDIN, $body, 1 << 18, length $body;
+exit 0 unless $send;
+
+my $head = "POST $path HTTP/1.1\r\nHost: $host:$port\r\nAuthorization: Bearer $token\r\n";
+$head .= "X-Ccx-Thread-Id: $ENV{CCX_THREAD_ID}\r\n" if env('CCX_THREAD_ID') =~ /\A[A-Za-z0-9._:-]+\z/;
+my ($socket) = env('TMUX') =~ m{\A(?:[^,]*/)?([^,/]*)};
+if ($socket eq (env('CCX_TMUX_SOCKET') ne '' ? env('CCX_TMUX_SOCKET') : 'ccx') && env('TMUX_PANE') =~ /\A%[0-9]+\z/) {
+  $head .= "X-Ccx-Tmux-Pane: $ENV{TMUX_PANE}\r\n";
+}
+$head .= 'X-Ccx-Claude-Pid: ' . getppid() . "\r\n";
+$head .= "Content-Type: application/json\r\nConnection: close\r\nContent-Length: " . length($body) . "\r\n\r\n";
+my $request = $head . $body;
+
+if ($original eq '') {
+  time_limit();
+  # The daemon reads a request that was written also when nobody waits for the answer. A hook waits all the same, so
+  # that the next one cannot overtake it.
+  transmit(1) unless $statusline && transmit(0);
+  exit 0;
+}
+
+# The original gets the same bytes. What cannot be sent at once is a job for a process of its own.
+if (!transmit(0)) {
+  my $pid = fork;
+  if (defined $pid && $pid == 0) {
+    open STDIN, '<', '/dev/null';
+    open STDOUT, '>', '/dev/null';
+    open STDERR, '>', '/dev/null';
+    time_limit();
+    transmit(1);
+    exit 0;
+  }
+}
+close S;
+exit 0 unless hand_over($body);
+exec_original();
+
+sub exec_original {
+  $SIG{PIPE} = 'DEFAULT';
+  exec { '/bin/sh' } '/bin/sh', '-c', $original;
+  exit 0;
+}
+
+sub slurp {
+  my ($file) = @_;
+  open my $f, '<:raw', $file or return '';
+  my $text = '';
+  1 while sysread $f, $text, 1 << 16, length $text;
+  return $text;
+}
+
+# $body on stdin: through a pipe when it takes all of it at once, else an unlinked file.
+sub hand_over {
+  my ($text) = @_;
+  if (length $text <= 16384 && pipe my $r, my $w) {
+    nonblocking($w);
+    binmode $w;
+    my $n = length $text ? syswrite($w, $text) : 0;
+    return open STDIN, '<&', $r if defined $n && $n == length $text;
+  }
+  my $f;
+  my $tmp;
+  for my $dir (env('TMPDIR'), '/tmp') {
+    $tmp = "$dir/ccx-statusline.$$." . time;
+    last if $dir ne '' && sysopen $f, $tmp, 0x0002 | 0x0200 | 0x0800, 0600;    # O_RDWR | O_CREAT | O_EXCL
+  }
+  return 0 unless defined fileno $f;
+  unlink $tmp;
+  binmode $f;
+  my $at = 0;
+  while ($at < length $text) {
+    my $n = syswrite $f, $text, length($text) - $at, $at;
+    return 0 unless $n;
+    $at += $n;
+  }
+  sysseek $f, 0, 0;
+  return open STDIN, '<&', $f;
+}
+
+sub nonblocking { fcntl $_[0], 4, 0x0004 }    # F_SETFL, O_NONBLOCK
+
+# Ends this process after 0.5 s (HOOK_TOTAL_TIMEOUT_MS), whatever it waits for. The timer is setitimer(ITIMER_REAL),
+# which `alarm` also sets, but only to whole seconds; that one holds if the call is refused.
+sub time_limit {
+  alarm 1;
+  my $timer = pack 'qlx4qlx4', 0, 0, 0, 500_000;
+  syscall 83, 0, $timer, 0;
+}
+
+# Connects when there is no connection yet, and writes what is left of $request. `$wait`: for the connection, for room
+# in the socket and for the answer (time_limit). Returns whether all of it was written, or never will be.
+sub transmit {
+  my ($wait) = @_;
+  if (!defined fileno S) {
+    my $ok = 0;
+    # `localhost` is whichever of the two answers.
+    $ok = dial(2, pack('CCnC4x8', 16, 2, $port, 127, 0, 0, 1), $wait) if $host ne '[::1]';
+    $ok = dial(30, pack('CCnNx15CN', 28, 30, $port, 0, 1, 0), $wait) if defined $ok && !$ok && $host ne '127.0.0.1';
+    if (!defined $ok) {
+      close S;
+      return 0;
+    }
+    if (!$ok) {
+      $request = '';
+      return 1;
+    }
+  }
+  while (length $request) {
+    my $n = syswrite S, $request;
+    if (defined $n) {
+      substr($request, 0, $n) = '';
+    }
+    elsif ($! != 35) {    # not EAGAIN: the daemon is gone
+      $request = '';
+    }
+    elsif (!$wait) {
+      return 0;
+    }
+    elsif (!ready(0, 0.5)) {
+      return 1;
+    }
+  }
+  sysread S, my $answer, 512 if $wait && ready(1, 0.5);
+  return 1;
+}
+
+# Whether it is connected; undef when it takes longer than nobody notices (without `$wait`).
+sub dial {
+  my ($family, $address, $wait) = @_;
+  socket S, $family, 1, 0 or return 0;    # SOCK_STREAM
+  nonblocking(\*S);
+  binmode S;
+  return 1 if connect S, $address;
+  return 0 if $! != 36;    # EINPROGRESS
+  # A daemon that listens takes well under a millisecond; one that is frozen and has a full queue never does.
+  return $wait ? 0 : undef if !ready(0, $wait ? 0.3 : 0.01);
+  return defined getpeername S;
+}
+
+# Waits until the socket can be read (1) or written (0).
+sub ready {
+  my ($read, $seconds) = @_;
+  my $bits = '';
+  vec($bits, fileno S, 1) = 1;
+  return 0 < ($read ? select $bits, undef, undef, $seconds : select undef, $bits, undef, $seconds);
+}

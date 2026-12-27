@@ -7,7 +7,7 @@ import { MemoryAuditLog } from "../permissions/audit";
 import { type RunningServer, startServer } from "../server";
 import { FakeHandoffService, FakePermissionBroker, FakeThreadService } from "../server/fake";
 import { createStore, type SqliteStore } from "../store";
-import { makeProject, makeSession, makeThread } from "../store/fixtures";
+import { makePermission, makeProject, makeSession, makeThread } from "../store/fixtures";
 import { waitUntil } from "../tmux/testkit";
 import { AgentWall } from "./agent-wall";
 
@@ -157,4 +157,17 @@ test("a stream that an agent opened while all threads were its own ends when ano
   expect(agent.got).toHaveLength(2);
   expect(person.got.join()).toContain("SECRET codex1");
   person.ws.close();
+});
+
+test("the wall is asked about everything that names a thread or a conversation, and not about hooks", () => {
+  const wall = new AgentWall({ store, audit });
+  const url = (path: string) => new URL(`http://127.0.0.1/v1${path}`);
+  store.insertPermission(makePermission({ id: "perm1", threadId: "claude1", sessionId: "mine" }));
+  for (const path of ["/threads/claude1", "/threads/claude1/transcript", "/permissions/perm1/decision", "/events"]) {
+    expect(() => wall.check("codex", url(path))).toThrow();
+    expect(wall.concerns(url(path))).toBe(true);
+  }
+  expect(wall.concerns(url("/terminals/x"))).toBe(true);
+  expect(wall.concerns(url("/projects?sessionId=mine"))).toBe(true);
+  for (const path of ["/hooks/Stop", "/statusline", "/state"]) expect(wall.concerns(url(path))).toBe(false);
 });

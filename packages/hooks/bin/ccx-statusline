@@ -18,6 +18,12 @@
 # Process spawns are kept to a minimum (builtins where possible): this runs on
 # every statusline refresh.
 
+# The same in one process (see ccx-hook).
+relay=${0%/*}/ccx-relay
+if [ -r "$relay" ] && [ -x /usr/bin/perl ]; then
+  PERL_BADLANG=0 exec /usr/bin/perl -t "$relay" --statusline "$@"
+fi
+
 ccx_home=${CCX_HOME:-${HOME:-}/.ccx}
 
 # Original command (raw text, may span lines), read with builtins only.

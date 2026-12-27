@@ -289,6 +289,7 @@ export const HOOK_REGISTRATIONS: readonly HookRegistration[] = [
  * Versions before 2.1.101 ignore a whole settings file that names a hook event they do not know.
  */
 export const LIVE_TEXT_HOOK: HookRegistration = { event: "MessageDisplay", timeoutSec: 2, blocking: false };
+/** Also the version from which launch settings start hooks without a shell (`args`, which came with 2.1.139). */
 export const LIVE_TEXT_MIN_CLAUDE_VERSION = "2.1.152";
 
 /**

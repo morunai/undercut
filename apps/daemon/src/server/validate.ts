@@ -150,6 +150,8 @@ export async function readCapped(
 ): Promise<Uint8Array> {
   const declared = Number(req.headers.get("content-length") ?? "0");
   if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge();
+  // The server hands over no more than the declared length; without a stream it costs a quarter.
+  if (declared > 0) return new Uint8Array(await req.arrayBuffer());
   if (!req.body) return new Uint8Array(0);
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];

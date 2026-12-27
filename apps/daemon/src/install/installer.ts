@@ -22,6 +22,7 @@ import {
   applyPlan,
   defaultBinDir,
   defaultMcpSpec,
+  defaultPerl,
   defaultShell,
   ensureHookScripts,
   getStatus,
@@ -277,20 +278,14 @@ export function ensureLaunchSettings(
     : readText(launchSettingsPath(ccxHome)).includes(`"${LIVE_TEXT_HOOK.event}"`);
   const binDir = opts.binDir ?? defaultBinDir();
   const shell = opts.shell === undefined ? defaultShell() : opts.shell;
+  const run = { binDir, shell, perl: opts.shell === undefined ? defaultPerl() : null };
   const userSettingsPath =
     opts.userSettingsPath ?? join(claudeConfigDir(process.env.HOME ?? homedir(), process.env), "settings.json");
-  const { statusLine, originalCommand, managed } = launchStatusline(
-    { binDir, shell },
-    readUserSettings(userSettingsPath),
-  );
+  const { statusLine, originalCommand, managed } = launchStatusline(run, readUserSettings(userSettingsPath));
   // Claudes already running keep the relay of their launch: after `ccx install` they run the stashed original.
   const command = managed ? readText(join(ccxHome, STASH_CMD)) : originalCommand === null ? "" : `${originalCommand}\n`;
   ensureFile(ccxHome, join(ccxHome, LAUNCH_STATUSLINE_CMD), command);
-  return ensureFile(
-    ccxHome,
-    launchSettingsPath(ccxHome),
-    renderLaunchSettings({ binDir, shell }, statusLine, liveText),
-  );
+  return ensureFile(ccxHome, launchSettingsPath(ccxHome), renderLaunchSettings(run, statusLine, liveText));
 }
 
 function readText(path: string): string {
