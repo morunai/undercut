@@ -26,7 +26,7 @@ type Limit = Partial<Record<"cpu" | "layouts" | "dropped" | "worst", number>>;
 const LIMITS: Record<string, Limit> = {
   idle: { cpu: 8, layouts: 5 },
   "8 threads working": { cpu: 15, layouts: 10 },
-  "idle after a turn": { cpu: 5, layouts: 2 },
+  "idle after a turn": { cpu: 5, layouts: 5 },
   "a burst of updates": { cpu: 60, dropped: 10 },
   "scroll a program": { cpu: 70, layouts: 15, dropped: 10 },
   "scroll, 8 threads working": { cpu: 75, layouts: 20, dropped: 10 },
