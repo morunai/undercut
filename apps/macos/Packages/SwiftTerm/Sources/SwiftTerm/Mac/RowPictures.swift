@@ -429,7 +429,7 @@ extension TerminalView {
     /// Shows the terminal as it is now, without waiting for the next update (it just came into view).
     public func showNow() {
         updateDisplay()
-        needsDisplay = true
+        if !showRowLayers() { needsDisplay = true }
     }
 
     /// Asks AppKit to draw the rows that look different from what the view shows. `reported` are the screen rows the
@@ -441,6 +441,7 @@ extension TerminalView {
             setNeedsDisplay(bounds)
             return
         }
+        if showRowLayers() { return }
         prepareRowPictures()
         let buffer = terminal.displayBuffer
         let height = cellDimension.height

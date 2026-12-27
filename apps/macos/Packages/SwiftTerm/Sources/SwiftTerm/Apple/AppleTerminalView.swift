@@ -1838,7 +1838,7 @@ extension TerminalView {
         // store only on a full-view redraw, so a partial repaint (a restricted DECSTBM
         // scroll region, line insert/delete) otherwise keeps stale glyphs/backgrounds.
         // Clear to transparent — not fill — so a translucent background is preserved.
-        // (ccx: as a copied colour; `clear` goes through a compositing path that took longer than the text)
+        // (ccx: as a copied colour: where CoreGraphics draws in memory, `clear` took longer than the text)
         context.saveGState()
         context.setBlendMode(.copy)
         context.setFillColor(gray: 0, alpha: 0)

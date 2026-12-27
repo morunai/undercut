@@ -320,6 +320,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     var transparent = TTColor.transparent ()
     /// The rows as last laid out (RowPictures.swift).
     let rowPictures = RowPictures()
+    let rowLayers = RowLayers()
+    /// Rows are layers of their own (`Mac/RowLayers.swift`). Off: the view always draws them itself.
+    public var drawsRowsInLayers = true
     /// Counts changes of the fonts and colours that pictures were laid out with.
     var renderGeneration = 0
     var isBigSur = true
@@ -602,7 +605,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // Nothing is drawn meanwhile: no pictures to keep.
-        if window == nil { rowPictures.clear() }
+        if window == nil {
+            rowPictures.clear()
+            rowLayers.remove()
+        }
         caretView.updateScale()
         startWindowMouseMovedFallback()
         updateTextBlinkLifecycle()

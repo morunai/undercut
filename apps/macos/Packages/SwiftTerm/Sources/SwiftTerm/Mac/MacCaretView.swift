@@ -59,10 +59,19 @@ class CaretView: NSObject, CALayerDelegate {
 
     /// In the terminal's coordinates.
     var frame: CGRect {
-        get { CGRect(origin: layer.position, size: layer.bounds.size) }
+        get { CGRect(origin: CGPoint(x: layer.position.x - offset.x, y: layer.position.y - offset.y), size: layer.bounds.size) }
         set {
-            if layer.position != newValue.origin { layer.position = newValue.origin }
+            let position = CGPoint(x: newValue.minX + offset.x, y: newValue.minY + offset.y)
+            if layer.position != position { layer.position = position }
             if layer.bounds.size != newValue.size { layer.bounds.size = newValue.size }
+        }
+    }
+
+    /// To the pixels its row is on (`pixelOffset`).
+    var offset = CGPoint.zero {
+        didSet {
+            guard offset != oldValue else { return }
+            layer.position = CGPoint(x: layer.position.x - oldValue.x + offset.x, y: layer.position.y - oldValue.y + offset.y)
         }
     }
 

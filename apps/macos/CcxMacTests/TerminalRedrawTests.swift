@@ -9,6 +9,7 @@ import XCTest
 private final class PaintedTerminal {
     final class View: TerminalView {
         var invalid: [CGRect] = []
+        override func backingScaleFactor() -> CGFloat { 2 }
         override func setNeedsDisplay(_ invalidRect: NSRect) {
             invalid.append(invalidRect)
             super.setNeedsDisplay(invalidRect)
@@ -26,9 +27,10 @@ private final class PaintedTerminal {
     /// Updates that left at least half of the terminal alone.
     private(set) var partial = 0
 
-    init(cols: Int, rows: Int, extraHeight: CGFloat) {
+    init(cols: Int, rows: Int, extraHeight: CGFloat, layers: Bool = false) {
         view = View(frame: CGRect(x: 0, y: 0, width: 800, height: 400), font: .monospacedSystemFont(ofSize: 13, weight: .regular))
         view.terminalDelegate = sink
+        view.drawsRowsInLayers = layers
         view.antiAliasCustomBlockGlyphs = true
         view.useBrightColors = false
         view.keepsSelectionDuringOutput = true
@@ -48,8 +50,30 @@ private final class PaintedTerminal {
         update()
     }
 
+    /// Updates that were seen as layers.
+    private(set) var layered = 0
+
+    /// The row layers as they are composed on screen; false: the view drew itself.
+    private func paintLayers() -> Bool {
+        view.layer?.displayIfNeeded()
+        guard view.rowLayers.isShown else { return false }
+        layered += 1
+        view.rowLayers.displayIfNeeded()
+        context.clear(view.bounds)
+        context.saveGState()
+        view.rowLayers.host.render(in: context)
+        context.restoreGState()
+        view.invalid = []
+        return true
+    }
+
     func update(inFull: Bool = false) {
         view.updateDisplay()
+        if view.drawsRowsInLayers {
+            view.displayIfNeeded()
+            if paintLayers() { return }
+            view.needsDisplay = true
+        }
         if inFull { view.needsDisplay = true }
         let rects = view.invalid.map { r in
             let x = (r.minX * scale).rounded(.down) / scale, y = (r.minY * scale).rounded(.down) / scale
@@ -71,14 +95,19 @@ private final class PaintedTerminal {
     }
 
     /// Lines of the bitmap that differ from another's, by more than the rounding of a path's edge (a curly underline)
-    /// that is drawn under another clip: one step of a channel.
-    func linesDiffering(from other: PaintedTerminal) -> [Int] {
-        let n = context.bytesPerRow, a = context.data!, b = other.context.data!
-        return (0..<context.height).filter { line in
+    /// that is drawn under another clip: one step of a channel. `loosely`, for layers: soft edges that reach into a
+    /// coloured row are mixed a little differently, and one of several stacked marks may be a pixel off (a few pixels).
+    func linesDiffering(from other: PaintedTerminal, loosely: Bool = false) -> [Int] {
+        let n = context.bytesPerRow, a = context.data!, b = other.context.data!, steps = loosely ? 24 : 1
+        var lines: [Int] = [], pixels = 0
+        for line in 0..<context.height {
             let p = (a + line * n).assumingMemoryBound(to: UInt8.self), q = (b + line * n).assumingMemoryBound(to: UInt8.self)
-            guard memcmp(p, q, context.width * 4) != 0 else { return false }
-            return (0..<context.width * 4).contains { abs(Int(p[$0]) - Int(q[$0])) > 1 }
+            guard memcmp(p, q, context.width * 4) != 0 else { continue }
+            let wrong = (0..<context.width).count { x in (x * 4..<x * 4 + 4).contains { abs(Int(p[$0]) - Int(q[$0])) > steps } }
+            if wrong > 0 { lines.append(line) }
+            pixels += wrong
         }
+        return loosely && pixels <= 20 ? [] : lines
     }
 
     var cellLines: Int { Int(view.cellSize.height * scale) }
@@ -103,11 +132,11 @@ final class TerminalRedrawTests: XCTestCase {
         "├──┤║╬╝", "▁▄█▓▒░▀", "\u{e0b0}\u{e0b2}", "ﷺ", "✓ → ⏺ ✻", "        ", "fi fl -> != ===",
     ]
 
-    private func update(_ r: inout Random, bidi: Bool, blocks: Bool) -> String {
+    private func update(_ r: inout Random, bidi: Bool, blocks: Bool, doubles: Bool) -> String {
         let e = "\u{1b}"
         func n(_ upper: Int) -> Int { Int.random(in: 1...upper, using: &r) }
         let place = "\(e)[\(n(Self.rows));\(n(Self.cols))H"
-        switch n(blocks ? 22 : 16) {
+        switch n(blocks ? doubles ? 22 : 21 : 16) {
         case 1...9:
             let sgr = ["0", "1", "3", "4", "4:2", "4:3", "4:3;58:2::255:80:80", "4:4", "4:5", "7", "9", "2", "38;5;\(n(255))",
                        "38;2;\(n(255));\(n(255));90", "48;5;\(n(255))", "48;2;\(n(255));60;\(n(255))"].randomElement(using: &r)!
@@ -131,14 +160,14 @@ final class TerminalRedrawTests: XCTestCase {
         }
     }
 
-    private func compare(seed: UInt64, steps: Int, extraHeight: CGFloat = 0, bidi: Bool = false, blocks: Bool = true,
+    private func compare(seed: UInt64, steps: Int, extraHeight: CGFloat = 0, bidi: Bool = false, blocks: Bool = true, doubles: Bool = true, layers: Bool = false,
                          file: StaticString = #filePath, line: UInt = #line) {
         var r = Random(state: seed)
-        let a = PaintedTerminal(cols: Self.cols, rows: Self.rows, extraHeight: extraHeight)
+        let a = PaintedTerminal(cols: Self.cols, rows: Self.rows, extraHeight: extraHeight, layers: layers)
         let b = PaintedTerminal(cols: Self.cols, rows: Self.rows, extraHeight: extraHeight)
         for step in 0..<steps {
             var text = ""
-            for _ in 0..<Int.random(in: 1...3, using: &r) { text += update(&r, bidi: bidi, blocks: blocks) }
+            for _ in 0..<Int.random(in: 1...3, using: &r) { text += update(&r, bidi: bidi, blocks: blocks, doubles: doubles) }
             let select = Int.random(in: 0..<12, using: &r)
             let ends = (0..<4).map { _ in Int.random(in: 0..<Self.rows, using: &r) }
             for t in [a, b] {
@@ -153,14 +182,25 @@ final class TerminalRedrawTests: XCTestCase {
                     t.update(inFull: t === b)
                 }
             }
-            let wrong = a.linesDiffering(from: b)
+            let wrong = a.linesDiffering(from: b, loosely: layers)
             guard !wrong.isEmpty else { continue }
             XCTFail("seed \(seed) step \(step): \(wrong.count) pixel lines differ, in rows \(Set(wrong.map { $0 / a.cellLines }).sorted()) "
                 + "after \(text.debugDescription)", file: file, line: line)
             return
         }
         // Rows with right-to-left text are drawn whenever they lie between two touched ones.
-        if !bidi { XCTAssertGreaterThan(a.partial, steps / 5, "most updates touch a few rows", file: file, line: line) }
+        if layers {
+            // Double-size lines and right-to-left text have no pictures, and stay for long.
+            if bidi || doubles { return }
+            XCTAssertGreaterThan(a.layered, steps / 5, "most updates are seen as layers", file: file, line: line)
+        } else if !bidi { XCTAssertGreaterThan(a.partial, steps / 5, "most updates touch a few rows", file: file, line: line) }
+    }
+
+    /// Rows that are layers look as the terminal drawn in one go, also while rows without a picture come and go.
+    func testRowLayersLookAsAFullRedraw() {
+        for seed in 31...36 { compare(seed: UInt64(seed), steps: 120, extraHeight: seed % 2 == 0 ? 7 : 0, doubles: seed < 33, layers: true) }
+        // (A height of whole pixels: rows that are layers start on one, the other terminal's here would not.)
+        compare(seed: 37, steps: 100, bidi: true, blocks: false, layers: true)
     }
 
     func testRandomUpdatesDrawAsAFullRedraw() {
@@ -174,6 +214,71 @@ final class TerminalRedrawTests: XCTestCase {
 
     func testRightToLeftText() {
         for seed in 21...22 { compare(seed: UInt64(seed), steps: 100, bidi: true, blocks: false) }
+    }
+
+    private func layered(_ text: String, extraHeight: CGFloat = 0) -> PaintedTerminal {
+        let t = PaintedTerminal(cols: Self.cols, rows: Self.rows, extraHeight: extraHeight, layers: true)
+        t.view.feed(text: text)
+        t.update()
+        XCTAssertTrue(t.view.rowLayers.isShown)
+        return t
+    }
+
+    private static let page = (1...rows).map { "\u{1b}[\($0);1Hrow \($0)" }.joined()
+
+    /// Scrolling moves what is on screen: one new line is one row drawn, and no draw of the whole terminal.
+    func testScrollingDrawsTheNewRowsOnly() {
+        let t = layered(Self.page)
+        let before = t.view.rowLayers.drawn, third = t.view.rowLayers.rows[2]
+        t.view.invalid = []
+        t.view.feed(text: "\u{1b}[\(Self.rows);1H\r\nnew")
+        t.view.updateDisplay()
+        XCTAssertEqual(t.view.rowLayers.drawn, before + 1)
+        XCTAssertTrue(t.view.rowLayers.rows[1] === third)
+        XCTAssertEqual(t.view.invalid, [])
+    }
+
+    /// No more layers than rows, however much went by, and none once the terminal is out of sight.
+    func testRowLayersAreUsedAgain() {
+        let t = layered(Self.page)
+        for i in 0..<200 {
+            t.view.feed(text: "\u{1b}[\(Self.rows);1H" + String(repeating: "\r\nline \(i)", count: 1 + i % 20) + (i % 7 == 0 ? "\u{1b}[2J" : ""))
+            t.update()
+            XCTAssertLessThanOrEqual(t.view.rowLayers.host.sublayers?.count ?? 0, Self.rows + 1)
+        }
+        t.view.removeFromSuperview()
+        XCTAssertFalse(t.view.rowLayers.isShown)
+        XCTAssertEqual(t.view.rowLayers.host.sublayers?.count, 1, "the ground under the last row")
+    }
+
+    /// A row without a picture (right-to-left text): the view draws the terminal itself until it is gone.
+    func testTheViewDrawsWhatHasNoPictureAndBack() {
+        let t = layered(Self.page)
+        t.view.displayIfNeeded()
+        XCTAssertNil(t.view.layer?.contents, "no second copy of the text")
+        t.view.feed(text: "\u{1b}[3;1Hשלום")
+        t.view.updateDisplay()
+        XCTAssertFalse(t.view.rowLayers.isShown)
+        XCTAssertNotNil(t.view.layer?.contents, "drawn at once")
+        t.view.feed(text: "\u{1b}[3;1H\u{1b}[Krow 3")
+        t.view.updateDisplay()
+        XCTAssertTrue(t.view.rowLayers.isShown)
+        t.view.displayIfNeeded()
+        XCTAssertNil(t.view.layer?.contents)
+        XCTAssertEqual(t.view.rowLayers.rows.count { $0 != nil }, Self.rows)
+    }
+
+    /// The app's padding puts the terminal between two pixels: text would be blurred there.
+    func testRowLayersStartOnWholePixels() throws {
+        let t = layered(Self.page, extraHeight: 7.4)
+        t.view.setFrameOrigin(CGPoint(x: 8.3, y: 4.8))
+        t.view.showNow()
+        let root = try XCTUnwrap(t.view.layer), row = try XCTUnwrap(t.view.rowLayers.rows[3])
+        for layer in [row, t.view.caretView.layer] {
+            let corner = layer.convert(layer.bounds.origin, to: root)
+            for v in [(corner.x + 8.3) * 2, (corner.y + 4.8) * 2] { XCTAssertEqual(v, v.rounded(), accuracy: 0.001) }
+        }
+        XCTAssertEqual(t.view.caretView.frame.minX, t.view.cellSize.width * 6, accuracy: 0.001, "where the program has it")
     }
 
     /// The recorded streams, frame by frame.
@@ -190,6 +295,15 @@ final class TerminalRedrawTests: XCTestCase {
                     XCTAssertEqual(a.linesDiffering(from: b), [], "\(name) frame \(i)")
                 }
             }
+            let c = PaintedTerminal(cols: TerminalStream.cols, rows: TerminalStream.rows, extraHeight: 5, layers: true)
+            for (i, frame) in try TerminalStream(name).frames.prefix(20).enumerated() {
+                autoreleasepool {
+                    c.view.feed(byteArray: frame[...])
+                    c.update()
+                }
+                XCTAssertEqual(c.layered, i + 2, name)
+            }
+            XCTAssertEqual(c.linesDiffering(from: b, loosely: true), [], "\(name) as layers")
         }
     }
 
