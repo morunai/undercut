@@ -311,7 +311,8 @@ describe.skipIf(!claude || !codex).each([
     const secret = await withClaude({ title: "The merger" });
     await secret.turn("SECRET-WORDS of the merger");
     const reader = await on.open({ prompt: "hello" });
-    await on.read("hello");
+    // It is idle before that turn too: the end of it would be taken for the end of the next.
+    await until(() => reader.statuses().includes("working"), "the turn of its first prompt");
     await reader.is("idle");
     const answer = async (prompt: string) => {
       await reader.turn(prompt);
