@@ -82,6 +82,33 @@ final class TerminalCaretTests: XCTestCase {
         XCTAssertEqual(host.layouts, 0)
     }
 
+    /// Telex composes every word: the preview of it neither comes nor goes nor moves for the window's layout engine.
+    func testComposingInTheSameLineLaysOutNothingAroundTheTerminal() {
+        let t = terminal()
+        t.view.removeFromSuperview()
+        let host = CountingHost(rootView: AnyView(Holder(view: t.view).frame(width: 400, height: 200)))
+        t.window.contentView = host
+        func compose(_ words: [String]) {
+            for word in words {
+                for i in 1...word.count {
+                    t.view.setMarkedText(String(word.prefix(i)), selectedRange: NSRange(location: i, length: 0),
+                                         replacementRange: NSRange(location: NSNotFound, length: 0))
+                    t.display()
+                    host.layoutSubtreeIfNeeded()
+                }
+                t.view.insertText(word, replacementRange: NSRange(location: NSNotFound, length: 0))
+                t.view.feed(text: word)
+                t.display()
+                host.layoutSubtreeIfNeeded()
+            }
+        }
+        compose(["xin"])
+        host.layouts = 0
+        compose(["chào", "các", "bạn"])
+        XCTAssertEqual(host.layouts, 0)
+        XCTAssertEqual(t.view.caretFrame.minX, 13 * t.view.cellSize.width, accuracy: 0.01)
+    }
+
     func testTheCaretFollowsTheCursorAndCoversWideGlyphs() {
         let t = terminal()
         let cell = t.view.cellSize

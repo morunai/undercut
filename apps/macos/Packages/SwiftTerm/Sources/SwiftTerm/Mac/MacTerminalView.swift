@@ -1871,9 +1871,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// (e.g. dictation hypotheses or IME composition) at the current cursor position.
     private func updateMarkedTextOverlay() {
         guard let markedTextStorage, markedTextStorage.length > 0 else {
-            guard markedTextOverlay != nil else { return }
-            markedTextOverlay?.removeFromSuperview()
-            markedTextOverlay = nil
+            guard let overlay = markedTextOverlay, !overlay.isHidden else { return }
+            // It stays for the next word (Telex composes each one): coming and going, it had the window laid out.
+            overlay.isHidden = true
             // The caret goes back to the terminal's cursor.
             updateCursorPosition()
             return
@@ -1904,7 +1904,8 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             markedTextOverlay = tv
             overlay = tv
         }
-        if overlay.superview !== self { addSubview(overlay, positioned: .above, relativeTo: nil) }
+        if subviews.last !== overlay { addSubview(overlay, positioned: .above, relativeTo: nil) }
+        if overlay.isHidden { overlay.isHidden = false }
 
         // Match the terminal's effective background so the overlay blends in
         // with whatever the rest of the view is rendering. `nativeBackgroundColor`
@@ -1960,12 +1961,13 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         overlay.layoutManager?.ensureLayout(for: overlay.textContainer!)
         let overlayHeight = overlay.layoutManager?.usedRect(for: overlay.textContainer!).height ?? lineHeight
 
-        overlay.frame = NSRect(
+        let overlayFrame = NSRect(
             x: overlayX,
             y: cursor.maxY - overlayHeight,
             width: overlayWidth,
             height: overlayHeight
         )
+        if overlay.frame != overlayFrame { overlay.frame = overlayFrame }
 
         // The caret after the composed text (or inside it, where the input method says), above the overlay; also when
         // the program hides the terminal's own caret and draws one, which the overlay covers.
@@ -1979,7 +1981,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 
     /// The cell of a character of the composed text (its end: the cell after it) in this view.
     private func markedTextRect(at location: Int) -> CGRect? {
-        guard let overlay = markedTextOverlay, let layout = overlay.layoutManager, let container = overlay.textContainer,
+        guard let overlay = markedTextOverlay, !overlay.isHidden, let layout = overlay.layoutManager, let container = overlay.textContainer,
               let length = overlay.textStorage?.length, length > 0 else { return nil }
         let location = location == NSNotFound ? 0 : min(max(0, location), length)
         let after = location == length
