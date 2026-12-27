@@ -1,11 +1,13 @@
 // Hooks for daemon-launched claude (`--settings` + CCX_LAUNCH_HOOKS): exactly one copy of each ccx hook
 // reaches the daemon, whether or not ccx is also installed globally (docs/architecture/daemon.md).
 import { afterAll, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOOK_REGISTRATIONS, LAUNCH_HOOK_ARG, LAUNCH_HOOKS_ENV, LAUNCH_SETTINGS_FILE } from "@ccx/protocol";
 import {
   applyPlan,
+  ensureHookScripts,
   HOOK_EVENTS,
   hookCommand,
   LAUNCH_STATUSLINE_CMD,
@@ -18,7 +20,7 @@ import {
   renderLaunchSettings,
   resolveOptions,
 } from "../src/installer";
-import { BIN, basePath, mockDaemon, run, SHELLS, tempHome } from "./helpers";
+import { BIN, basePath, mockDaemon, must, run, SHELLS, tempHome } from "./helpers";
 
 const HOOK = join(BIN, "ccx-hook");
 const PERMISSION_HOOK = join(BIN, "ccx-permission-hook");
@@ -147,10 +149,44 @@ describe("renderLaunchSettings", () => {
     }
   });
 
+  test("a claude that knows `args` starts ccx-relay without a shell, also from a path with a space", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ccx hooks "));
+    try {
+      ensureHookScripts(dir);
+      const perl = { ...opts, binDir: dir, perl: "/usr/bin/perl" };
+      const { hooks } = JSON.parse(renderLaunchSettings(perl, undefined, true)) as Settings;
+      expect(hooks.PermissionRequest?.[0]?.hooks[0]?.command).toBe(launchHookCommand(perl, "PermissionRequest"));
+      expect(hooks.PermissionRequest?.[0]?.hooks[0]?.args).toBeUndefined();
+      for (const event of Object.keys(hooks).filter((e) => e !== "PermissionRequest")) {
+        const hook = must(hooks[event]?.[0]?.hooks[0]);
+        expect(hook).toMatchObject({ command: join(dir, "ccx-relay"), args: [event, LAUNCH_HOOK_ARG] });
+        const n = daemon.requests.length;
+        const r = await run([hook.command, ...must(hook.args)], {
+          stdin: payload,
+          env: env({ [LAUNCH_HOOKS_ENV]: "1" }),
+        });
+        expect([r.code, r.stdout.length, r.stderr.length]).toEqual([0, 0, 0]);
+        expect(daemon.requests.length).toBe(n + 1);
+        expect(daemon.requests.at(-1)?.path).toBe(`/v1/hooks/${event}`);
+        expect(daemon.requests.at(-1)?.headers["x-ccx-claude-pid"]).toBe(String(process.pid));
+      }
+      // Older claudes, and a Mac without perl: through a shell, as before.
+      expect(renderLaunchSettings(perl)).not.toContain('"args"');
+      expect(renderLaunchSettings({ ...perl, perl: null }, undefined, true)).not.toContain('"args"');
+      // A claude that ignores `args`: the command alone does nothing.
+      const n = daemon.requests.length;
+      const alone = await run([join(dir, "ccx-relay")], { stdin: payload, env: env() });
+      expect([alone.code, alone.stdout.length, alone.stderr.length]).toEqual([0, 0, 0]);
+      expect(daemon.requests.length).toBe(n);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("with the scripts gone (an uninstall, a deleted checkout) every command exits 0 and prints nothing", async () => {
     const gone = { binDir: "/nonexistent/ccx dir/bin", shell: "/bin/dash" };
     const commands = [gone, { ...gone, perl: "/usr/bin/perl" }].flatMap((o) => {
-      const parsed = JSON.parse(renderLaunchSettings(o, undefined, true)) as Settings;
+      const parsed = JSON.parse(renderLaunchSettings(o, undefined, !("perl" in o))) as Settings;
       return [...Object.keys(parsed.hooks).flatMap((event) => commandsOf(parsed, event)), launchStatuslineCommand(o)];
     });
     for (const command of commands) {
@@ -160,7 +196,7 @@ describe("renderLaunchSettings", () => {
   });
 });
 
-type Settings = { hooks: Record<string, { hooks: { command: string }[] }[]> };
+type Settings = { hooks: Record<string, { hooks: { command: string; args?: string[] }[] }[]> };
 const commandsOf = (settings: Settings, event: string) =>
   (settings.hooks[event] ?? []).flatMap((g) => g.hooks.map((h) => h.command));
 

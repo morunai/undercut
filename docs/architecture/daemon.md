@@ -340,8 +340,8 @@ Decision: **always inject, and let a global copy stand down by a per-process mar
 
 - Every launched claude gets `--settings $CCX_HOME/launch-settings.json`, holding exactly `HOOK_REGISTRATIONS`
   (same scripts, matchers and timeouts as `ccx install`, no statusLine) with the marker argument
-  `--ccx-launch` at the end of each command, and `CCX_LAUNCH_HOOKS=1` in its env (both are in the pane command,
-  so respawns keep them).
+  `--ccx-launch` at the end of each command (or of its `args`), and `CCX_LAUNCH_HOOKS=1` in its env (both are in
+  the pane command, so respawns keep them).
 - `ccx-hook` and `ccx-permission-hook` exit 0 at once, silently, when `CCX_LAUNCH_HOOKS=1` and they were not
   called with `--ccx-launch`. That is the globally installed copy inside a ccx-launched claude.
 - `--settings` merges with user settings (VERIFIED, ADR 0001 §3.10), so the user's and Orca's hooks keep running

@@ -242,6 +242,18 @@ export function launchHookCommand(opts: LaunchOptions, event: string): string {
   return spec.script === "ccx-permission-hook" ? `${run} ${LAUNCH_HOOK_ARG}` : `${run} ${event} ${LAUNCH_HOOK_ARG}`;
 }
 
+/**
+ * What runs a hook of the `--settings` file. `noShell`: as Claude Code's exec form (`args`, 2.1.139 or newer), which
+ * saves the /bin/sh around the command, about half of what a hook costs. The command is ccx-relay itself and not
+ * perl: a claude that does not know `args` then runs it without an event, which does nothing, while perl would read
+ * the hook's JSON as a program, and `perl <missing file>` exits 2, which Claude Code reads as "block". The permission
+ * hook and the statusline, which has no exec form, stay as they are.
+ */
+export function launchHook(opts: LaunchOptions, event: string, noShell: boolean): { command: string; args?: string[] } {
+  if (!noShell || !opts.perl || event === "PermissionRequest") return { command: launchHookCommand(opts, event) };
+  return { command: join(opts.binDir, "ccx-relay"), args: [event, LAUNCH_HOOK_ARG] };
+}
+
 /** The user's statusLine command for the launch wrapper (`ccx-statusline --ccx-launch`), under $CCX_HOME. */
 export const LAUNCH_STATUSLINE_CMD = "launch-statusline.cmd";
 
@@ -276,12 +288,13 @@ export function launchStatusline(
 
 /**
  * `{"hooks": …, "statusLine"?: …}` for `claude --settings` (HOOK_REGISTRATIONS; launchStatusline). `liveText`: also
- * LIVE_TEXT_HOOK and TURN_FAILED_HOOK, for a claude known to be new enough.
+ * LIVE_TEXT_HOOK and TURN_FAILED_HOOK, and hooks without a shell, for a claude known to be new enough
+ * (LIVE_TEXT_MIN_CLAUDE_VERSION).
  */
 export function renderLaunchSettings(opts: LaunchOptions, statusLine?: Obj, liveText = false): string {
   const hooks: Record<string, unknown[]> = {};
   for (const spec of liveText ? [...HOOK_EVENTS, LIVE_TEXT_EVENT, TURN_FAILED_EVENT] : HOOK_EVENTS) {
-    const hook = { type: "command", command: launchHookCommand(opts, spec.event), timeout: spec.timeout };
+    const hook = { type: "command", ...launchHook(opts, spec.event, liveText), timeout: spec.timeout };
     hooks[spec.event] = [spec.matcher !== undefined ? { matcher: spec.matcher, hooks: [hook] } : { hooks: [hook] }];
   }
   return `${JSON.stringify(statusLine ? { hooks, statusLine } : { hooks }, null, 2)}\n`;

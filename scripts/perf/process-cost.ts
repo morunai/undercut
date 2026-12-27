@@ -7,14 +7,19 @@
  *   bun scripts/perf/process-cost.ts [--runs 60] [--bin dist/ccxd]… [--json]
  *
  * Hooks run as Claude Code runs them: `/bin/sh -c <command of launch-settings.json>`, once through ccx-relay and once
- * with the shell scripts and curl. Every candidate in turn, so that other work on the Mac hits all alike. Isolated:
+ * with the shell scripts and curl; and without a shell, as a claude that knows `args` runs them. Every candidate in turn, so that other work on the Mac hits all alike. Isolated:
  * a temp CCX_HOME, a mock daemon in a process of its own.
  */
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { LAUNCH_STATUSLINE_CMD, launchHookCommand, launchStatuslineCommand } from "../../packages/hooks/src/installer";
+import {
+  LAUNCH_STATUSLINE_CMD,
+  launchHook,
+  launchHookCommand,
+  launchStatuslineCommand,
+} from "../../packages/hooks/src/installer";
 import { percentile, round, usage } from "./usage";
 
 const { values: args } = parseArgs({
@@ -75,10 +80,15 @@ interface Candidate {
 const relay = { binDir: HOOKS, shell: "/bin/dash", perl: "/usr/bin/perl" };
 const curl = { binDir: alone, shell: "/bin/dash" };
 const sh = (command: string) => ["/bin/sh", "-c", command];
+const exec = (event: string) => {
+  const { command, args = [] } = launchHook(relay, event, true);
+  return [command, ...args];
+};
 const candidates: Candidate[] = [
   { name: "/bin/sh alone", argv: sh(":"), stdin: small },
   { name: "hook, sh + curl", argv: sh(launchHookCommand(curl, "PostToolUse")), stdin: small },
   { name: "hook, ccx-relay", argv: sh(launchHookCommand(relay, "PostToolUse")), stdin: small },
+  { name: "hook, ccx-relay without a shell", argv: exec("PostToolUse"), stdin: small },
   { name: "hook 30 KB, sh + curl", argv: sh(launchHookCommand(curl, "PostToolUse")), stdin: large },
   { name: "hook 30 KB, ccx-relay", argv: sh(launchHookCommand(relay, "PostToolUse")), stdin: large },
   { name: "statusline, sh + curl", argv: sh(launchStatuslineCommand(curl)), stdin: small },
