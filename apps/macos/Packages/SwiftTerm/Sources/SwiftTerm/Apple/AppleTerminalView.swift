@@ -361,7 +361,11 @@ extension TerminalView {
         // Install carret view
         if caretView == nil {
             let v = CaretView(frame: CGRect(origin: .zero, size: CGSize(width: cellDimension.width, height: cellDimension.height)), cursorStyle: terminal.options.cursorStyle, terminal: self)
+            #if os(macOS)
+            layer?.addSublayer(v.layer)
+            #else
             addSubview(v)
+            #endif
             caretView = v
         } else {
             updateCaretView ()
@@ -2444,7 +2448,7 @@ extension TerminalView {
         #if os(macOS)
         let inView = vy < buffer.yDisp + buffer.rows
         if metalView == nil {
-            updateCaretVisibility(inView && (!terminal.cursorHidden || isComposingText))
+            caretView.isHidden = !(inView && (!terminal.cursorHidden || isComposingText))
         }
         if !inView { return }
         #else
@@ -2480,12 +2484,15 @@ extension TerminalView {
            caretCol >= 0, caretCol < bidiLayout.logicalToVisualCol.count {
             caretCol = bidiLayout.logicalToVisualCol[caretCol]
         }
-        caretView.frame.origin = CGPoint(x: lineOrigin.x + (cellDimension.width * doublePosition * CGFloat(caretCol)), y: lineOrigin.y)
-        caretView.frame.size.width = cellDimension.width * doublePosition * CGFloat(cursorColumnWidth)
-        caretView.setText (ch: charUnderCursor)
+        let caret = CGRect(x: lineOrigin.x + (cellDimension.width * doublePosition * CGFloat(caretCol)), y: lineOrigin.y,
+                           width: cellDimension.width * doublePosition * CGFloat(cursorColumnWidth), height: caretView.frame.height)
         #if os(macOS)
-        layoutMarkedText()
+        // Text being composed takes the caret along: it is placed and drawn once.
+        if layoutMarkedText(at: caret) { return }
+        caretView.isRaised = false
         #endif
+        caretView.frame = caret
+        caretView.setText (ch: charUnderCursor)
     }
     
     // Does not use a default argument and merge, because it is called back
