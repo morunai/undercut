@@ -288,8 +288,18 @@ in the **+** menu, or `ccx thread new <project> "<title>" --agent codex`. Its te
 Stop work as with Claude. Your own Codex settings decide about models, sandbox and approvals; Undercut changes none of
 them.
 
+<img src="media/codex-new.webp" width="100%" alt="An empty project. A switch says Claude or Codex, and the cards below read Start Codex, Open Terminal and New Worktree.">
+
 **Continue in Codex…** (the thread's menu, and the card when Claude is out of usage) lets Codex go on in the same tab and
 folder; **Continue in Claude…** is the way back, into the conversation Claude had.
+
+<img src="media/codex-limit.webp" width="100%" alt="A thread whose Claude has reached its usage limit. The card says when the limit resets and has a button, Continue in Codex.">
+
+<img src="media/codex-sheet.webp" width="100%" alt="The Continue in Codex sheet: a note, the text that will be sent to OpenAI, how many passwords or keys were removed, and a warning about a background job.">
+
+<img src="media/codex-chat.webp" width="100%" alt="The same tab after the handoff. A line reads Claude to Codex, with a link to the earlier conversation, what Codex was given, and its reply.">
+
+<img src="media/codex-iphone.webp" width="100%" alt="Four iPhone screens: a new thread with Codex chosen, the usage limit card, the Continue in Codex sheet, and the chat after the handoff.">
 
 - What the other agent gets is one text: what you asked, the last messages, the state of git and the last commands. The
   sheet shows all of it. It goes to the other agent's company, so it is sent only when you press the button, each time.
