@@ -1,0 +1,297 @@
+#if DEBUG
+import AppKit
+
+/// Performance scenarios for scripts/bench.ts, in an isolated app only. Each one does something people do (scroll, type,
+/// switch tabs) and prints what it cost as one "BENCH {json}" line:
+///
+/// - `cpu`: main-thread CPU, percent of the time it took (not the wall clock: other programs do not count).
+/// - `layouts`: layouts of SwiftUI hosting views a second. Text that scrolls in a terminal needs none. This one is the
+///   same on every Mac, and catches what a small test window is too fast to show.
+/// - `dropped`: screen refreshes the main thread missed, percent; `worst`: the longest it was away, in milliseconds.
+/// - `memory`: the app's footprint in MB.
+@MainActor
+enum Bench {
+    struct Plan: Decodable {
+        /// A full-screen program that scrolls by itself, as Claude Code does.
+        let screen: String
+        /// A shell with a long history.
+        let shell: String
+        /// A program that updates a status line all the time.
+        let stream: String
+        let chat: String
+        let others: [String]
+        /// Tabs opened and closed before "after use".
+        let churn: Int
+        /// Only the scenarios with this in their name.
+        var only: String?
+        /// Also print who asked for the layouts.
+        var why: Bool?
+    }
+
+    private static var only: String?
+
+    private static var running = false
+
+    static func run(plan path: String, model: AppModel) {
+        guard !running, let data = FileManager.default.contents(atPath: path),
+              let plan = try? JSONDecoder().decode(Plan.self, from: data) else { return }
+        running = true
+        only = plan.only
+        LayoutCounter.asksWhy = plan.why == true
+        Task {
+            await scenarios(plan, model)
+            print("BENCH done")
+            fflush(stdout)
+            running = false
+        }
+    }
+
+    private static func scenarios(_ plan: Plan, _ model: AppModel) async {
+        func show(_ id: String) async {
+            model.open(.thread(id))
+            await pause(1.2)
+        }
+        func terminal(_ id: String) -> CcxTerminalView? { model.terminals.existing(.thread(id))?.view }
+        func working(_ on: Bool) {
+            for id in plan.others.prefix(8) { Automation.run("fake-thread:\(id):status=\"\(on ? "working" : "idle")\"", model: model) }
+        }
+
+        await show(plan.screen)
+        await measure("idle") { await pause(2) }
+        guard let screen = terminal(plan.screen) else { return print("BENCH failed: no terminal") }
+        await measure("scroll a program") { await flick(screen) }
+        working(true)
+        await pause(1)
+        await measure("8 threads working") { await pause(2) }
+        await measure("scroll, 8 threads working") { await flick(screen) }
+        working(false)
+
+        await show(plan.stream)
+        await measure("a program that keeps printing") { await pause(2) }
+
+        await show(plan.shell)
+        if let shell = terminal(plan.shell) {
+            await measure("scroll a shell's history") { await flick(shell) }
+            model.jumpToLive()
+            await pause(0.5)
+            await measure("typing") {
+                for _ in 0..<40 {
+                    shell.send(txt: "a")
+                    await pause(0.04)
+                }
+            }
+            shell.send(txt: "\u{15}")
+        }
+
+        if let sidebar = scrollView(in: shellWindow(screen, model), leftmost: true) {
+            await measure("scroll the sidebar") { await flick(sidebar) }
+        }
+        let tabs = [plan.screen, plan.shell, plan.stream] + plan.others.prefix(5)
+        for id in tabs { model.open(.thread(id)); await pause(0.4) }
+        await measure("switch tabs") {
+            for i in 0..<24 {
+                model.open(.thread(tabs[i % tabs.count]))
+                await pause(0.1)
+            }
+        }
+
+        await show(plan.chat)
+        if let thread = model.store.thread(plan.chat), thread.canShowChat {
+            model.showChat(thread)
+            await pause(1)
+            for _ in 0..<40 { Automation.run("fake-transcript:\(plan.chat)", model: model) }
+            await pause(2.5)
+            if let chat = scrollView(in: shellWindow(screen, model), leftmost: false) {
+                await measure("scroll a chat") { await flick(chat) }
+            }
+        }
+
+        for i in 0..<plan.churn {
+            model.open(.thread(plan.others[i % plan.others.count]))
+            await pause(0.05)
+            if i % 10 == 9 { model.closeOtherTabs(.thread(plan.others[i % plan.others.count])) }
+        }
+        await show(plan.screen)
+        model.closeOtherTabs(.thread(plan.screen))
+        await pause(1.5)
+        if let screen = terminal(plan.screen) {
+            await measure("scroll a program, after use") { await flick(screen) }
+        }
+    }
+
+    private static func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+
+    private static func shellWindow(_ view: NSView, _ model: AppModel) -> NSWindow? {
+        view.window ?? model.terminals.all.lazy.compactMap(\.view.window).first ?? NSApp.windows.first { $0.isVisible && $0.frame.width > 600 }
+    }
+
+    /// The sidebar's list (leftmost), or the largest other one: the chat.
+    private static func scrollView(in window: NSWindow?, leftmost: Bool) -> NSScrollView? {
+        guard let root = window?.contentView else { return nil }
+        var found: [NSScrollView] = []
+        func walk(_ v: NSView) {
+            if let s = v as? NSScrollView, !s.isHiddenOrHasHiddenAncestor, s.frame.height > 200 { found.append(s) }
+            v.subviews.forEach(walk)
+        }
+        walk(root)
+        func x(_ v: NSView) -> CGFloat { v.convert(v.bounds, to: nil).minX }
+        return leftmost ? found.min { x($0) < x($1) } : found.filter { x($0) > 150 }.max { $0.frame.width < $1.frame.width }
+    }
+
+    // MARK: A flick
+
+    /// A trackpad flick back and one forth: 120 events a second each, slowing down.
+    private static func flick(_ view: NSView, points: Double = 6000) async {
+        for direction in [1.0, -1.0] {
+            let shape = (0..<120).map { pow(0.97, Double($0)) }
+            let sum = shape.reduce(0, +)
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                var step = 0
+                let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { timer in
+                    let finished = MainActor.assumeIsolated {
+                        guard step < shape.count else { return true }
+                        wheel(view, by: direction * shape[step] / sum * points)
+                        step += 1
+                        return false
+                    }
+                    guard finished else { return }
+                    timer.invalidate()
+                    done.resume()
+                }
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        }
+    }
+
+    private static func wheel(_ view: NSView, by delta: Double) {
+        guard let window = view.window, let screen = NSScreen.screens.first,
+              let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(delta.rounded()),
+                               wheel2: 0, wheel3: 0) else { return }
+        let p = window.convertPoint(toScreen: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+        cg.location = CGPoint(x: p.x, y: screen.frame.maxY - p.y)
+        // The window's number (no public name): without it the event belongs to no window.
+        if let field = CGEventField(rawValue: 51) { cg.setIntegerValueField(field, value: Int64(window.windowNumber)) }
+        guard let event = NSEvent(cgEvent: cg) else { return }
+        // `sendEvent` drops it in a window that takes no mouse (DebugLaunch): look for the view under it as AppKit does,
+        // which costs too, then hand it over.
+        _ = window.contentView?.superview?.hitTest(event.locationInWindow)
+        view.scrollWheel(with: event)
+    }
+
+    // MARK: Measuring
+
+    private static func measure(_ name: String, _ work: () async -> Void) async {
+        if let only, !name.contains(only) { return }
+        LayoutCounter.install()
+        LayoutCounter.reasons = [:]
+        print("BENCH start \(name)")
+        fflush(stdout)
+        let refreshes = Refreshes()
+        let layouts = LayoutCounter.count
+        let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let began = CACurrentMediaTime()
+        await work()
+        let time = CACurrentMediaTime() - began
+        let used = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e9
+        let (dropped, worst) = refreshes.stop()
+        let result: [String: Any] = ["name": name, "cpu": round(used / time * 1000) / 10,
+                                     "layouts": round(Double(LayoutCounter.count - layouts) / time * 10) / 10,
+                                     "dropped": round(dropped * 1000) / 10, "worst": round(worst * 10000) / 10, "memory": footprint()]
+        if let data = try? JSONSerialization.data(withJSONObject: result, options: .sortedKeys) {
+            print("BENCH " + String(decoding: data, as: UTF8.self))
+            for (stack, n) in LayoutCounter.reasons.sorted(by: { $0.value > $1.value }).prefix(4) {
+                print("WHY \(name): \(n) times\n\(stack)")
+            }
+            fflush(stdout)
+        }
+    }
+
+    private static func footprint() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : 0
+    }
+
+    private final class Refreshes: NSObject {
+        private var link: CADisplayLink?
+        private var last: Double?
+        private var seen = 0, missed = 0
+        private var worst = 0.0
+
+        override init() {
+            super.init()
+            link = NSScreen.main?.displayLink(target: self, selector: #selector(tick))
+            link?.add(to: .main, forMode: .common)
+        }
+
+        @objc private func tick(_ link: CADisplayLink) {
+            if let last {
+                let gap = link.timestamp - last
+                let frame = max(link.duration, 0.001)
+                missed += max(0, Int((gap / frame).rounded()) - 1)
+                worst = max(worst, gap)
+            }
+            seen += 1
+            last = link.timestamp
+        }
+
+        func stop() -> (dropped: Double, worst: Double) {
+            link?.invalidate()
+            return (Double(missed) / Double(max(1, seen + missed)), worst)
+        }
+    }
+}
+
+/// Counts how often SwiftUI's hosting views are laid out.
+@MainActor
+private enum LayoutCounter {
+    static var count = 0
+    static var asksWhy = false
+    /// Stack traces of what marked a hosting view for layout.
+    static var reasons: [String: Int] = [:]
+    private static var counted: [AnyClass] = []
+
+    /// The hosting views on screen now. Each is a class of its own (the type of its root view), and none calls
+    /// `NSView.layout`, so every class is counted by itself.
+    static func install() {
+        var classes: [AnyClass] = []
+        func walk(_ view: NSView) {
+            let type: AnyClass = type(of: view)
+            if String(describing: type).contains("HostingView"), !classes.contains(where: { $0 == type }) { classes.append(type) }
+            view.subviews.forEach(walk)
+        }
+        for window in NSApp.windows { if let root = window.contentView?.superview ?? window.contentView { walk(root) } }
+        func depth(_ c: AnyClass) -> Int { sequence(first: c, next: { class_getSuperclass($0) }).reduce(0) { n, _ in n + 1 } }
+        for type in classes.sorted(by: { depth($0) < depth($1) }) {
+            guard !counted.contains(where: { type.isSubclass(of: $0) }),
+                  let method = class_getInstanceMethod(type, #selector(NSView.layout)) else { continue }
+            counted.append(type)
+            let original = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (NSView, Selector) -> Void).self)
+            let counting: @convention(block) (NSView) -> Void = { view in
+                MainActor.assumeIsolated { count += 1 }
+                original(view, #selector(NSView.layout))
+            }
+            if asksWhy { countReasons(type) }
+            class_replaceMethod(type, #selector(NSView.layout), imp_implementationWithBlock(counting), method_getTypeEncoding(method))
+        }
+    }
+
+    private static func countReasons(_ type: AnyClass) {
+        let selector = NSSelectorFromString("setNeedsLayout:")
+        guard let method = class_getInstanceMethod(type, selector) else { return }
+        let original = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (NSView, Selector, Bool) -> Void).self)
+        let asking: @convention(block) (NSView, Bool) -> Void = { view, needed in
+            MainActor.assumeIsolated {
+                guard needed, !view.needsLayout else { return }
+                let stack = Foundation.Thread.callStackSymbols.dropFirst(2).prefix(30).joined(separator: "\n")
+                reasons[stack, default: 0] += 1
+            }
+            original(view, selector, needed)
+        }
+        class_replaceMethod(type, selector, imp_implementationWithBlock(asking), method_getTypeEncoding(method))
+    }
+}
+#endif

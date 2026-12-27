@@ -461,11 +461,10 @@ enum Automation {
                   let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0),
                   let e = NSEvent(cgEvent: cg) else { return }
             view.scrollWheel(with: e)
-        case "flick":
-            // `flick:<points>`: a trackpad flick over the selected tab's terminal, then what it cost ("FLICK …").
-            guard parts.count > 1, let points = Double(parts[1]), let tab = model.selectedTab,
-                  let session = tab.ptyTarget.flatMap(model.terminals.existing) else { return }
-            FlickProbe.run(points: points, session: session)
+        case "bench":
+            // `bench:<plan.json>`: the scenarios of scripts/bench.ts, one "BENCH {…}" line each (App/Bench.swift).
+            guard model.config.isIsolated, parts.count > 1 else { return }
+            Bench.run(plan: String(command.dropFirst("bench:".count)), model: model)
         case "activate":
             guard !DebugLaunch.background else { return }
             NSApp.activate(ignoringOtherApps: true)
@@ -591,84 +590,4 @@ enum Automation {
     }
 }
 
-/// Sends the wheel events of a flick (120 a second, slowing down) and measures the main thread meanwhile.
-@MainActor
-private final class FlickProbe: NSObject {
-    private static var current: FlickProbe?
-    private let session: TerminalSession
-    private var deltas: [Double]
-    private var link: CADisplayLink?
-    private var observer: CFRunLoopObserver?
-    private var timer: Timer?
-    private var ticks: [Double] = []
-    private var busy: [Double] = []
-    private var woke = CACurrentMediaTime()
-    private let began = CACurrentMediaTime()
-    private let firstByte: Int
-    private var updates = 0
-    private var lastBytes: Int
-
-    static func run(points: Double, session: TerminalSession) {
-        current = FlickProbe(points: points, session: session)
-    }
-
-    private init(points: Double, session: TerminalSession) {
-        self.session = session
-        let shape = (0..<150).map { pow(0.975, Double($0)) }
-        let sum = shape.reduce(0, +)
-        deltas = shape.map { $0 / sum * points }.reversed()
-        firstByte = session.bytesReceived
-        lastBytes = firstByte
-        super.init()
-        link = session.view.displayLink(target: self, selector: #selector(tick))
-        link?.add(to: .main, forMode: .common)
-        observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity([.afterWaiting, .beforeWaiting]).rawValue, true, .max) { [weak self] _, activity in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let now = CACurrentMediaTime()
-                if activity == .afterWaiting { self.woke = now } else { self.busy.append(now - self.woke) }
-            }
-        }
-        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.send() } }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-    }
-
-    private func send() {
-        guard let delta = deltas.popLast() else { return finish() }
-        guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(delta.rounded()), wheel2: 0, wheel3: 0),
-              let window = session.view.window, let screen = NSScreen.screens.first else { return }
-        // Over the middle of the terminal, as a real one: finding the view under it costs too.
-        let view = session.view
-        let p = window.convertPoint(toScreen: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
-        cg.location = CGPoint(x: p.x, y: screen.frame.maxY - p.y)
-        // The window's number (no public name): without it the event belongs to no window.
-        if let field = CGEventField(rawValue: 51) { cg.setIntegerValueField(field, value: Int64(window.windowNumber)) }
-        guard let e = NSEvent(cgEvent: cg) else { return }
-        // `sendEvent` drops it in a window that takes no mouse (DebugLaunch): find the view as AppKit does, then hand it over.
-        _ = window.contentView?.superview?.hitTest(e.locationInWindow)
-        view.scrollWheel(with: e)
-    }
-
-    @objc private func tick(_ link: CADisplayLink) {
-        ticks.append(link.timestamp)
-        if session.bytesReceived != lastBytes { updates += 1; lastBytes = session.bytesReceived }
-    }
-
-    private func finish() {
-        timer?.invalidate()
-        link?.invalidate()
-        if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
-        let time = CACurrentMediaTime() - began
-        let gaps = zip(ticks.dropFirst(), ticks).map { ($0 - $1) * 1000 }.sorted()
-        let work = busy.map { $0 * 1000 }.sorted()
-        func at(_ v: [Double], _ p: Double) -> Double { v.isEmpty ? 0 : v[min(v.count - 1, Int(Double(v.count) * p))] }
-        print(String(format: "FLICK s=%.2f refreshes=%d (%.0f/s) with new text=%d gap ms p50 %.1f p95 %.1f max %.1f | main busy %.0f%% p50 %.1f p95 %.1f max %.1f | KB %d",
-                     time, ticks.count, Double(ticks.count) / time, updates, at(gaps, 0.5), at(gaps, 0.95), at(gaps, 1),
-                     work.reduce(0, +) / time / 10, at(work, 0.5), at(work, 0.95), at(work, 1), (session.bytesReceived - firstByte) / 1024))
-        fflush(stdout)
-        Self.current = nil
-    }
-}
 #endif

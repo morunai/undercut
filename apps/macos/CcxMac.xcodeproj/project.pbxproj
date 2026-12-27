@@ -78,6 +78,7 @@
 		64BCE5A3914E359BEFB48CE5 /* AppUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8072437B47180EDA519AB26 /* AppUpdates.swift */; };
 		69EAC3C5A75588ED12587911 /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAE4A66286E817080C77B1B4 /* MarkdownBlocks.swift */; };
 		6AA1FFEEB8D7876DC5BF0F36 /* UsageMetersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EABA8FD5AAD3010EF1F89EA2 /* UsageMetersTests.swift */; };
+		6BDDAAFE464402EFC376CC8A /* Bench.swift in Sources */ = {isa = PBXBuildFile; fileRef = F454C2F88E55B8DB42B497EE /* Bench.swift */; };
 		6C72DFDAA4A00BD50564B1AC /* DaemonAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5638DDA1EE49C269122DE3F9 /* DaemonAPI.swift */; };
 		6E57DB433388F9A0751159EF /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63A1A0575CF4476ED43D290F /* Brand.swift */; };
 		6EA92F72B5FF7E46D7ADCC0A /* MacFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 991DBFFB2E1C4D81EA4D0BFF /* MacFile.swift */; };
@@ -363,6 +364,7 @@
 		EFFB2524AB8A23E6F8F442FF /* ChatRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRows.swift; sourceTree = "<group>"; };
 		F0659163D0E6F98373193D38 /* ThreadAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ThreadAgent.swift; path = ../ios/Ccx/Model/ThreadAgent.swift; sourceTree = "<group>"; };
 		F3A23AC28DB23CC5B7453322 /* InputCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputCapture.swift; sourceTree = "<group>"; };
+		F454C2F88E55B8DB42B497EE /* Bench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bench.swift; sourceTree = "<group>"; };
 		F48D6909FF4E4B423524642C /* SidebarRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarRows.swift; sourceTree = "<group>"; };
 		F89555B8BFE898A3469C6730 /* DaemonInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonInstaller.swift; sourceTree = "<group>"; };
 		F8D202F6A7150120677C86DD /* RemoteMacTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteMacTests.swift; sourceTree = "<group>"; };
@@ -609,6 +611,7 @@
 			children = (
 				EDDE2E9B878FA712B0BC22A2 /* AppModel.swift */,
 				10F0FC747761A1634723D818 /* Automation.swift */,
+				F454C2F88E55B8DB42B497EE /* Bench.swift */,
 				03A84A29C42BFBB051FE18DF /* CcxMacApp.swift */,
 				02556903F4D8475B1D3CFC08 /* Notifier.swift */,
 			);
@@ -818,6 +821,7 @@
 				752D79A4E16743673ABE3344 /* AppModel.swift in Sources */,
 				64BCE5A3914E359BEFB48CE5 /* AppUpdates.swift in Sources */,
 				A23957FA9D5F07F3BE0D2E9F /* Automation.swift in Sources */,
+				6BDDAAFE464402EFC376CC8A /* Bench.swift in Sources */,
 				47C550BFA6A3F764FB467A5E /* Branches.swift in Sources */,
 				6E57DB433388F9A0751159EF /* Brand.swift in Sources */,
 				8C55546452B1EAE6EDEF64DA /* CaptureField.swift in Sources */,

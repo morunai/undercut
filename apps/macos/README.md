@@ -40,6 +40,23 @@ isolated label, so `dev.ccx.daemon` is never touched. Any non-default `CCX_HOME`
 `~/Library/Application Support/ccx/isolated/<label>/` (label `dev.ccx.daemon.isolated-<port>`). A setting that still
 collides with the real install (label `dev.ccx.daemon`, port 47800, `~/.ccx`) stops the app before any launchctl call.
 
+## Performance
+
+`scripts/bench.ts` runs the real app, isolated and with 40 threads in the sidebar, through what people do (scroll, type,
+switch tabs) and says what each cost. It needs a Debug build with optimisation on:
+
+```sh
+xcodebuild -project CcxMac.xcodeproj -scheme Ccx -configuration Debug -derivedDataPath build/Bench \
+  SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule GCC_OPTIMIZATION_LEVEL=s ENABLE_DEBUG_DYLIB=NO build
+bun scripts/bench.ts build/Bench/Build/Products/Debug/ccx.app --save /tmp/before.json    # then change something, build,
+bun scripts/bench.ts build/Bench/Build/Products/Debug/ccx.app --compare /tmp/before.json # and compare
+```
+
+Its window covers part of the screen for about a minute and never takes the keyboard. Look at `layouts/s` first: it does
+not depend on how fast or busy the Mac is, and text that scrolls or is typed in a terminal should need almost none.
+`--why <file>` names who asked for them, `--sample <dir>` profiles each scenario. CPU and dropped refreshes vary with what
+else runs; compare them on a quiet Mac, more than once.
+
 ## Keyboard: overlays own it
 
 While the ⌘K palette, the ⌘F find bar, an inline rename field or a sheet is up, no terminal takes typed input
