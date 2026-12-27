@@ -24,8 +24,10 @@ struct TabBarView: View {
 
     private var tabStrip: some View {
         HStack(spacing: 3) {
-            ForEach(Array(model.tabs.tabs.enumerated()), id: \.element) { index, tab in
-                TabItem(tab: tab, index: index, compact: scrolls).id(tab)
+            // Which one is selected is told to each: read by all of them, every switch would draw them all again.
+            let selected = model.inboxOpen || model.landingShown ? nil : model.selectedTab
+            ForEach(model.tabs.tabs, id: \.self) { tab in
+                TabItem(tab: tab, selected: tab == selected, compact: scrolls).id(tab)
             }
         }
     }
@@ -159,7 +161,7 @@ struct PlusMenuButton: View {
 private struct TabItem: View {
     @Environment(AppModel.self) private var model
     var tab: TabID
-    var index: Int
+    var selected: Bool
     var compact = false
     @State private var hover = false
     @State private var dropTarget = false
@@ -167,7 +169,6 @@ private struct TabItem: View {
     @State private var draft = ""
 
     var body: some View {
-        let selected = model.selectedTab == tab && !model.inboxOpen && !model.landingShown
         let dropAfter = dropTarget && model.draggedTab.map { model.dropsAfter(tab, dragged: $0) } == true
         HStack(spacing: 7) {
             icon

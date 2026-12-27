@@ -89,7 +89,9 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var isTerminal: Bool
     /// Epoch ms the running turn started (working rows show the live elapsed time).
     var workingSince: Int?
+    /// 0 while it works: the row then shows how long, and this moves all the time.
     var updatedAt: Int
+    /// What a turn does right now is not in it (`MacStore.toolHint`).
     var live: SidebarLive?
     /// "EXIT 1" / "FAILED" on failed rows.
     var exitTag: String?
@@ -122,6 +124,14 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
         return branch
     }
     var dim: Bool { glyph == .exited || glyph == .done || glyph == .dormant }
+
+    /// With what its turn does now, where that is known.
+    func at(_ hint: String?) -> SidebarRow {
+        guard let hint else { return self }
+        var row = self
+        row.live?.detail = hint
+        return row
+    }
 }
 
 /// A root thread and its forks (depth-first, oldest fork first). Forks always follow their root's group.
@@ -174,6 +184,13 @@ struct SidebarProject: Identifiable, Equatable, Sendable {
     var worktrees: [SidebarWorktree]
     /// No thread at all (offers "Start Claude or a terminal…").
     var hasNoThreads: Bool
+    /// Without its threads, which have items of their own: a change in one of them is none in the project's.
+    var header: SidebarProject {
+        var project = self
+        (project.groups, project.ungrouped, project.done) = ([], [], [])
+        project.distribution = SidebarDistribution()
+        return project
+    }
     var doneCount: Int { done.reduce(0) { $0 + $1.rows.count } }
     /// Worktrees no thread works in: a repo's idle worktrees, a workspace's unclaimed lanes (the header's ⎇ button).
     var idleWorktreeCount: Int { worktrees.count + lanes.count }
@@ -206,8 +223,7 @@ struct SidebarModel: Equatable, Sendable {
 
     // MARK: Build
 
-    static func build(state: DaemonState, groups: [GroupInfo], worktrees: [String: [ProjectWorktree]] = [:],
-                      toolHints: [String: String] = [:]) -> SidebarModel {
+    static func build(state: DaemonState, groups: [GroupInfo], worktrees: [String: [ProjectWorktree]] = [:]) -> SidebarModel {
         var model = SidebarModel()
         // Terminals of no project: first, and only while there are some.
         let used = Set(state.threads.map(\.projectID)).union(groups.map(\.projectId))
@@ -256,7 +272,7 @@ struct SidebarModel: Equatable, Sendable {
             } else if glyph == .working {
                 let verb = activity?.state == .working ? activity?.verb ?? "Working" : "Working"
                 let agents = agentsByThread[t.id] ?? []
-                let detail = toolHints[t.id] ?? agents.min { $0.startedAt < $1.startedAt }?.label ?? ""
+                let detail = agents.min { $0.startedAt < $1.startedAt }?.label ?? ""
                 live = SidebarLive(verb: verb.isEmpty ? "Working" : verb, detail: detail, waiting: false)
             } else if glyph == .waiting {
                 if let p = permissionByThread[t.id] {
@@ -295,7 +311,7 @@ struct SidebarModel: Equatable, Sendable {
             return SidebarRow(id: t.id, projectId: t.projectID, groupId: groupId, rootId: rootId, title: t.title, agent: t.otherAgent,
                               status: t.status, glyph: glyph, icon: state.icons[t.id] ?? .of(t), pickedIcon: t.pickedIconLabel, place: place,
                               depth: depth, isTerminal: t.kind == .terminal,
-                              workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
+                              workingSince: since, updatedAt: glyph == .working ? 0 : t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
                               lanes: lanes, runningAgents: background.count - shells, runningShells: shells,
                               background: background.map { firstLine($0.label) },
                               agents: background.filter { $0.kind == .subagent }

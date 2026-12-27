@@ -110,9 +110,7 @@ struct ThreadRow: View {
             guard let id = items.first.flatMap(ThreadDrag.threadId) else { return false }
             return model.store.dropThread(id, onRow: row)
         } isTargeted: { dropTarget = $0 }
-        .help([row.title, row.agent.map { "Runs \(CodingAgent.name($0))" }, row.live.map { "\($0.verb) \($0.detail)" }, row.place?.text].compactMap { $0 }.joined(separator: "\n"))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
+        .modifier(RowDescription(row: row, preview: preview, asked: hover))
         .accessibilityHint("Opens the thread")
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { model.openRow(row.id) }
@@ -289,6 +287,25 @@ struct ThreadRow: View {
         } else {
             Text(SidebarTime.ago(row.updatedAt, now: now)).font(SB.mono).foregroundStyle(SB.faint)
         }
+    }
+}
+
+/// The row's tooltip and VoiceOver label. They name the file or command the turn is at, which changes with every tool call:
+/// followed only while someone may get to know it.
+private struct RowDescription: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    var row: SidebarRow
+    var preview: Bool
+    /// The pointer is on the row.
+    var asked: Bool
+
+    func body(content: Content) -> some View {
+        let row = row.isWorking && !row.awaitsAgents && (asked || voiceOver) ? row.at(model.store.toolHint(row.id)) : row
+        content
+            .help([row.title, row.agent.map { "Runs \(CodingAgent.name($0))" }, row.live.map { "\($0.verb) \($0.detail)" }, row.place?.text].compactMap { $0 }.joined(separator: "\n"))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
     }
 }
 

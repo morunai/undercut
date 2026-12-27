@@ -70,6 +70,7 @@ final class AppModel {
                 self.split = nil
                 splitFocused = false
             }
+            markSidebarSelection()
         }
     }
     var paletteOpen = false {
@@ -105,7 +106,9 @@ final class AppModel {
         didSet { if worktreeLanding != nil { projectLanding = nil; inboxOpen = false } }
     }
     /// The Inbox is shown in place of the selected tab (⌘I).
-    private(set) var inboxOpen = false
+    private(set) var inboxOpen = false {
+        didSet { if inboxOpen != oldValue { markSidebarSelection() } }
+    }
     /// The usage popover at the foot of the sidebar (⌘U).
     var usageOpen = false
     /// Side-by-side split (⌘D): this tab is shown to the right of the selected one.
@@ -533,6 +536,39 @@ final class AppModel {
     // MARK: Tabs
 
     var selectedTab: TabID? { tabs.selected }
+
+    /// The thread whose row the sidebar marks.
+    @ObservationIgnored private(set) lazy var sidebarSelection: String? = selectedForSidebar
+
+    private var selectedForSidebar: String? {
+        if case .thread(let id) = tabs.selected, !inboxOpen { return id }
+        return nil
+    }
+
+    @MainActor
+    @Observable
+    final class SidebarMark {
+        fileprivate(set) var on: Bool
+        init(_ on: Bool) { self.on = on }
+    }
+
+    /// One for each thread somebody asked about: selecting another tab tells the rows of two threads, not the whole list.
+    @ObservationIgnored private var sidebarMarks: [String: SidebarMark] = [:]
+
+    func isSidebarSelection(_ threadId: String) -> Bool {
+        if let mark = sidebarMarks[threadId] { return mark.on }
+        let mark = SidebarMark(threadId == sidebarSelection)
+        sidebarMarks[threadId] = mark
+        return mark.on
+    }
+
+    private func markSidebarSelection() {
+        let old = sidebarSelection, new = selectedForSidebar
+        guard new != old else { return }
+        sidebarSelection = new
+        if let old { sidebarMarks[old]?.on = false }
+        if let new { sidebarMarks[new]?.on = true }
+    }
 
     var selectedThread: CcxThread? {
         if case .thread(let id) = tabs.selected { return store.thread(id) }

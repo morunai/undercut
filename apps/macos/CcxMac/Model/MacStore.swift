@@ -79,10 +79,15 @@ final class MacStore {
     private(set) var marks: [String: ThreadMark] = [:]
     private(set) var threadColors: [String: GroupColor] = [:]
     private(set) var waitingInput = 0
+    private(set) var counts = SidebarCounts()
     /// What waits for the user and what runs, across projects; kept like `sidebar`.
     private(set) var inbox = Inbox()
-    /// Thread id → what its turn is doing now ("Edit LoginStep.tsx"), from the newest tool call streamed in.
+    /// Its items on their own, for the sidebar's button: what runs changes with every tool call.
+    private(set) var inboxItems: [InboxItem] = []
+    /// Thread id → what its turn is doing now ("Edit LoginStep.tsx"), from the newest tool call streamed in. Not in
+    /// `sidebar`: only a row's tooltip says it, and each call would draw the whole list again.
     @ObservationIgnored private var toolHints: [String: String] = [:]
+    @ObservationIgnored private var hintSignals: [String: ObservedState.Signal] = [:]
     var toast: Toast?
     /// Phones waiting for "Allow" (Q1): `pairing.requested` events and `GET /v1/pairing/pending` on connect.
     private(set) var pairingClaims: [PairingClaim] = []
@@ -139,6 +144,7 @@ final class MacStore {
     /// Inside `apply(batch:)`: sidebar and membership rebuilds wait for the end of the batch.
     @ObservationIgnored private var batching = false
     @ObservationIgnored private var sidebarStale = false
+    @ObservationIgnored private var inboxStale = false
     @ObservationIgnored private var membershipStale = false
     /// How often the sidebar model was rebuilt (tests: once per batch).
     @ObservationIgnored private(set) var sidebarBuilds = 0
@@ -247,6 +253,7 @@ final class MacStore {
         batching = false
         if membershipStale { updateMembership() }
         if sidebarStale { refreshSidebar() }
+        if inboxStale { refreshInbox() }
     }
 
     /// A `snapshot` holds the daemon state every earlier daemon event led to, so those are not replayed. Mac-only
@@ -357,14 +364,14 @@ final class MacStore {
         if batching { sidebarStale = true; return }
         sidebarStale = false
         sidebarBuilds += 1
-        let nextInbox = Inbox.build(state.current, hints: toolHints)
-        if nextInbox != inbox { inbox = nextInbox }
-        let next = SidebarModel.build(state: state.current, groups: groups, worktrees: worktrees, toolHints: toolHints)
+        refreshInbox()
+        let next = SidebarModel.build(state: state.current, groups: groups, worktrees: worktrees)
         if next != sidebar {
             sidebar = next
             if next.marks != marks { marks = next.marks }
             if next.threadColors != threadColors { threadColors = next.threadColors }
             if next.counts.input != waitingInput { waitingInput = next.counts.input }
+            if next.counts != counts { counts = next.counts }
             if TerminalSession.perfProbe {
                 let rows = next.projects.reduce(0) { n, p in
                     n + (p.groups.flatMap(\.trees) + p.ungrouped + p.done).reduce(0) { $0 + $1.rows.count }
@@ -373,6 +380,29 @@ final class MacStore {
                 fflush(stdout)
             }
         }
+    }
+
+    private func refreshInbox() {
+        if batching { inboxStale = true; return }
+        inboxStale = false
+        let next = Inbox.build(state.current, hints: toolHints)
+        guard next != inbox else { return }
+        inbox = next
+        if next.items != inboxItems { inboxItems = next.items }
+    }
+
+    /// What a working thread's turn does now, as far as its messages say.
+    func toolHint(_ threadId: String) -> String? {
+        let signal = hintSignals[threadId] ?? ObservedState.Signal()
+        hintSignals[threadId] = signal
+        _ = signal.changes
+        return toolHints[threadId]
+    }
+
+    private func setToolHint(_ hint: String?, _ threadId: String) {
+        toolHints[threadId] = hint
+        hintSignals[threadId]?.bump()
+        if hint == nil { hintSignals[threadId] = nil }
     }
 
     /// Whether an event can change what the sidebar shows.
@@ -496,7 +526,7 @@ final class MacStore {
             activity.observe(threadId: t.id, from: state.current.thread(t.id)?.status, to: t.status, at: now)
         case .threadRemoved(let id):
             activity.forget(id)
-            toolHints[id] = nil
+            setToolHint(nil, id)
             dropFeeds { $0.threadId == id }
         case .projectRemoved(let id):
             let gone = Set(state.current.threads(inProject: id).map(\.id))
@@ -601,8 +631,8 @@ final class MacStore {
         }
         let tid = key.threadId
         if key.agentId == nil, let hint = Self.toolHint(messages), toolHints[tid] != hint {
-            toolHints[tid] = hint
-            if state.current.thread(tid)?.status == .working || state.current.activities[tid]?.state == .working { refreshSidebar() }
+            setToolHint(hint, tid)
+            if state.current.thread(tid)?.status == .working || state.current.activities[tid]?.state == .working { refreshInbox() }
         }
     }
 
