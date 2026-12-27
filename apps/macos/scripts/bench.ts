@@ -33,6 +33,7 @@ const LIMITS: Record<string, Limit> = {
   "a program that keeps printing": { cpu: 40, layouts: 10, dropped: 5 },
   typing: { cpu: 40, layouts: 15, dropped: 5 },
   "scroll the sidebar": { cpu: 80, dropped: 15 },
+  "a chat at rest": { cpu: 8, layouts: 5 },
   "scroll a chat": { cpu: 85, dropped: 20 },
   "read a chat": { cpu: 85, dropped: 20 },
   "open a chat": { cpu: 85 },

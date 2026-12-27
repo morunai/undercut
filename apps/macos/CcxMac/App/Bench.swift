@@ -101,6 +101,7 @@ enum Bench {
             await pause(1)
             for _ in 0..<40 { Automation.run("fake-transcript:\(plan.chat)", model: model) }
             await pause(2.5)
+            await measure("a chat at rest") { await pause(2) }
             if let chat = scrollView(in: shellWindow(screen, model), leftmost: false) {
                 await measure("scroll a chat") { await flick(chat) }
                 await measure("read a chat") { await flick(chat, points: 1200) }
@@ -211,6 +212,7 @@ enum Bench {
         if let only, !name.contains(only) { return }
         LayoutCounter.install()
         LayoutCounter.reasons = [:]
+        LayoutCounter.views = [:]
         print("BENCH start \(name)")
         fflush(stdout)
         let refreshes = Refreshes()
@@ -226,7 +228,8 @@ enum Bench {
                                      "dropped": round(dropped * 1000) / 10, "worst": round(worst * 10000) / 10, "memory": footprint()]
         if let data = try? JSONSerialization.data(withJSONObject: result, options: .sortedKeys) {
             print("BENCH " + String(decoding: data, as: UTF8.self))
-            for (stack, n) in LayoutCounter.reasons.sorted(by: { $0.value > $1.value }).prefix(4) {
+            for (view, n) in LayoutCounter.views.sorted(by: { $0.value > $1.value }).prefix(8) { print("LAID OUT \(n) times: \(view)") }
+            for (stack, n) in LayoutCounter.reasons.sorted(by: { $0.value > $1.value }).prefix(8) {
                 print("WHY \(name): \(n) times\n\(stack)")
             }
             fflush(stdout)
@@ -279,6 +282,8 @@ private enum LayoutCounter {
     static var asksWhy = false
     /// Stack traces of what marked a hosting view for layout.
     static var reasons: [String: Int] = [:]
+    /// Layouts of each hosting view, by its type and size.
+    static var views: [String: Int] = [:]
     private static var counted: [AnyClass] = []
 
     /// The hosting views on screen now. Each is a class of its own (the type of its root view), and none calls
@@ -287,7 +292,9 @@ private enum LayoutCounter {
         var classes: [AnyClass] = []
         func walk(_ view: NSView) {
             let type: AnyClass = type(of: view)
-            if String(describing: type).contains("HostingView"), !classes.contains(where: { $0 == type }) { classes.append(type) }
+            // Also a subclass of ours, whatever its name.
+            let isHosting = sequence(first: type, next: { class_getSuperclass($0) }).contains { String(describing: $0).hasPrefix("NSHostingView") }
+            if isHosting, !classes.contains(where: { $0 == type }) { classes.append(type) }
             view.subviews.forEach(walk)
         }
         for window in NSApp.windows { if let root = window.contentView?.superview ?? window.contentView { walk(root) } }
@@ -298,7 +305,10 @@ private enum LayoutCounter {
             counted.append(type)
             let original = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (NSView, Selector) -> Void).self)
             let counting: @convention(block) (NSView) -> Void = { view in
-                MainActor.assumeIsolated { count += 1 }
+                MainActor.assumeIsolated {
+                    count += 1
+                    if asksWhy { views["\(String(describing: Swift.type(of: view)).prefix(60)) \(Int(view.frame.width))x\(Int(view.frame.height / 100))00", default: 0] += 1 }
+                }
                 original(view, #selector(NSView.layout))
             }
             if asksWhy { countReasons(type) }
@@ -313,7 +323,7 @@ private enum LayoutCounter {
         let asking: @convention(block) (NSView, Bool) -> Void = { view, needed in
             MainActor.assumeIsolated {
                 guard needed, !view.needsLayout else { return }
-                let stack = Foundation.Thread.callStackSymbols.dropFirst(2).prefix(60).joined(separator: "\n")
+                let stack = "of \(String(describing: Swift.type(of: view)).prefix(60))\n" + Foundation.Thread.callStackSymbols.dropFirst(2).prefix(60).joined(separator: "\n")
                 reasons[stack, default: 0] += 1
             }
             original(view, selector, needed)
