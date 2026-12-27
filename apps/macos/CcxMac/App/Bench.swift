@@ -5,6 +5,7 @@ import AppKit
 /// switch tabs) and prints what it cost as one "BENCH {json}" line:
 ///
 /// - `cpu`: main-thread CPU, percent of the time it took (not the wall clock: other programs do not count).
+/// - `all`: CPU of every thread of the app: what the main thread hands to others (drawing, the socket) counts here.
 /// - `layouts`: layouts of SwiftUI hosting views a second. Text that scrolls in a terminal needs none. This one is the
 ///   same on every Mac, and catches what a small test window is too fast to show.
 /// - `dropped`: screen refreshes the main thread missed, percent; `worst`: the longest it was away, in milliseconds.
@@ -189,12 +190,15 @@ enum Bench {
         let refreshes = Refreshes()
         let layouts = LayoutCounter.count
         let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let all = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
         let began = CACurrentMediaTime()
         await work()
         let time = CACurrentMediaTime() - began
         let used = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e9
+        let usedAll = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - all) / 1e9
         let (dropped, worst) = refreshes.stop()
         let result: [String: Any] = ["name": name, "cpu": round(used / time * 1000) / 10,
+                                     "all": round(usedAll / time * 1000) / 10,
                                      "layouts": round(Double(LayoutCounter.count - layouts) / time * 10) / 10,
                                      "dropped": round(dropped * 1000) / 10, "worst": round(worst * 10000) / 10, "memory": footprint()]
         if let data = try? JSONSerialization.data(withJSONObject: result, options: .sortedKeys) {
