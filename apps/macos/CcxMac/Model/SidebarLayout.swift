@@ -33,22 +33,43 @@ struct SidebarItem: Identifiable, Equatable, Sendable {
     var groupColor: GroupColor?
     var inGroupBody = false
     var box: SidebarBox?
+    /// The threads of its tree, and where it sits in the box around them: `marked(selected:)`.
+    var treeThreads: [String] = []
+    var placeInTree: SidebarBox?
     /// Last lane / fork of its level in the tree: the connector ends at its middle.
     var lastInNest = false
     var selected = false
     /// A thread row whose lanes are folded away: they are only the count on its ⎇ button.
     var lanesFolded = false
+
+    /// As it looks while `thread` is the selected one. Apart from the layout, so that selecting another thread draws two
+    /// trees again and not the list.
+    func marked(selected thread: String?) -> SidebarItem {
+        guard let thread, treeThreads.contains(thread) else { return self }
+        var item = self
+        item.box = placeInTree
+        if case .row(let r, _) = kind { item.selected = r.id == thread }
+        return item
+    }
 }
 
 enum SidebarLayout {
+    /// The list with `selected` marked in it.
     static func items(_ m: SidebarModel, selected: String?, expandedDone: Set<String> = [],
+                      expandedWorktrees: Set<String> = [], collapsedProjects: Set<String> = [],
+                      foldedLanes: Set<String> = [], filtering: Bool = false) -> [SidebarItem] {
+        items(m, expandedDone: expandedDone, expandedWorktrees: expandedWorktrees, collapsedProjects: collapsedProjects,
+              foldedLanes: foldedLanes, filtering: filtering).map { $0.marked(selected: selected) }
+    }
+
+    static func items(_ m: SidebarModel, expandedDone: Set<String> = [],
                       expandedWorktrees: Set<String> = [], collapsedProjects: Set<String> = [],
                       foldedLanes: Set<String> = [], filtering: Bool = false) -> [SidebarItem] {
         var out: [SidebarItem] = []
         for (pi, p) in m.projects.enumerated() {
             if pi > 0 { out.append(SidebarItem(id: "gap-\(p.id)", kind: .gap(8))) }
             let collapsed = collapsedProjects.contains(p.id) && !filtering
-            out.append(SidebarItem(id: "h-\(p.id)", kind: .project(p, collapsed: collapsed)))
+            out.append(SidebarItem(id: "h-\(p.id)", kind: .project(p.header, collapsed: collapsed)))
             if collapsed { continue }
             // A repo's idle worktrees and a workspace's unclaimed lanes (its child repos' worktrees) fold the same way:
             // folded (the default) they are only a count on the project header; shown, they open right under it,
@@ -73,40 +94,39 @@ enum SidebarLayout {
                 if s.group.collapsed {
                     for r in s.waitingPreview {
                         out.append(SidebarItem(id: "p-\(r.id)", kind: .row(r, preview: true), groupColor: s.group.color,
-                                               selected: r.id == selected))
+                                               treeThreads: [r.id]))
                     }
                     continue
                 }
                 if s.trees.isEmpty {
                     out.append(SidebarItem(id: "ge-\(s.id)", kind: .groupEmpty(groupId: s.id), groupColor: s.group.color, inGroupBody: true))
                 }
-                for t in s.trees { out += treeItems(t, color: s.group.color, inGroup: true, selected: selected, foldedLanes: foldedLanes) }
+                for t in s.trees { out += treeItems(t, color: s.group.color, inGroup: true, foldedLanes: foldedLanes) }
                 out.append(SidebarItem(id: "gb-\(s.id)", kind: .gap(4)))
             }
             if !p.groups.isEmpty && (!p.ungrouped.isEmpty || !filtering) {
                 out.append(SidebarItem(id: "ng-\(p.id)", kind: .noGroup(projectId: p.id)))
             }
-            for t in p.ungrouped { out += treeItems(t, color: nil, inGroup: false, selected: selected, foldedLanes: foldedLanes) }
+            for t in p.ungrouped { out += treeItems(t, color: nil, inGroup: false, foldedLanes: foldedLanes) }
             if !p.done.isEmpty {
                 let open = expandedDone.contains(p.id)
                 out.append(SidebarItem(id: "d-\(p.id)", kind: .done(projectId: p.id, count: p.doneCount, expanded: open)))
                 if open {
-                    for t in p.done { out += treeItems(t, color: nil, inGroup: false, selected: selected, foldedLanes: foldedLanes) }
+                    for t in p.done { out += treeItems(t, color: nil, inGroup: false, foldedLanes: foldedLanes) }
                 }
             }
         }
         return out
     }
 
-    /// A tree's rows with each row's lanes right under it, unless they are folded; boxed when it holds the selected
-    /// thread. Forks never fold: they are threads that may wait for the user.
-    static func treeItems(_ t: SidebarTree, color: GroupColor?, inGroup: Bool, selected: String?,
+    /// A tree's rows with each row's lanes right under it, unless they are folded. Forks never fold: they are threads that may wait for the user.
+    static func treeItems(_ t: SidebarTree, color: GroupColor?, inGroup: Bool,
                           foldedLanes: Set<String> = []) -> [SidebarItem] {
         var items: [(SidebarItem, depth: Int)] = []
         for r in t.rows {
             let folded = !r.lanes.isEmpty && foldedLanes.contains(r.id)
             items.append((SidebarItem(id: r.id, kind: .row(r, preview: false), groupColor: color, inGroupBody: inGroup,
-                                      selected: r.id == selected, lanesFolded: folded), r.depth))
+                                      lanesFolded: folded), r.depth))
             if folded { continue }
             for l in r.lanes {
                 items.append((SidebarItem(id: "l-\(r.id)-\(l.id)", kind: .lane(l, depth: r.depth + 1), groupColor: color,
@@ -117,10 +137,10 @@ enum SidebarLayout {
             let next = items.indices.contains(i + 1) ? items[i + 1].depth : 0
             items[i].0.lastInNest = next < items[i].depth
         }
-        if t.contains(selected) {
-            for i in items.indices {
-                items[i].0.box = items.count == 1 ? .single : i == 0 ? .top : i == items.count - 1 ? .bottom : .middle
-            }
+        let threads = t.rows.map(\.id)
+        for i in items.indices {
+            items[i].0.treeThreads = threads
+            items[i].0.placeInTree = items.count == 1 ? .single : i == 0 ? .top : i == items.count - 1 ? .bottom : .middle
         }
         return items.map(\.0)
     }

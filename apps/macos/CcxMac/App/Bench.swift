@@ -10,6 +10,9 @@ import AppKit
 ///   same on every Mac, and catches what a small test window is too fast to show.
 /// - `dropped`: screen refreshes the main thread missed, percent; `worst`: the longest it was away, in milliseconds.
 /// - `memory`: the app's footprint in MB.
+/// - `work`: million instructions a second, all threads of the app: hardly depends on what else the Mac does, so small
+///   differences show here.
+/// - `wakeups`: how often the app woke an idle processor, a second.
 @MainActor
 enum Bench {
     struct Plan: Decodable {
@@ -58,14 +61,29 @@ enum Bench {
         }
 
         await show(plan.screen)
-        await measure("idle") { await pause(2) }
+        await measure("idle", refreshes: false) { await pause(4) }
         guard let screen = terminal(plan.screen) else { return print("BENCH failed: no terminal") }
         await measure("scroll a program") { await flick(screen) }
         working(true)
         await pause(1)
-        await measure("8 threads working") { await pause(2) }
+        await measure("8 threads working", refreshes: false) { await pause(4) }
         await measure("scroll, 8 threads working") { await flick(screen) }
+        let batches = burst(plan, model)
+        if batches.joined().count != 960 { print("BENCH failed: the burst has \(batches.joined().count) events") }
+        await measure("a burst of updates") {
+            for events in batches {
+                model.store.apply(batch: events)
+                await pause(0.05)
+            }
+        }
+        for id in plan.others.prefix(8) + [plan.screen] { model.store.apply(.threadActivity(threadId: id, activity: nil)) }
         working(false)
+        // The thread on screen worked and is done: nothing on screen changes any more.
+        for change in ["claudeRunning=true", "status=\"working\"", "status=\"idle\""] {
+            Automation.run("fake-thread:\(plan.screen):\(change)", model: model)
+            await pause(1.2)
+        }
+        await measure("idle after a turn", refreshes: false) { await pause(4) }
 
         await show(plan.stream)
         await measure("a program that keeps printing") { await pause(2) }
@@ -124,14 +142,20 @@ enum Bench {
             await measure("a reply streams into a chat") { await stream(into: thread, model) }
         }
 
+        // Weak: what is still there once the tabs are closed is a leak.
+        let sessions = NSHashTable<TerminalSession>.weakObjects(), views = NSHashTable<CcxTerminalView>.weakObjects()
         for i in 0..<plan.churn {
             model.open(.thread(plan.others[i % plan.others.count]))
             await pause(0.05)
+            for s in model.terminals.all { sessions.add(s); views.add(s.view) }
             if i % 10 == 9 { model.closeOtherTabs(.thread(plan.others[i % plan.others.count])) }
         }
         await show(plan.screen)
         model.closeOtherTabs(.thread(plan.screen))
         await pause(1.5)
+        if plan.churn > 0 {
+            print("BENCH open terminals: \(model.terminals.all.count), in memory: \(sessions.allObjects.count) sessions, \(views.allObjects.count) views")
+        }
         if let screen = terminal(plan.screen) {
             await measure("scroll a program, after use") { await flick(screen) }
         }
@@ -151,6 +175,34 @@ enum Bench {
             model.store.apply(.transcriptPartial(LivePart(threadId: thread.id, sessionId: thread.activeSessionID ?? "demo", messageId: "bench",
                                                           part: part, text: text, isFinal: false)))
             await pause(0.05)
+        }
+    }
+
+    /// What the daemon sends while eight threads and the one on screen work hard: 60 batches, each with a tool call, the
+    /// turn's clock and tokens, a statusline and the thread itself, of four of them.
+    private static func burst(_ plan: Plan, _ model: AppModel) -> [[MacEvent]] {
+        let threads = Array(plan.others.prefix(8)) + [plan.screen]
+        func data(_ json: Any) -> Data { (try? JSONSerialization.data(withJSONObject: json)) ?? Data() }
+        let held = threads.map { id in
+            model.store.thread(id).flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] } ?? [:]
+        }
+        let started = Date().epochMs
+        return (0..<60).map { i in
+            (0..<4).flatMap { k -> [MacEvent] in
+                let n = (i + k) % threads.count, id = threads[n], now = started + i * 50
+                let thread = try? WireCompat.decodeThread(held[n].merging(["updatedAt": now, "status": "working"]) { $1 })
+                let activity = try? JSONDecoder().decode(ThreadActivity.self, from: data(
+                    ["threadId": id, "state": "working", "verb": "Brewing", "text": "", "startedAt": started, "elapsedSec": i / 20,
+                     "tokens": 100 * i, "tokensDirection": "down", "updatedAt": now]))
+                let line = try? JSONDecoder().decode(Statusline.self, from: data(
+                    ["threadId": id, "model": "Model", "contextPct": 20 + i / 4, "updatedAt": now, "raw": [String: String]()]))
+                let call = try? JSONDecoder().decode([TranscriptMessage].self, from: data(
+                    [["kind": "tool_use", "name": "Read", "toolUseId": "\(i)-\(k)", "uuid": "\(i)-\(k)", "sessionId": "s", "ts": now,
+                      "input": ["file_path": "/shop/file\(i / 3).ts"]]]))
+                return [thread.map { .threadUpserted($0) }, activity.map { .threadActivity(threadId: id, activity: $0) },
+                        line.map { .statusline($0) }, call.map { .transcriptAppended(threadId: id, agentId: nil, messages: $0) }]
+                    .compactMap { $0.map(MacEvent.daemon) }
+            }
         }
     }
 
@@ -215,27 +267,33 @@ enum Bench {
 
     // MARK: Measuring
 
-    private static func measure(_ name: String, _ work: () async -> Void) async {
+    /// `refreshes`: follow the screen's; not at rest, where that itself is most of what the app does.
+    private static func measure(_ name: String, refreshes follow: Bool = true, _ work: () async -> Void) async {
         if let only, !name.contains(only) { return }
         LayoutCounter.install()
         LayoutCounter.reasons = [:]
         LayoutCounter.views = [:]
         print("BENCH start \(name)")
         fflush(stdout)
-        let refreshes = Refreshes()
+        let refreshes = follow ? Refreshes() : nil
         let layouts = LayoutCounter.count
         let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let all = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        let before = usage()
         let began = CACurrentMediaTime()
         await work()
         let time = CACurrentMediaTime() - began
         let used = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e9
         let usedAll = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - all) / 1e9
         let (dropped, worst) = refreshes.stop()
+        let after = usage()
+        let (dropped, worst) = refreshes?.stop() ?? (0, 0)
         let result: [String: Any] = ["name": name, "cpu": round(used / time * 1000) / 10,
                                      "all": round(usedAll / time * 1000) / 10,
                                      "layouts": round(Double(LayoutCounter.count - layouts) / time * 10) / 10,
-                                     "dropped": round(dropped * 1000) / 10, "worst": round(worst * 10000) / 10, "memory": footprint()]
+                                     "dropped": round(dropped * 1000) / 10, "worst": round(worst * 10000) / 10, "memory": footprint(),
+                                     "work": round(Double(after.instructions - before.instructions) / time / 1e5) / 10,
+                                     "wakeups": round(Double(after.wakeups - before.wakeups) / time * 10) / 10]
         if let data = try? JSONSerialization.data(withJSONObject: result, options: .sortedKeys) {
             print("BENCH " + String(decoding: data, as: UTF8.self))
             for (view, n) in LayoutCounter.views.sorted(by: { $0.value > $1.value }).prefix(8) { print("LAID OUT \(n) times: \(view)") }
@@ -244,6 +302,14 @@ enum Bench {
             }
             fflush(stdout)
         }
+    }
+
+    private static func usage() -> (instructions: UInt64, wakeups: UInt64) {
+        var info = rusage_info_v4()
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+        }
+        return ok == 0 ? (info.ri_instructions, info.ri_interrupt_wkups) : (0, 0)
     }
 
     private static func footprint() -> Int {

@@ -19,13 +19,25 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-type Result = { name: string; cpu: number; all?: number; layouts: number; dropped: number; worst: number; memory: number };
-type Limit = Partial<Record<"cpu" | "layouts" | "dropped" | "worst" | "memory", number>>;
+type Result = {
+  name: string;
+  cpu: number;
+  all?: number;
+  layouts: number;
+  dropped: number;
+  worst: number;
+  memory: number;
+  work?: number;
+  wakeups?: number;
+};
+type Limit = Partial<Record<"cpu" | "layouts" | "dropped" | "worst" | "memory" | "work", number>>;
 
-/** Layouts are the same on every Mac, so their limits are tight; CPU and refreshes only catch what is far off. */
+/** Layouts are the same on every Mac, so their limits are tight; instructions nearly so. CPU and refreshes only catch what is far off. */
 const LIMITS: Record<string, Limit> = {
   idle: { cpu: 8, layouts: 5 },
   "8 threads working": { cpu: 15, layouts: 10 },
+  "idle after a turn": { cpu: 5, layouts: 5 },
+  "a burst of updates": { cpu: 60, work: 1200 },
   // Drawn as one picture by the GPU, a terminal costs about 120 MB more.
   "scroll a program": { cpu: 60, layouts: 5, dropped: 10, memory: 150 },
   "scroll, 8 threads working": { cpu: 65, layouts: 10, dropped: 10 },
@@ -235,28 +247,32 @@ async function bench(): Promise<Result[]> {
     rmSync(root, { recursive: true, force: true });
   }
   if (why) writeFileSync(why, log.slice(log.indexOf("BENCH start")));
+  notes.push(...(log.match(/^BENCH open terminals.*$/gm) ?? []).map((l) => l.slice(6)));
   return log
     .split("\n")
     .filter((l) => l.startsWith("BENCH {"))
     .map((l) => JSON.parse(l.slice(6)) as Result);
 }
 
+const notes: string[] = [];
 const results = await bench();
+for (const note of notes) console.log(note);
 const before: Result[] = compare ? JSON.parse(readFileSync(compare, "utf8")) : [];
 const problems: string[] = [];
 for (const name of Object.keys(LIMITS))
   if (!results.some((r) => r.name === name) && !only && !(quick && name.endsWith("after use"))) problems.push(`${name}: did not run`);
 
 const cell = (v: unknown, n: number) => String(v).padStart(n);
-console.log(`${"".padEnd(32)}${cell("cpu %", 8)}${cell("all %", 8)}${cell("layouts/s", 11)}${cell("dropped %", 11)}${cell("worst ms", 10)}${cell("MB", 6)}`);
+console.log(`${"".padEnd(32)}${cell("cpu %", 8)}${cell("all %", 8)}${cell("layouts/s", 11)}${cell("dropped %", 11)}${cell("worst ms", 10)}${cell("MB", 6)}${cell("Minstr/s", 10)}${cell("wakes/s", 9)}`);
 for (const r of results) {
-  const over = Object.entries(LIMITS[r.name] ?? {}).filter(([k, max]) => r[k as keyof Limit] > max);
+  const over = Object.entries(LIMITS[r.name] ?? {}).filter(([k, max]) => (r[k as keyof Limit] ?? 0) > max);
   for (const [k, max] of over) problems.push(`${r.name}: ${k} ${r[k as keyof Limit]}, the limit is ${max}`);
   const was = before.find((b) => b.name === r.name);
   if (was && r.cpu > was.cpu * 1.3 + 3) problems.push(`${r.name}: cpu ${r.cpu}, was ${was.cpu}`);
+  if (was?.work && r.work && r.work > was.work * 1.3 + 10) problems.push(`${r.name}: Minstr/s ${r.work}, was ${was.work}`);
   if (was && r.layouts > was.layouts * 1.5 + 5) problems.push(`${r.name}: layouts ${r.layouts}, was ${was.layouts}`);
   console.log(
-    `${r.name.padEnd(32)}${cell(r.cpu, 8)}${cell(r.all ?? "", 8)}${cell(r.layouts, 11)}${cell(r.dropped, 11)}${cell(r.worst, 10)}${cell(r.memory, 6)}${over.length ? "  <" : ""}`,
+    `${r.name.padEnd(32)}${cell(r.cpu, 8)}${cell(r.all ?? "", 8)}${cell(r.layouts, 11)}${cell(r.dropped, 11)}${cell(r.worst, 10)}${cell(r.memory, 6)}${cell(r.work ?? "", 10)}${cell(r.wakeups ?? "", 9)}${over.length ? "  <" : ""}`,
   );
 }
 if (save) writeFileSync(save, `${JSON.stringify(results, null, 2)}\n`);

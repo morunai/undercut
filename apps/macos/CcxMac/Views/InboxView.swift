@@ -6,7 +6,7 @@ struct InboxButton: View {
     @State private var hover = false
 
     var body: some View {
-        let items = model.store.inbox.items
+        let items = model.store.inboxItems
         let on = model.inboxOpen
         Button { model.toggleInbox() } label: {
             HStack(spacing: 8) {

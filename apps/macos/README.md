@@ -55,7 +55,15 @@ bun scripts/bench.ts build/Bench/Build/Products/Debug/ccx.app --compare /tmp/bef
 Its window covers part of the screen for about a minute and never takes the keyboard. Look at `layouts/s` first: it does
 not depend on how fast or busy the Mac is, and text that scrolls or is typed in a terminal should need almost none.
 `--why <file>` names who asked for them, `--sample <dir>` profiles each scenario. CPU and dropped refreshes vary with what
-else runs; compare them on a quiet Mac, more than once.
+else runs; compare them on a quiet Mac, more than once. `Minstr/s` (instructions of the whole app) hardly does: it shows a
+difference of a tenth in two or three runs, and `--compare` looks at it too. Where something animates (the tab strip
+scrolling along), a faster app draws more frames, and both it and the layouts go up again. `wakes/s` is for the app at rest:
+about 3.
+
+What keeps the sidebar cheap: a row's tooltip follows a tool call only under the pointer (`MacStore.toolHint`), the selected
+row is marked apart from the list (`AppModel.isSidebarSelection`), and what would reach every row sits beside the list, not
+around it: the clock of "8m" and "Working 3m" (`SidebarClock`), and the keyboard focus (it is in SwiftUI's environment: every
+change of it goes through all that is inside).
 
 A chat (`Views/ChatScroll.swift`) is two hosting views in an AppKit scroll view: its rows, and below them what Claude does
 now. Scrolling moves them and lays nothing out; a reply being written leaves the rows alone. Rows must not depend on where

@@ -51,7 +51,7 @@ final class ChatFeedTests: XCTestCase {
                                                            "toolUseId": "t", "input": ["file_path": "/src/LoginStep.tsx"]])
         append(store, [use])
         XCTAssertTrue(store.heldFeeds.isEmpty)
-        XCTAssertEqual(store.sidebar.projects[0].ungrouped[0].rows[0].live?.detail, "Edit LoginStep.tsx")
+        XCTAssertEqual(store.toolHint("thr_1"), "Edit LoginStep.tsx")
     }
 
     /// A chat that was opened stays up to date behind another tab.

@@ -10,12 +10,12 @@ import SwiftUI
 /// background ("2 agents · 1 shell", unless Settings has the small count). Hover: "…" for the time.
 struct ThreadRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(SidebarClock.self) private var clock
     var row: SidebarRow
     var preview: Bool
     var selected: Bool
     var boxed: SidebarBox?
     var lanesFolded = false
-    var now: Date
     @State private var hover = false
     @State private var dropTarget = false
     /// The background line is out: it waits a moment, so a quick command does not push the rows below down and up again.
@@ -110,9 +110,7 @@ struct ThreadRow: View {
             guard let id = items.first.flatMap(ThreadDrag.threadId) else { return false }
             return model.store.dropThread(id, onRow: row)
         } isTargeted: { dropTarget = $0 }
-        .help([row.title, row.agent.map { "Runs \(CodingAgent.name($0))" }, row.live.map { "\($0.verb) \($0.detail)" }, row.place?.text].compactMap { $0 }.joined(separator: "\n"))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
+        .modifier(RowDescription(row: row, preview: preview, asked: hover))
         .accessibilityHint("Opens the thread")
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { model.openRow(row.id) }
@@ -172,7 +170,7 @@ struct ThreadRow: View {
         let few = SidebarAgentLines.shown(of: row.agents.count)
         VStack(spacing: 0) {
             ForEach(shownAgents) { agent in
-                AgentLine(agent: agent, open: agent.id == open, inset: 4 + tileSize + 6, now: now) {
+                AgentLine(agent: agent, open: agent.id == open, inset: 4 + tileSize + 6) {
                     model.openAgent(agent.id, of: row.id)
                 }
             }
@@ -234,7 +232,7 @@ struct ThreadRow: View {
     }
 
     /// Seconds the turn runs, by the sidebar's shared clock.
-    private var elapsed: Int? { row.workingSince.map { max(0, Int(now.timeIntervalSince1970) - $0 / 1000) } }
+    private var elapsed: Int? { row.workingSince.map { max(0, Int(clock.now.timeIntervalSince1970) - $0 / 1000) } }
 
     /// The working outline fills as the turn runs (half at two minutes).
     private var progress: Double {
@@ -287,8 +285,37 @@ struct ThreadRow: View {
         } else if row.unread {
             Circle().fill(SB.working).frame(width: 7, height: 7).padding(.trailing, 2).help("Not read yet")
         } else {
-            Text(SidebarTime.ago(row.updatedAt, now: now)).font(SB.mono).foregroundStyle(SB.faint)
+            AgoLabel(updatedAt: row.updatedAt)
         }
+    }
+}
+
+/// "8m": on its own, so a tick of the clock does not draw the row.
+struct AgoLabel: View {
+    @Environment(SidebarClock.self) private var clock
+    var updatedAt: Int
+
+    var body: some View {
+        Text(SidebarTime.ago(updatedAt, now: clock.now)).font(SB.mono).foregroundStyle(SB.faint)
+    }
+}
+
+/// The row's tooltip and VoiceOver label. They name the file or command the turn is at, which changes with every tool call:
+/// followed only while someone may get to know it.
+private struct RowDescription: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    var row: SidebarRow
+    var preview: Bool
+    /// The pointer is on the row.
+    var asked: Bool
+
+    func body(content: Content) -> some View {
+        let row = row.isWorking && !row.awaitsAgents && (asked || voiceOver) ? row.at(model.store.toolHint(row.id)) : row
+        content
+            .help([row.title, row.agent.map { "Runs \(CodingAgent.name($0))" }, row.live.map { "\($0.verb) \($0.detail)" }, row.place?.text].compactMap { $0 }.joined(separator: "\n"))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
     }
 }
 
@@ -778,10 +805,10 @@ enum SidebarAgentLines {
 
 /// A running subagent under its thread: what it does, and for how long. A click shows that agent.
 private struct AgentLine: View {
+    @Environment(SidebarClock.self) private var clock
     let agent: SidebarAgent
     let open: Bool
     let inset: CGFloat
-    let now: Date
     let action: () -> Void
     @State private var hover = false
 
@@ -792,7 +819,7 @@ private struct AgentLine: View {
             Text(agent.label).foregroundStyle(open ? .white : hover ? SB.text : SB.muted)
                 .lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
-            Text(SidebarTime.running(Int(now.timeIntervalSince1970) - agent.startedAt / 1000))
+            Text(SidebarTime.running(Int(clock.now.timeIntervalSince1970) - agent.startedAt / 1000))
                 .font(SB.mono).foregroundStyle(SB.faint).fixedSize()
         }
         .font(.system(size: 11))

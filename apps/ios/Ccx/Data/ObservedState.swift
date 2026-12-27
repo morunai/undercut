@@ -27,6 +27,7 @@ final class ObservedState {
     @Observable
     final class Signal {
         fileprivate(set) var changes = 0
+        func bump() { changes &+= 1 }
     }
 
     /// Only for what somebody read.

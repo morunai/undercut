@@ -9,7 +9,7 @@ struct MainView: View {
 
     var body: some View {
         @Bindable var model = model
-        ZStack {
+        WindowContent(minimum: CGSize(width: 820, height: 480)) {
             // A plain split (not NavigationSplitView): the sidebar is a full-height dark column under the traffic
             // lights, as in docs/design/sidebar/b.png, and the tab bar shares its top row.
             HStack(spacing: 0) {
@@ -55,7 +55,6 @@ struct MainView: View {
                 ToastView()
             }
         }
-        .frame(minWidth: 820, minHeight: 480)
         .focusedSceneValue(\.appModel, model)
         .background(WindowReader { model.window = $0 })
         .quickLookPreview(Bindable(model).shownRemoteFile)
@@ -66,6 +65,29 @@ struct MainView: View {
         }
         .preferredColorScheme(.dark)
     }
+}
+
+/// What the window shows, one over the other, with the least size the window may have. Like `ZStack` in
+/// `.frame(minWidth:minHeight:)`, except that the least size is said without asking the content: AppKit wants to know it with
+/// every layout of the window, and all of the sidebar, header and tabs were measured for it each time.
+struct WindowContent: Layout {
+    var minimum: CGSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: max(minimum.width, proposal.width ?? 0), height: max(minimum.height, proposal.height ?? 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews {
+            view.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: ProposedViewSize(bounds.size))
+        }
+    }
+
+    // Nobody aligns to something inside the window; the default asks every view.
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews,
+                           cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews,
+                           cache: inout ()) -> CGFloat? { nil }
 }
 
 /// What may be wrong when another Mac takes long.
