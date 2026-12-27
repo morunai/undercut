@@ -111,7 +111,8 @@ final class ChatDocumentView: NSView {
         let sizes = sizes.compactMap(\.self)
         if sizes.count == parts.count {
             var y: CGFloat = 0
-            for (part, size) in zip(parts, sizes) {
+            for (i, (part, size)) in zip(parts, sizes).enumerated() {
+                if i > 0 { y -= ChatPage.overhang * sizes[0].scale }
                 let frame = NSRect(x: 0, y: y, width: bounds.width, height: size.size.height)
                 if part.frame != frame { part.frame = frame }
                 y += frame.height
@@ -121,6 +122,13 @@ final class ChatDocumentView: NSView {
             state.show(.init(size: CGSize(width: sizes[0].size.width, height: y), scale: sizes[0].scale))
         }
         super.layout()
+    }
+
+    /// Where they overlap the rows go first: the Copy of the last one lies there.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let inside = convert(point, from: superview)
+        for part in parts { if let hit = part.hitTest(inside) { return hit } }
+        return super.hitTest(point)
     }
 
     // MARK: Moving
@@ -135,9 +143,32 @@ final class ChatDocumentView: NSView {
         move()
         isStill = was
         settling?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.parts.forEach { $0.settle() } }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            parts.forEach { $0.settle() }
+            if wasScrolled { point() }
+        }
         settling = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+        // Longer than it is between two notches of a wheel: all rows are laid out then.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private var wasScrolled = false
+
+    /// The reader scrolled: the pointer is on something else now, though it did not move.
+    fileprivate func stopped() {
+        wasScrolled = true
+        still {}
+    }
+
+    private func point() {
+        wasScrolled = false
+        guard let window, let clip = superview else { return }
+        let point = window.mouseLocationOutsideOfEventStream
+        guard clip.bounds.contains(clip.convert(point, from: nil)),
+              let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return }
+        for part in parts { part.mouseMoved(with: event) }
     }
 
     /// What follows from a move is no part of it.
@@ -256,15 +287,10 @@ final class ChatScrollView: NSScrollView {
         DispatchQueue.main.async { [weak self] in self?.scrollerStyle = .overlay }
     }
 
-    /// What is under the pointer now is something else, though the pointer did not move.
-    @objc private func stopped() {
-        guard let window, let document = documentView else { return }
-        let point = window.mouseLocationOutsideOfEventStream
-        guard bounds.contains(convert(point, from: nil)),
-              let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return }
-        for part in document.subviews { part.mouseMoved(with: event) }
-    }
+    @objc private func stopped() { clip.document?.stopped() }
+
+    /// What scrolls inside a row (a wide table, a long output) hands on what it has no use for.
+    override func wantsForwardedScrollEvents(for axis: NSEvent.GestureAxis) -> Bool { axis == .vertical }
 
     // MARK: Keys
 
@@ -282,27 +308,7 @@ final class ChatScrollView: NSScrollView {
         super.mouseDown(with: event)
     }
 
-    /// Where the last key scrolls to, while it does: the next one goes on from there.
-    private var target: CGFloat?
-
-    private func scroll(pages: CGFloat) { scroll(by: pages * max(40, clip.bounds.height - 40)) }
-
-    private func scroll(by distance: CGFloat) {
-        state.glide.stop()
-        let to = max(0, min((target ?? clip.bounds.minY) + distance, (documentView?.frame.height ?? 0) - clip.bounds.height))
-        target = to
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
-            // Not `clip`: the animator is no real `ChatClipView`, and Swift would call it as one.
-            contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: to))
-        } completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.target == to else { return }
-                self.target = nil
-                self.reflectScrolledClipView(self.clip)
-            }
-        }
-    }
+    private func scroll(pages: CGFloat) { state.glide.scroll(by: pages * max(40, clip.bounds.height - 40)) }
 
     /// Also what a selected text in the chat leaves over.
     override func keyDown(with event: NSEvent) {
@@ -313,8 +319,8 @@ final class ChatScrollView: NSScrollView {
         case .end? where isPlain: state.goToEnd(gliding: false)
         case .pageUp? where isPlain: scroll(pages: -1)
         case .pageDown? where isPlain: scroll(pages: 1)
-        case .upArrow? where isPlain: scroll(by: -40)
-        case .downArrow? where isPlain: scroll(by: 40)
+        case .upArrow? where isPlain: state.glide.scroll(by: -40)
+        case .downArrow? where isPlain: state.glide.scroll(by: 40)
         default:
             if event.keyCode == 49, modifiers.isSubset(of: .shift) {
                 isPlain ? scroll(pages: 1) : scroll(pages: -1)
@@ -386,7 +392,6 @@ final class ChatScrollState {
     func goToEnd(gliding: Bool) {
         glide.isHeading = true
         if gliding, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, glide.isRunning || position?.isNearEnd == true, glide.start() { return }
-        glide.stop()
         glide.jump()
     }
 }
@@ -408,6 +413,51 @@ final class ChatGlide {
     func stop() {
         task?.cancel()
         task = nil
+        paging?.cancel()
+        paging = nil
+    }
+
+    // MARK: Keys
+
+    private var paging: Task<Void, Never>?
+    /// Where the last key scrolls to, while it does: the next one goes on from there.
+    private var target: CGFloat = 0
+
+    /// What a key does. Whatever else moves the chat meanwhile (the reader's hand, a jump) ends it.
+    func scroll(by distance: CGFloat) {
+        guard let view, let document = view.documentView else { return }
+        let clip = view.contentView
+        func reachable(_ y: CGFloat) -> CGFloat { max(0, min(y, document.frame.height - clip.bounds.height)) }
+        let to = reachable((paging == nil ? clip.bounds.minY : target) + distance)
+        stop()
+        target = to
+        func move(_ y: CGFloat) {
+            clip.scroll(to: NSPoint(x: 0, y: reachable(y)))
+            view.reflectScrolledClipView(clip)
+        }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return move(to) }
+        let begin = Date.now
+        var from = clip.bounds.minY, last = from, height = document.frame.height
+        paging = Task { [weak self] in
+            var t = 0.0
+            while t < 1 {
+                try? await Task.sleep(for: .milliseconds(8))
+                guard let self, !Task.isCancelled else { return }
+                let moved = clip.bounds.minY - last
+                if document.frame.height != height {
+                    // Rows came in above: the same place is further down.
+                    height = document.frame.height
+                    from += moved
+                    target += moved
+                } else if abs(moved) > 0.5 {
+                    break
+                }
+                t = min(1, Date.now.timeIntervalSince(begin) / 0.12)
+                move(target - (target - from) * pow(1 - t, 3))
+                last = clip.bounds.minY
+            }
+            self?.paging = nil
+        }
     }
 
     /// Rows are being added above.
@@ -432,6 +482,7 @@ final class ChatGlide {
     /// At once.
     func jump(toEnd: Bool = true) {
         guard let view, let document = view.documentView else { return }
+        stop()
         let clip = view.contentView
         clip.scroll(to: NSPoint(x: 0, y: toEnd ? max(0, document.frame.height - clip.bounds.height) : 0))
         view.reflectScrolledClipView(clip)

@@ -104,10 +104,12 @@ struct ChatCopy: View {
     let text: String
     let help: String
     @State private var copied = false
+    /// Another one in tests.
+    static var pasteboard = NSPasteboard.general
 
     var body: some View {
         Button {
-            copy(text)
+            copy(text, to: Self.pasteboard)
             copied = true
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")

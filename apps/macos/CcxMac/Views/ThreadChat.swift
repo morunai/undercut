@@ -280,6 +280,7 @@ struct ChatColumn: View {
             }
         }
         .padding(.top, 20)
+        .padding(.bottom, ((feed.rows.isEmpty ? 0 : ChatPage.gap) + ChatPage.overhang) * k)
         .chatColumn()
         .onChange(of: key.isMain ? model.chatDraft(for: key.threadId).sent : 0) { scroll.goToEnd(gliding: true) }
         .onChange(of: end.requests) { scroll.goToEnd(gliding: true) }
@@ -356,7 +357,6 @@ private struct ChatTail: View {
             }
             Color.clear.frame(height: 8)
         }
-        .padding(.top, feed.rows.isEmpty ? 0 : ChatPage.gap * k)
         .chatColumn()
     }
 }
@@ -486,6 +486,8 @@ struct ChatPage {
 
     /// The space between rows. A reply's Copy lies in it.
     static let gap: CGFloat = 20
+    /// How far that goes on over what comes next.
+    static let overhang: CGFloat = 4
 
     /// Your messages begin something: more space above them. Lines of work that follow each other stay together.
     static func gaps(_ shown: ArraySlice<ChatRowBox>, answers: Set<String> = []) -> [String: CGFloat] {

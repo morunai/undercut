@@ -410,6 +410,105 @@ final class ChatLookTests: XCTestCase {
         XCTAssertFalse(api.calls.contains("fetch /srv/shop/out/gone.mp4"))
     }
 
+    // MARK: The pointer
+
+    private func chatScroll(_ chat: Chat) throws -> ChatScrollView {
+        func find(_ view: NSView) -> ChatScrollView? { view as? ChatScrollView ?? view.subviews.lazy.compactMap(find).first }
+        return try XCTUnwrap(find(chat.window.contentView!))
+    }
+
+    /// On screen, where nobody sees it: a window that is not takes no clicks.
+    private func order(_ window: NSWindow) {
+        window.alphaValue = 0
+        window.orderBack(nil)
+    }
+
+    private func view<T: NSView>(_ type: T.Type, in root: NSView, where fits: (T) -> Bool = { _ in true }) -> T? {
+        if let view = root as? T, fits(view) { return view }
+        for child in root.subviews { if let found = view(type, in: child, where: fits) { return found } }
+        return nil
+    }
+
+    /// What AppKit does with a turn of the wheel: the view under the pointer gets it.
+    private func wheel(_ window: NSWindow, at point: NSPoint, down: Int32 = 0, right: Int32 = 0) throws {
+        let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -down, wheel2: -right, wheel3: 0))
+        let place = window.convertPoint(toScreen: point)
+        cg.location = CGPoint(x: place.x, y: try XCTUnwrap(NSScreen.screens.first).frame.maxY - place.y)
+        cg.setIntegerValueField(try XCTUnwrap(CGEventField(rawValue: 51)), value: Int64(window.windowNumber))
+        try XCTUnwrap(window.contentView?.superview?.hitTest(point)).scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+    }
+
+    /// Tables and long outputs scroll by themselves, but the wheel over them still scrolls the chat where they cannot.
+    func testTheWheelScrollsTheChatOverWhatScrollsInIt() async throws {
+        accessible()
+        let wide = "| " + (1...9).map { "Column number \($0) of the table" }.joined(separator: " | ") + " |\n|" + String(repeating: " --- |", count: 9)
+            + "\n| " + (1...9).map { "What column \($0) says about it" }.joined(separator: " | ") + " |"
+        let fits = "| Case | Now |\n| --- | --- |\n| Timeout | Paid once |"
+        let output = (1...200).map { "line \($0)" }.joined(separator: "\n"), text = String(repeating: "Some text to read.\n\n", count: 12)
+        let chat = await chat([asks(1, "Go on")] + step(2, "Bash", ["command": "bun test"], output)
+            + [says(4, text + fits + "\n\n" + text + wide + "\n\n" + text), asks(5, "Thanks"), says(6, text + text)], height: 600)
+        for work in ["Worked for", "Ran bun test"] where !elements(chat.window, work).isEmpty { try await press(chat, work) }
+        order(chat.window)
+        let scroll = try chatScroll(chat), rows = try XCTUnwrap(scroll.documentView)
+        func center(_ view: NSView) -> NSPoint { view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil) }
+        func show(_ view: NSView) async -> CGFloat {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, view.convert(view.bounds, to: rows).midY - 300)))
+            await settle(chat.window)
+            return scroll.contentView.bounds.minY
+        }
+        func inner(_ fits: @escaping (NSScrollView) -> Bool) throws -> NSScrollView { try XCTUnwrap(view(NSScrollView.self, in: rows, where: fits)) }
+        let table = try inner { ($0.documentView?.frame.width ?? 0) > $0.frame.width + 100 }
+        let top = await show(table)
+        for _ in 0..<3 { try wheel(chat.window, at: center(table), down: 30) }
+        await settle(chat.window)
+        XCTAssertGreaterThan(scroll.contentView.bounds.minY, top + 50, "over a table")
+        // Sideways it scrolls the table alone.
+        let before = await show(table)
+        for _ in 0..<3 { try wheel(chat.window, at: center(table), right: 30) }
+        await settle(chat.window)
+        XCTAssertGreaterThan(table.contentView.bounds.minX, 50)
+        XCTAssertEqual(scroll.contentView.bounds.minY, before, accuracy: 1)
+
+        // A long output scrolls first; at its end the chat does.
+        let log = try inner { ($0.documentView?.frame.height ?? 0) > $0.frame.height + 100 }
+        let place = await show(log), end = log.contentView.bounds.minY
+        try wheel(chat.window, at: center(log), down: -60)
+        await settle(chat.window)
+        XCTAssertNotEqual(log.contentView.bounds.minY, end)
+        XCTAssertEqual(scroll.contentView.bounds.minY, place, accuracy: 1)
+        for _ in 0..<4 {
+            try wheel(chat.window, at: center(log), down: 60)
+            await settle(chat.window)
+        }
+        XCTAssertEqual(log.contentView.bounds.minY, end, accuracy: 1)
+        XCTAssertGreaterThan(scroll.contentView.bounds.minY, place + 50, "over an output at its end")
+    }
+
+    private func click(_ window: NSWindow, at point: NSPoint) throws {
+        for (type, pressure) in [(NSEvent.EventType.leftMouseDown, Float(1)), (.leftMouseUp, 0)] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                              windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: pressure)))
+        }
+    }
+
+    /// It lies below the last row, where the live reply and the working line begin.
+    func testTheLastReplyIsCopiedWithAClick() async throws {
+        accessible()
+        let pasteboard = NSPasteboard.withUniqueName(), general = ChatCopy.pasteboard
+        ChatCopy.pasteboard = pasteboard
+        defer { ChatCopy.pasteboard = general; pasteboard.releaseGlobally() }
+        let chat = await chat(finished)
+        order(chat.window)
+        let button = try XCTUnwrap(elements(chat.window, "Copy reply as Markdown").last)
+        let frame = chat.window.convertFromScreen(try XCTUnwrap(button.value(forKey: "accessibilityFrame") as? NSValue).rectValue)
+        for y in [frame.minY + 2, frame.midY, frame.maxY - 2] {
+            pasteboard.clearContents()
+            try click(chat.window, at: NSPoint(x: frame.midX, y: y))
+            await settle(chat.window)
+            XCTAssertEqual(pasteboard.string(forType: .string), finished.last?.text, "\(frame.maxY - y) from its top")
+        }
+    }
+
     // MARK: What waits for an answer
 
     func testAPermissionIsAnsweredInTheChat() async throws {

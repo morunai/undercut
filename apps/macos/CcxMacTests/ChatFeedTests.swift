@@ -371,7 +371,7 @@ final class ChatFeedTests: XCTestCase {
         let (model, window, find) = await chat(api)
         defer { window.close() }
         let scroll = try XCTUnwrap(find())
-        try keysScroll(scroll, in: window)
+        try await keysScroll(scroll, in: window)
         await settle(window)
         XCTAssertLessThan(abs(distanceToEnd(scroll)), 1, "End")
         try press(window, 4, "h", .command)
@@ -382,7 +382,7 @@ final class ChatFeedTests: XCTestCase {
         XCTAssertTrue(window.firstResponder is ChatEditor)
     }
 
-    private func keysScroll(_ scroll: NSScrollView, in window: NSWindow) throws {
+    private func keysScroll(_ scroll: NSScrollView, in window: NSWindow) async throws {
         XCTAssertTrue(window.firstResponder is ChatEditor)
         // Beside the text. Straight to what is there: a window that is not in front takes a first click for itself.
         let place = NSPoint(x: 12, y: 300)
@@ -390,22 +390,68 @@ final class ChatFeedTests: XCTestCase {
                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         try XCTUnwrap(window.contentView?.hitTest(place)).mouseDown(with: click)
         XCTAssertTrue(window.firstResponder === scroll.documentView, "\(String(describing: window.firstResponder))")
-        func moved(_ code: UInt16, _ c: String, _ flags: NSEvent.ModifierFlags = []) throws -> CGFloat {
+        func moved(_ code: UInt16, _ c: String, _ flags: NSEvent.ModifierFlags = []) async throws -> CGFloat {
             let before = scroll.contentView.bounds.minY
             try press(window, code, c, flags)
-            // A page is scrolled with an animation where the system wants one.
-            let end = Date.now.addingTimeInterval(1)
-            while scroll.contentView.bounds.minY == before, Date.now < end { RunLoop.main.run(until: .now + 0.02) }
-            RunLoop.main.run(until: .now + 0.4)
+            // A page glides, but not under Reduce Motion.
+            await settle(window)
             return scroll.contentView.bounds.minY - before
         }
-        XCTAssertLessThan(try moved(115, "\u{F729}", .function), -1_000, "Home")
-        XCTAssertGreaterThan(try moved(49, " "), 300, "Space")
-        XCTAssertGreaterThan(try moved(121, "\u{F72D}", .function), 300, "Page Down")
-        XCTAssertLessThan(try moved(49, " ", .shift), -300, "Shift-Space")
-        XCTAssertLessThan(try moved(116, "\u{F72C}", .function), -300, "Page Up")
-        XCTAssertGreaterThan(try moved(125, "\u{F701}", .function), 5, "Down")
-        XCTAssertGreaterThan(try moved(119, "\u{F72B}", .function), 1_000, "End")
+        var by = try await moved(115, "\u{F729}", .function)
+        XCTAssertLessThan(by, -1_000, "Home")
+        by = try await moved(49, " ")
+        XCTAssertGreaterThan(by, 300, "Space")
+        by = try await moved(121, "\u{F72D}", .function)
+        XCTAssertGreaterThan(by, 300, "Page Down")
+        by = try await moved(49, " ", .shift)
+        XCTAssertLessThan(by, -300, "Shift-Space")
+        by = try await moved(116, "\u{F72C}", .function)
+        XCTAssertLessThan(by, -300, "Page Up")
+        by = try await moved(125, "\u{F701}", .function)
+        XCTAssertGreaterThan(by, 5, "Down")
+        by = try await moved(119, "\u{F72B}", .function)
+        XCTAssertGreaterThan(by, 1_000, "End")
+    }
+
+    /// Home and End count also while a page is still being scrolled, and so does the reader's hand.
+    func testAPageOnItsWayGivesWay() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...200)]
+        let (_, window, find) = await chat(api)
+        defer { window.close() }
+        let scroll = try XCTUnwrap(find() as? ChatScrollView)
+        func go(to y: CGFloat) {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        scroll.takeKeyboard()
+        for gap in [0, 30, 60, 90] {
+            go(to: 1_000)
+            try press(window, 116, "\u{F72C}", .function)
+            try await Task.sleep(for: .milliseconds(gap))
+            try press(window, 115, "\u{F729}", .function)
+            await settle(window)
+            XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1, "Home \(gap) ms after Page Up")
+
+            go(to: 1_000)
+            try press(window, 116, "\u{F72C}", .function)
+            try await Task.sleep(for: .milliseconds(gap))
+            try press(window, 119, "\u{F72B}", .function)
+            await settle(window)
+            XCTAssertLessThan(abs(distanceToEnd(scroll)), 1, "End \(gap) ms after Page Up")
+        }
+        // Two pages, the second key while the first is on its way.
+        let page = scroll.contentView.bounds.height - 40
+        go(to: 0)
+        try press(window, 121, "\u{F72D}", .function)
+        try press(window, 121, "\u{F72D}", .function)
+        await settle(window)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 2 * page, accuracy: 1)
+        try press(window, 116, "\u{F72C}", .function)
+        try await Task.sleep(for: .milliseconds(30))
+        go(to: 1_200)
+        await settle(window)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 1_200, accuracy: 1, "the reader scrolled")
     }
 
     /// An agent's chat has no composer: it takes the keyboard itself.
@@ -435,14 +481,14 @@ final class ChatFeedTests: XCTestCase {
             (loadEarlierButton(window)?.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue.maxY
         }
         scroll.contentView.scroll(to: .zero)
-        await settle(window)
+        for _ in 0..<3 { await settle(window) }
         let before = try XCTUnwrap(buttonTop())
         window.contentView?.layoutSubtreeIfNeeded()
         for y in stride(from: 10.0, through: 200, by: 10) {
             scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
             XCTAssertFalse(rows.needsLayout)
         }
-        await settle(window)
+        for _ in 0..<3 { await settle(window) }
         XCTAssertEqual(try XCTUnwrap(buttonTop()), before + 200, accuracy: 1)
     }
 
