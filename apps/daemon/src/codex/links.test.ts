@@ -152,7 +152,8 @@ describe("the end of a Codex", () => {
     writeFileSync(script, `#!/bin/sh\n"${fakeCodexBin()}" "$@"\nexit $?\n`, { mode: 0o755 });
     const s = await server(ccxHome, "thr_npm", {}, undefined, script);
     await links.sweep();
-    expect(await terminal()).toBe(false);
+    // Only macOS tells who is connected to a socket; elsewhere the terminal is taken to be there.
+    expect(await terminal()).toBe(process.platform !== "darwin");
     const client = await CodexRpc.connect(s.socket, { message: () => {}, close: () => {} });
     expect(await terminal()).toBe(true);
     client.close();
