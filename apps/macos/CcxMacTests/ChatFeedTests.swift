@@ -176,6 +176,10 @@ final class ChatFeedTests: XCTestCase {
         XCTAssertNotNil(opened.earlier)
         XCTAssertEqual(ChatPage(rows: feed.rows, firstShown: nil).shown.count, ChatPage.limit)
         XCTAssertEqual(ChatPage(rows: Array(feed.rows.suffix(3)), firstShown: nil, height: 600).shown.count, 3)
+        // Lists, tables and code are as high as their lines.
+        let lists = TranscriptFeed(turnActions: false)
+        lists.append((1...40).map { msg($0, text: Array(repeating: "- item", count: 20).joined(separator: "\n")) })
+        XCTAssertEqual(ChatPage(rows: lists.rows, firstShown: nil, height: 3_000).shown.count, 10)
 
         // The reader scrolls up before anything is added, or in the middle of it.
         for readerLeaves in [nil, 60, 165, 190, 215, 240, 270] {
@@ -355,6 +359,93 @@ final class ChatFeedTests: XCTestCase {
                        ["prompt thr_1 Then run the tests (queue)", "prompt thr_1 Use the other branch (interrupt)", "interrupt thr_1"])
     }
 
+    private func press(_ window: NSWindow, _ code: UInt16, _ c: String, _ flags: NSEvent.ModifierFlags = []) throws {
+        window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)))
+    }
+
+    /// After a click in the messages: some keys scroll, what writes something goes to the composer.
+    func testKeysInTheMessages() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...200)]
+        let (model, window, find) = await chat(api)
+        defer { window.close() }
+        let scroll = try XCTUnwrap(find())
+        try keysScroll(scroll, in: window)
+        await settle(window)
+        XCTAssertLessThan(abs(distanceToEnd(scroll)), 1, "End")
+        try press(window, 4, "h", .command)
+        XCTAssertEqual(model.chatDraft(for: "thr_1").text, "")
+        try press(window, 4, "h")
+        await settle(window)
+        XCTAssertEqual(model.chatDraft(for: "thr_1").text, "h")
+        XCTAssertTrue(window.firstResponder is ChatEditor)
+    }
+
+    private func keysScroll(_ scroll: NSScrollView, in window: NSWindow) throws {
+        XCTAssertTrue(window.firstResponder is ChatEditor)
+        // Beside the text. Straight to what is there: a window that is not in front takes a first click for itself.
+        let place = NSPoint(x: 12, y: 300)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                     windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        try XCTUnwrap(window.contentView?.hitTest(place)).mouseDown(with: click)
+        XCTAssertTrue(window.firstResponder === scroll.documentView, "\(String(describing: window.firstResponder))")
+        func moved(_ code: UInt16, _ c: String, _ flags: NSEvent.ModifierFlags = []) throws -> CGFloat {
+            let before = scroll.contentView.bounds.minY
+            try press(window, code, c, flags)
+            // A page is scrolled with an animation where the system wants one.
+            let end = Date.now.addingTimeInterval(1)
+            while scroll.contentView.bounds.minY == before, Date.now < end { RunLoop.main.run(until: .now + 0.02) }
+            RunLoop.main.run(until: .now + 0.4)
+            return scroll.contentView.bounds.minY - before
+        }
+        XCTAssertLessThan(try moved(115, "\u{F729}", .function), -1_000, "Home")
+        XCTAssertGreaterThan(try moved(49, " "), 300, "Space")
+        XCTAssertGreaterThan(try moved(121, "\u{F72D}", .function), 300, "Page Down")
+        XCTAssertLessThan(try moved(49, " ", .shift), -300, "Shift-Space")
+        XCTAssertLessThan(try moved(116, "\u{F72C}", .function), -300, "Page Up")
+        XCTAssertGreaterThan(try moved(125, "\u{F701}", .function), 5, "Down")
+        XCTAssertGreaterThan(try moved(119, "\u{F72B}", .function), 1_000, "End")
+    }
+
+    /// An agent's chat has no composer: it takes the keyboard itself.
+    func testAChatToReadHasTheKeyboard() async throws {
+        let (model, window, _) = await chat(FakeAPI())
+        defer { window.close() }
+        model.store.apply(.agentUpserted(Fixtures.decode(Agent.self, ["id": "tool", "threadId": "thr_1", "sessionId": "s", "kind": "subagent",
+            "label": "Check", "startedAt": 1, "status": "running", "agentId": "agent"])))
+        model.showChat(model.store.thread("thr_1")!, agent: model.store.state.agents(forThread: "thr_1").first)
+        await settle(window)
+        XCTAssertTrue(window.firstResponder is ChatDocumentView)
+        try press(window, 4, "h")
+        XCTAssertEqual(model.chatDraft(for: "thr_1").text, "", "nothing to write to")
+    }
+
+    /// Scrolled, the rows only move; soon after they know their new place (a menu, a tooltip and VoiceOver ask for it).
+    func testScrollingLaysNothingOut() async throws {
+        let enhanced = "accessibilityEnhancedUserInterface"
+        NSApp.setValue(true, forKey: enhanced)
+        defer { NSApp.setValue(false, forKey: enhanced) }
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...200)]
+        let (_, window, find) = await chat(api)
+        defer { window.close() }
+        let scroll = try XCTUnwrap(find()), rows = try XCTUnwrap(scroll.documentView?.subviews.first)
+        func buttonTop() -> CGFloat? {
+            (loadEarlierButton(window)?.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue.maxY
+        }
+        scroll.contentView.scroll(to: .zero)
+        await settle(window)
+        let before = try XCTUnwrap(buttonTop())
+        window.contentView?.layoutSubtreeIfNeeded()
+        for y in stride(from: 10.0, through: 200, by: 10) {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            XCTAssertFalse(rows.needsLayout)
+        }
+        await settle(window)
+        XCTAssertEqual(try XCTUnwrap(buttonTop()), before + 200, accuracy: 1)
+    }
+
     /// The turn ended while the connection was away: nothing says so but the snapshot.
     func testASnapshotEndsAQueueWhoseTurnIsOver() async throws {
         let api = FakeAPI(), store = MacStore(api: api)
@@ -463,7 +554,10 @@ final class ChatFeedTests: XCTestCase {
         let lines = ["The **retry** path drops the cart.\n\n", "What I will change:\n\n", "- Keep the cart\n", "- Reuse the `paymentId`\n\n",
                      "```ts\nawait retry(payment);\n```\n\n", "The other callers stay."]
         var last = height()
+        let rows = try XCTUnwrap(view.documentView?.subviews.first).frame
+        defer { XCTAssertGreaterThan(view.documentView?.subviews.first?.frame.height ?? 0, rows.height) }
         for (n, line) in lines.enumerated() {
+            XCTAssertEqual(view.documentView?.subviews.first?.frame, rows, "it grows apart from the rows")
             model.store.apply(part(n, line, final: n == lines.count - 1))
             await settle(window)
             XCTAssertGreaterThan(height(), last, "part \(n) shows")

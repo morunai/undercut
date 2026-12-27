@@ -96,6 +96,9 @@ final class ChatDocumentView: NSView {
     }
 
     override var isFlipped: Bool { true }
+    /// The scroll view hands the keyboard on to its document; the keys come back up to it.
+    override var acceptsFirstResponder: Bool { true }
+    override var focusRingType: NSFocusRingType { get { .none } set {} }
 
     fileprivate func measured(_ size: ChatScrollState.Content, part: Int) {
         sizes[part] = size
@@ -188,6 +191,11 @@ private final class ChatHost<Content: View>: NSHostingView<Content>, StillWhileS
         super.needsLayout = true
     }
 
+    override func mouseMoved(with event: NSEvent) {
+        settle()
+        super.mouseMoved(with: event)
+    }
+
     /// A click right after scrolling: what is under it matters now, not in a moment.
     override func hitTest(_ point: NSPoint) -> NSView? {
         if isBehind, let event = NSApp.currentEvent?.type, [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event) {
@@ -260,19 +268,40 @@ final class ChatScrollView: NSScrollView {
 
     // MARK: Keys
 
-    override var acceptsFirstResponder: Bool { true }
-    override var focusRingType: NSFocusRingType { get { .none } set {} }
+    func takeKeyboard() { window?.makeFirstResponder(documentView) }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // Main's composer takes the keyboard; a chat that is only to read has none.
-        guard let window, !key.isMain, model.activeThread?.id == key.threadId, !InputCapture.shared.isCaptured(in: model.window) else { return }
-        window.makeFirstResponder(self)
+        guard window != nil, !key.isMain, model.activeThread?.id == key.threadId, !InputCapture.shared.isCaptured(in: model.window) else { return }
+        takeKeyboard()
     }
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
+        takeKeyboard()
         super.mouseDown(with: event)
+    }
+
+    /// Where the last key scrolls to, while it does: the next one goes on from there.
+    private var target: CGFloat?
+
+    private func scroll(pages: CGFloat) { scroll(by: pages * max(40, clip.bounds.height - 40)) }
+
+    private func scroll(by distance: CGFloat) {
+        state.glide.stop()
+        let to = max(0, min((target ?? clip.bounds.minY) + distance, (documentView?.frame.height ?? 0) - clip.bounds.height))
+        target = to
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
+            // Not `clip`: the animator is no real `ChatClipView`, and Swift would call it as one.
+            contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: to))
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.target == to else { return }
+                self.target = nil
+                self.reflectScrolledClipView(self.clip)
+            }
+        }
     }
 
     /// Also what a selected text in the chat leaves over.
@@ -282,13 +311,13 @@ final class ChatScrollView: NSScrollView {
         switch event.specialKey {
         case .home? where isPlain: state.glide.jump(toEnd: false)
         case .end? where isPlain: state.goToEnd(gliding: false)
-        case .pageUp? where isPlain: scrollPageUp(nil)
-        case .pageDown? where isPlain: scrollPageDown(nil)
-        case .upArrow? where isPlain: scrollLineUp(nil)
-        case .downArrow? where isPlain: scrollLineDown(nil)
+        case .pageUp? where isPlain: scroll(pages: -1)
+        case .pageDown? where isPlain: scroll(pages: 1)
+        case .upArrow? where isPlain: scroll(by: -40)
+        case .downArrow? where isPlain: scroll(by: 40)
         default:
             if event.keyCode == 49, modifiers.isSubset(of: .shift) {
-                isPlain ? scrollPageDown(nil) : scrollPageUp(nil)
+                isPlain ? scroll(pages: 1) : scroll(pages: -1)
             } else if event.keyCode == 53, isPlain {
                 if !(key.isMain && model.chatDraft(for: key.threadId).escape(in: model)) { super.keyDown(with: event) }
             } else if !(key.isMain && modifiers.isSubset(of: .shift) && ChatTyping.redirects(characters: event.characters ?? "", modifiers: [])

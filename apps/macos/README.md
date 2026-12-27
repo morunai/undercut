@@ -57,6 +57,10 @@ not depend on how fast or busy the Mac is, and text that scrolls or is typed in 
 `--why <file>` names who asked for them, `--sample <dir>` profiles each scenario. CPU and dropped refreshes vary with what
 else runs; compare them on a quiet Mac, more than once.
 
+A chat (`Views/ChatScroll.swift`) is two hosting views in an AppKit scroll view: its rows, and below them what Claude does
+now. Scrolling moves them and lays nothing out; a reply being written leaves the rows alone. Rows must not depend on where
+they are in the window, and what animates in a chat has to be Core Animation's (`FadeIn`, `SpinnerGlyph`).
+
 ## Keyboard: overlays own it
 
 While the ⌘K palette, the ⌘F find bar, an inline rename field or a sheet is up, no terminal takes typed input

@@ -55,4 +55,19 @@ final class LayerAnimationTests: XCTestCase {
         XCTAssertEqual(SpinnerGlyph.images(size: 12, scale: 2).count, 10)
         XCTAssertTrue(SpinnerGlyph.images(size: 12, scale: 2)[1] === SpinnerGlyph.images(size: 12, scale: 2)[1], "rendered once")
     }
+
+    /// New text fades in from under a sheet that then goes away; what was there does not.
+    func testNewTextFadesInOnce() async throws {
+        let (window, host) = hosted(VStack { Text("new").modifier(FadeIn(isOn: true)); Text("old").modifier(FadeIn(isOn: false)) })
+        defer { window.close() }
+        let sheets = views(FadeIn.SheetView.self, in: host)
+        XCTAssertEqual(sheets.count, 1)
+        let sheet = try XCTUnwrap(sheets.first)
+        XCTAssertNotNil(sheet.layer?.animation(forKey: "fade"))
+        XCTAssertEqual(sheet.layer?.opacity, 0, "gone also if the animation never runs")
+        XCTAssertGreaterThan(sheet.frame.width, 10)
+        XCTAssertNil(sheet.hitTest(.zero), "the text under it can be selected")
+        for _ in 0..<100 where !sheet.isHidden { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(sheet.isHidden)
+    }
 }
