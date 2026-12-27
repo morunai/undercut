@@ -288,6 +288,8 @@ in the **+** menu, or `ccx thread new <project> "<title>" --agent codex`. Its te
 Stop work as with Claude. Your own Codex settings decide about models, sandbox and approvals; Undercut changes none of
 them.
 
+<img src="media/codex-terminal.webp" width="100%" alt="A Codex thread in its terminal: the prompt, what Codex says and runs, and the change it made to a file. The sidebar lists it, with a small mark, among threads of Claude.">
+
 <img src="media/codex-new.webp" width="100%" alt="An empty project. A switch says Claude or Codex, and the cards below read Start Codex, Open Terminal and New Worktree.">
 
 **Continue in Codex…** (the thread's menu, and the card when Claude is out of usage) lets Codex go on in the same tab and
