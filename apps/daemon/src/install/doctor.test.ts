@@ -235,10 +235,12 @@ describe("ccx doctor", () => {
     expect(gone).toMatchObject({ level: "fail", fix: "ccx setup" });
     expect(gone?.detail).toBe(`missing: ${join(bin, "ccx-permission-hook")}`);
     writeFileSync(join(bin, "ccx-permission-hook"), "");
-    rmSync(join(bin, "ccx-relay"));
+    // What runs the hooks: one process on a Mac, the script elsewhere.
+    const runs = join(bin, process.platform === "darwin" ? "ccx-relay" : "ccx-hook");
+    rmSync(runs);
     for (const claudeVersion of ["2.1.100", "2.1.358"]) {
       ensureLaunchSettings(w.ccxHome, { binDir: bin, userSettingsPath: w.install.settingsPath, claudeVersion });
-      expect(byName(await runDoctor(w.deps))["launch hooks"]?.detail).toBe(`missing: ${join(bin, "ccx-relay")}`);
+      expect(byName(await runDoctor(w.deps))["launch hooks"]?.detail).toBe(`missing: ${runs}`);
     }
     rmSync(join(w.ccxHome, "launch-settings.json"));
     expect(byName(await runDoctor(w.deps))["launch hooks"]).toMatchObject({ level: "warn", fix: "ccx setup" });
