@@ -34,6 +34,9 @@ const LIMITS: Record<string, Limit> = {
   typing: { cpu: 40, layouts: 15, dropped: 5 },
   "scroll the sidebar": { cpu: 80, dropped: 15 },
   "scroll a chat": { cpu: 85, dropped: 20 },
+  "read a chat": { cpu: 85, dropped: 20 },
+  "open a chat": { cpu: 85 },
+  "a reply streams into a chat": { cpu: 85, dropped: 20 },
   "switch tabs": { cpu: 90, worst: 150 },
 };
 

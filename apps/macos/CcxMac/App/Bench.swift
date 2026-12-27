@@ -103,7 +103,17 @@ enum Bench {
             await pause(2.5)
             if let chat = scrollView(in: shellWindow(screen, model), leftmost: false) {
                 await measure("scroll a chat") { await flick(chat) }
+                await measure("read a chat") { await flick(chat, points: 1200) }
             }
+            await measure("open a chat") {
+                for _ in 0..<5 {
+                    model.showTerminal(plan.chat)
+                    await pause(0.2)
+                    model.showChat(thread)
+                    await pause(0.6)
+                }
+            }
+            await measure("a reply streams into a chat") { await stream(into: thread, model) }
         }
 
         for i in 0..<plan.churn {
@@ -116,6 +126,23 @@ enum Bench {
         await pause(1.5)
         if let screen = terminal(plan.screen) {
             await measure("scroll a program, after use") { await flick(screen) }
+        }
+    }
+
+    /// A reply as the daemon sends it while Claude writes: whole lines, 20 a second.
+    private static func stream(into thread: CcxThread, _ model: AppModel) async {
+        for part in 0..<60 {
+            let text = switch part % 10 {
+            case 0: "## Step \(part / 10 + 1)\n\n"
+            case 6: "```swift\nlet total = items.map(\\.price).reduce(0, +)\n"
+            case 7: "return total\n```\n\n"
+            case 8: "- The **cart** keeps what was in it.\n"
+            case 9: "- A payment that times out is tried again.\n\n"
+            default: "The total reads every item once, and keeps `rounding` until all rows of the cart add up again.\n"
+            }
+            model.store.apply(.transcriptPartial(LivePart(threadId: thread.id, sessionId: thread.activeSessionID ?? "demo", messageId: "bench",
+                                                          part: part, text: text, isFinal: false)))
+            await pause(0.05)
         }
     }
 
@@ -286,7 +313,7 @@ private enum LayoutCounter {
         let asking: @convention(block) (NSView, Bool) -> Void = { view, needed in
             MainActor.assumeIsolated {
                 guard needed, !view.needsLayout else { return }
-                let stack = Foundation.Thread.callStackSymbols.dropFirst(2).prefix(30).joined(separator: "\n")
+                let stack = Foundation.Thread.callStackSymbols.dropFirst(2).prefix(60).joined(separator: "\n")
                 reasons[stack, default: 0] += 1
             }
             original(view, selector, needed)
