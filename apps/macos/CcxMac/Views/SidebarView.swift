@@ -174,11 +174,30 @@ private struct TriageButton: View {
     }
 }
 
+/// One clock for every "8m" and "Working 3m". Beside the list, not around it: only what says a time follows a tick.
+@MainActor
+@Observable
+final class SidebarClock {
+    var now = Date.now
+
+    struct Tick: View {
+        let clock: SidebarClock
+
+        var body: some View {
+            TimelineView(.aligned(every: 30)) { ctx in
+                Color.clear.onChange(of: ctx.date, initial: true) { clock.now = ctx.date }
+            }
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 /// The flattened, filtered sidebar in a lazy stack. Keyboard (SidebarKeyboard) while it has focus (⌘⇧E or a click
 /// on it): ↑/↓ move the selection, ←/→ collapse / expand, Enter opens, Delete asks to delete.
 private struct SidebarList: View {
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
+    @State private var clock = SidebarClock()
 
     var body: some View {
         let filter = model.sidebarFilter
@@ -190,23 +209,22 @@ private struct SidebarList: View {
                                         filtering: filter != .all)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                // One clock for every "8m" and "Working 3m".
-                TimelineView(.aligned(every: 30)) { ctx in
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(items) { item in
-                            SidebarItemView(item: item, now: ctx.date, keyboard: focused && model.sidebarCursor == item.id)
-                                .id(item.id)
-                        }
-                        if items.isEmpty, filter != .all {
-                            Text(filter == .input ? "Nothing is waiting for you." : "Claude isn't working anywhere right now.")
-                                .font(.system(size: 12)).foregroundStyle(SB.faint)
-                                .frame(maxWidth: .infinity).padding(.top, 24)
-                        }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { item in
+                        SidebarItemView(item: item, keyboard: focused && model.sidebarCursor == item.id)
+                            .id(item.id)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 12)
+                    if items.isEmpty, filter != .all {
+                        Text(filter == .input ? "Nothing is waiting for you." : "Claude isn't working anywhere right now.")
+                            .font(.system(size: 12)).foregroundStyle(SB.faint)
+                            .frame(maxWidth: .infinity).padding(.top, 24)
+                    }
                 }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 12)
+                .environment(clock)
             }
+            .background(SidebarClock.Tick(clock: clock))
             .scrollIndicators(.never)
             // Beside the rows (the room under them): a terminal leaves its project.
             .dropDestination(for: String.self) { items, _ in
@@ -295,7 +313,6 @@ private struct SidebarItemView: View {
     @Environment(AppModel.self) private var model
     /// Without the selection.
     var item: SidebarItem
-    var now: Date
     /// The sidebar's keyboard selection is on this item (and the sidebar has focus).
     var keyboard = false
 
@@ -319,7 +336,7 @@ private struct SidebarItemView: View {
         case .group(let s, let pid): GroupHeader(section: s, projectId: pid)
         case .groupEmpty: GroupEmptyHint()
         case .row(let r, let preview): ThreadRow(row: r, preview: preview, selected: item.selected, boxed: item.box,
-                                               lanesFolded: item.lanesFolded, now: now)
+                                               lanesFolded: item.lanesFolded)
         case .lane(let l, _): LaneRow(lane: l)
         case .noGroup(let pid): NoGroupLabel(projectId: pid)
         case .done(let pid, let count, let expanded): DoneHeader(projectId: pid, count: count, expanded: expanded)
