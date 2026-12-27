@@ -14,9 +14,8 @@ let package = Package(
             name: "SwiftTerm",
             path: "Sources/SwiftTerm",
             // The emulator is hot code (a `yes` flood through tmux is millions of scroll ops): optimize it even in
-            // Debug builds of the app, where unoptimized generics are ~50x slower. The run-time checks for overlapping
-            // access took about a tenth of the time to read output.
-            swiftSettings: [.unsafeFlags(["-O", "-enforce-exclusivity=unchecked"])]
+            // Debug builds of the app, where unoptimized generics are ~50x slower.
+            swiftSettings: [.unsafeFlags(["-O"])]
         ),
     ],
     swiftLanguageVersions: [.v5]

@@ -77,13 +77,11 @@
    draws in memory); `visibleBlinkRows` looks at a line once, not with every drawing.
 22. `Terminal.swift` (`handlePrint`, `isPlainLetterOrLine`): Latin letters with accents, box drawing and block elements skip
    the checks for wide and combining characters.
-23. `Package.swift`: built without run-time exclusivity checks (`-enforce-exclusivity=unchecked`), which every access to the
-   buffers and the parser paid for.
-24. Drawing (`Mac/RowLayers.swift`; hooks in `Mac/RowPictures.swift`: `invalidateChangedRows`, `showNow`): each screen row is
+23. Drawing (`Mac/RowLayers.swift`; hooks in `Mac/RowPictures.swift`: `invalidateChangedRows`, `showNow`): each screen row is
    a layer with its picture (15) in it. A scroll moves the layers and draws the new rows only; upstream draws the whole
    terminal, through the GPU at that size, with about 100 MB of its own. The view has no contents meanwhile
    (`wantsUpdateLayer`). A row without a picture (images, double-size lines, right-to-left text) puts the whole terminal
    back to `drawTerminalContents` until it is gone. The caret takes the rows' alignment to pixels (`offset`).
    Tests: `CcxMacTests/TerminalRedrawTests.swift`, which compare the layers with a full redraw.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 1–24, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 1–23, rebuild.
