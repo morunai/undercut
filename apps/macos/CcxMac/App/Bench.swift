@@ -78,8 +78,8 @@ enum Bench {
         for id in plan.others.prefix(8) + [plan.screen] { model.store.apply(.threadActivity(threadId: id, activity: nil)) }
         working(false)
         // The thread on screen worked and is done: nothing on screen changes any more.
-        for status in ["working", "idle"] {
-            Automation.run("fake-thread:\(plan.screen):status=\"\(status)\"", model: model)
+        for change in ["claudeRunning=true", "status=\"working\"", "status=\"idle\""] {
+            Automation.run("fake-thread:\(plan.screen):\(change)", model: model)
             await pause(1.2)
         }
         await measure("idle after a turn", refreshes: false) { await pause(4) }
