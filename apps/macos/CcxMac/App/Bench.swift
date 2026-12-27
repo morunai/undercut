@@ -105,6 +105,12 @@ enum Bench {
             if let chat = scrollView(in: shellWindow(screen, model), leftmost: false) {
                 await measure("scroll a chat") { await flick(chat) }
                 await measure("read a chat") { await flick(chat, points: 1200) }
+                await measure("a chat, notch by notch") {
+                    for i in 0..<24 {
+                        wheel(chat, by: i < 12 ? 60 : -60)
+                        await pause(0.15)
+                    }
+                }
             }
             await measure("open a chat") {
                 for _ in 0..<5 {
@@ -201,9 +207,9 @@ enum Bench {
         if let field = CGEventField(rawValue: 51) { cg.setIntegerValueField(field, value: Int64(window.windowNumber)) }
         guard let event = NSEvent(cgEvent: cg) else { return }
         // `sendEvent` drops it in a window that takes no mouse (DebugLaunch): look for the view under it as AppKit does,
-        // which costs too, then hand it over.
-        _ = window.contentView?.superview?.hitTest(event.locationInWindow)
-        view.scrollWheel(with: event)
+        // which costs too, then hand it over. A table in a chat gets it first.
+        let hit = window.contentView?.superview?.hitTest(view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+        (hit?.isDescendant(of: view) == true ? hit : view)?.scrollWheel(with: event)
     }
 
     // MARK: Measuring
