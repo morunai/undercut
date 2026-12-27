@@ -127,6 +127,19 @@ final class ChatDocumentView: NSView {
     /// Where they overlap the rows go first: the Copy of the last one lies there.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let inside = convert(point, from: superview)
+        if parts.contains(where: \.isBehind) {
+            if let event = NSApp.currentEvent?.type, [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event) {
+                // A click right after scrolling: what is under it matters now, not in a moment.
+                for part in parts {
+                    part.settle()
+                    part.layoutSubtreeIfNeeded()
+                }
+            } else if wasScrolled, bounds.contains(inside) {
+                // The wheel, asked for with each step: SwiftUI would first give every row its new place. And what comes under
+                // the pointer meanwhile (a long output) does not take the scrolling over.
+                return self
+            }
+        }
         for part in parts { if let hit = part.hitTest(inside) { return hit } }
         return super.hitTest(point)
     }
@@ -155,10 +168,10 @@ final class ChatDocumentView: NSView {
 
     private var wasScrolled = false
 
-    /// The reader scrolled: the pointer is on something else now, though it did not move.
-    fileprivate func stopped() {
+    /// By the reader: once it is over the pointer is on something else, though it did not move.
+    fileprivate func scrolled(isOver: Bool) {
         wasScrolled = true
-        still {}
+        if isOver { still {} }
     }
 
     private func point() {
@@ -183,6 +196,8 @@ final class ChatDocumentView: NSView {
 @MainActor
 private protocol StillWhileScrolled: NSView {
     var isScrolled: Bool { get set }
+    /// Has not learned its new place yet.
+    var isBehind: Bool { get }
     /// Takes the place where the scrolling left it.
     func settle()
 }
@@ -191,7 +206,7 @@ private protocol StillWhileScrolled: NSView {
 /// while it is scrolled, and learns its new place when that is over.
 private final class ChatHost<Content: View>: NSHostingView<Content>, StillWhileScrolled {
     var isScrolled = false
-    private var isBehind = false
+    private(set) var isBehind = false
 
     required init(rootView: Content) {
         super.init(rootView: rootView)
@@ -225,15 +240,6 @@ private final class ChatHost<Content: View>: NSHostingView<Content>, StillWhileS
     override func mouseMoved(with event: NSEvent) {
         settle()
         super.mouseMoved(with: event)
-    }
-
-    /// A click right after scrolling: what is under it matters now, not in a moment.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        if isBehind, let event = NSApp.currentEvent?.type, [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event) {
-            settle()
-            layoutSubtreeIfNeeded()
-        }
-        return super.hitTest(point)
     }
 }
 
@@ -273,6 +279,7 @@ final class ChatScrollView: NSScrollView {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: contentView)
         center.addObserver(self, selector: #selector(moved), name: NSView.frameDidChangeNotification, object: contentView)
+        center.addObserver(self, selector: #selector(scrolled), name: NSScrollView.didLiveScrollNotification, object: self)
         center.addObserver(self, selector: #selector(stopped), name: NSScrollView.didEndLiveScrollNotification, object: self)
         // The system's setting for scroll bars changed: AppKit has just applied it.
         center.addObserver(self, selector: #selector(keepScroller), name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
@@ -287,7 +294,8 @@ final class ChatScrollView: NSScrollView {
         DispatchQueue.main.async { [weak self] in self?.scrollerStyle = .overlay }
     }
 
-    @objc private func stopped() { clip.document?.stopped() }
+    @objc private func scrolled() { clip.document?.scrolled(isOver: false) }
+    @objc private func stopped() { clip.document?.scrolled(isOver: true) }
 
     /// What scrolls inside a row (a wide table, a long output) hands on what it has no use for.
     override func wantsForwardedScrollEvents(for axis: NSEvent.GestureAxis) -> Bool { axis == .vertical }

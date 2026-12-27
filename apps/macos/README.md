@@ -59,7 +59,9 @@ else runs; compare them on a quiet Mac, more than once.
 
 A chat (`Views/ChatScroll.swift`) is two hosting views in an AppKit scroll view: its rows, and below them what Claude does
 now. Scrolling moves them and lays nothing out; a reply being written leaves the rows alone. Rows must not depend on where
-they are in the window, and what animates in a chat has to be Core Animation's (`FadeIn`, `SpinnerGlyph`).
+they are in the window: they learn it 0.3 s after the last step, or at once with a click or a move of the pointer. Until then
+the wheel stays with the chat, whatever comes under the pointer. What animates in a chat has to be Core Animation's
+(`FadeIn`, `SpinnerGlyph`).
 
 ## Keyboard: overlays own it
 

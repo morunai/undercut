@@ -459,7 +459,12 @@ final class ChatLookTests: XCTestCase {
         func inner(_ fits: @escaping (NSScrollView) -> Bool) throws -> NSScrollView { try XCTUnwrap(view(NSScrollView.self, in: rows, where: fits)) }
         let table = try inner { ($0.documentView?.frame.width ?? 0) > $0.frame.width + 100 }
         let top = await show(table)
-        for _ in 0..<3 { try wheel(chat.window, at: center(table), down: 30) }
+        let hosts = rows.subviews
+        chat.window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<3 {
+            try wheel(chat.window, at: center(table), down: 30)
+            XCTAssertFalse(hosts.contains(where: \.needsLayout), "it only moves")
+        }
         await settle(chat.window)
         XCTAssertGreaterThan(scroll.contentView.bounds.minY, top + 50, "over a table")
         // Sideways it scrolls the table alone.
