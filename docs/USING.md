@@ -283,6 +283,8 @@ it or ask you.
 
 ### Codex, and handing a thread over
 
+This part is in **beta**.
+
 With Codex 0.177.0 or newer installed and signed in, a new thread can run **Codex** instead of Claude: choose **New Codex Thread**
 in the **+** menu, or `ccx thread new <project> "<title>" --agent codex`. Its terminal, chat, cards, plans, model menu, forks and
 Stop work as with Claude. Your own Codex settings decide about models, sandbox and approvals; Undercut changes none of

@@ -37,7 +37,7 @@ It overlaps with both a lot, and both do more: several agents side by side, more
 maintenance. If you want a tool to rely on, use one of them; Orca is the one I would point you to.
 
 Undercut exists because I wanted something narrower: a native Mac app that looks at home on a Mac and is built around
-Claude Code alone. On the phone, the official Remote Control or T3 Code will serve most people better than Undercut's
+Claude Code. On the phone, the official Remote Control or T3 Code will serve most people better than Undercut's
 experimental iPhone app.
 
 ## Tour
@@ -116,8 +116,10 @@ Undercut makes these choices:
 | Sessions started elsewhere | Sees `claude` sessions started in any terminal, and can take one over into a tab after it confirms which process writes the transcript | Usually only the sessions the tool started itself |
 | Multi-repo work | A folder of repos is a *workspace*. The `git worktree`s that sessions create there show up as *lanes* you can open a shell in | Usually one repo per project, with one worktree per session |
 
-The cost is scope. Undercut is macOS and iPhone only and Claude Code only, and it depends on details of the Claude
-Code TUI, hooks and transcript format that can change.
+The cost is scope. Undercut is macOS and iPhone only and built around Claude Code, and it depends on details of the
+Claude Code TUI, hooks and transcript format that can change. A thread can also run OpenAI's Codex CLI, or be handed
+over to it when Claude is out of usage. That part is in **beta**: see [Codex, and handing a thread
+over](docs/USING.md#codex-and-handing-a-thread-over).
 
 ## Architecture
 
