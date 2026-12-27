@@ -68,13 +68,13 @@ my $request = $head . $body;
 
 if ($original eq '') {
   alarm 1;    # whatever happens below
-  transmit(1);
+  # The daemon reads a request that was written also when nobody waits for the answer. A hook waits all the same, so
+  # that the next one cannot overtake it.
+  transmit(1) unless $statusline && transmit(0);
   exit 0;
 }
 
-# The original gets the same bytes. The daemon reads a request that was written also when nobody waits for the answer
-# (a hook waits, so that the next one cannot overtake it); what does not fit into the socket at once is a job for a
-# process of its own.
+# The original gets the same bytes. What does not fit into the socket at once is a job for a process of its own.
 if (!transmit(0)) {
   my $pid = fork;
   if (defined $pid && $pid == 0) {

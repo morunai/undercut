@@ -1,6 +1,6 @@
 # API contract: `packages/hooks` → daemon
 
-What `ccx-hook` and `ccx-statusline` send. The daemon (`apps/daemon`) must accept exactly this.
+What `ccx-hook` and `ccx-statusline` send, also when `ccx-relay` does it for them. The daemon (`apps/daemon`) must accept exactly this.
 Assumed daemon API (SPEC §4.2, §4.4, §4.7): `POST /v1/hooks/:event`, `POST /v1/statusline`,
 bearer token in `$CCX_HOME/token`, default base URL `http://127.0.0.1:47800`, `CCX_HOME` default `~/.ccx`.
 
@@ -43,6 +43,7 @@ Content-Length: <n>
 - The response is ignored entirely (status, body). Respond fast; `204` is fine. Anything slower than
   0.3 s to connect / 0.5 s total is abandoned by the client and the event is lost (fire-and-forget,
   no retries, no queue).
+- `ccx-relay` sends `Connection: close`, and a statusline does not wait for the answer.
 - Requests never go through a proxy (`--noproxy '*'`), and `~/.curlrc` is ignored (`-q`).
 - No `Expect: 100-continue` is ever sent (curl's default for bodies > 1 MiB is disabled), so the daemon does not need
   to implement 100-continue; it just reads `Content-Length` bytes.

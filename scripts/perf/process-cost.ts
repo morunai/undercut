@@ -122,7 +122,8 @@ try {
       if (r.exitCode !== 0 || r.stderr.length > 0 || (prints ? !out.includes(prints) : out !== "")) {
         throw new Error(`${name}: exit ${r.exitCode}, printed ${out.slice(0, 200)}${r.stderr}`);
       }
-      // A relay left in the background (sh + curl) is not a child of this process: its CPU is missing here.
+      // Missing for "statusline, sh + curl": curl, which it leaves in the background, and what it waited for (mktemp,
+      // cat) before it became the user's command.
       if (i < WARM_UP) continue;
       wall[c]?.push(ms);
       cpu[c]?.push(usage(process.pid).childCpuMs - before);

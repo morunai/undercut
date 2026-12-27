@@ -5,6 +5,7 @@ SPEC §4.2 (hooks), §4.4 (statusline relay), §4.5 (CLAUDE.md line), §0.4 / §
 | Piece                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bin/ccx-hook <Event>`    | POSIX sh + curl. Reads hook JSON on stdin, POSTs it unchanged to `$CCX_DAEMON_URL/v1/hooks/<Event>`. Always exits 0, never writes stdout/stderr, gives up after 0.3 s connect / 0.5 s total.                                                                                                                                                                                                                                                    |
+| `bin/ccx-relay`           | What `ccx-hook` and `ccx-statusline` do, in one perl process without modules. Both scripts start it when macOS has perl and are the fallback without; the commands of launched sessions run it directly. The same tests run against all three.                                                                                                                                                                                                  |
 | `bin/ccx-permission-hook` | The blocking `PermissionRequest` hook (ADR 0001 D12–D16). Exits at once with no output without `CCX_THREAD_ID` (Q6); otherwise POSTs stdin to `/v1/hooks/PermissionRequest`, waits for the daemon's long-poll answer (curl `--max-time 590`), and prints a decision verbatim. Any error, timeout, `{}` or non-2xx prints nothing, so the TUI prompt stays (S4). SIGTERM (terminal No/Esc) kills curl at once so the daemon sees the disconnect. |
 | `bin/ccx-statusline`      | Statusline wrapper. Buffers stdin once, relays it in the background to `/v1/statusline`, then `exec`s your original statusline command with the identical bytes, so its stdout / stderr / exit code are unchanged.                                                                                                                                                                                                                              |
 | `bin/ccx-install`         | `install` / `uninstall` / `status` for a Claude Code `settings.json` (+ optional `CLAUDE.md`, `$CCX_HOME/mcp.json`). Dry run by default. Needs `bun`. `ccx install` (apps/daemon) is the same library behind the main CLI.                                                                                                                                                                                                                      |
@@ -92,7 +93,7 @@ Guarantees (all covered by `test/installer.test.ts`):
 
 `ccx install` is for sessions started anywhere. Claude processes the daemon launches do not need it: they get the
 same hooks through `claude --settings $CCX_HOME/launch-settings.json` (written by the daemon at start,
-`renderLaunchSettings`), whose commands end in `--ccx-launch`, plus `CCX_LAUNCH_HOOKS=1` in their env. When both
+`renderLaunchSettings`), whose commands run `ccx-relay` directly and end in `--ccx-launch`, plus `CCX_LAUNCH_HOOKS=1` in their env. When both
 are present, the globally installed copy (no `--ccx-launch`) sees the env marker and stands down, so nothing is
 reported twice. The `--settings` file also carries the statusline relay (`ccx-statusline --ccx-launch`), which runs
 the user's own `statusLine` command: the daemon copies it from their settings.json to
@@ -150,11 +151,11 @@ CLAUDE.md block. A backup is written first. Restore any backup with `cp settings
 | `CCX_THREAD_ID` unset (plain terminal)                                | sent without `X-Ccx-Thread-Id`                    | same                                                             |
 | `CCX_THREAD_ID` with header-injection chars                           | header omitted, still sent                        | same                                                             |
 | missing / odd / unknown event name, `PermissionRequest`, `Statusline` | no request, exit 0                                | —                                                                |
-| `curl` not on `PATH`                                                  | exit 0, silent                                    | output unchanged                                                 |
+| neither perl nor `curl`                                               | exit 0, silent                                    | output unchanged                                                 |
 | `CCX_DAEMON_URL` not loopback `http://…:<port>`                       | no request, exit 0                                | no relay, output unchanged                                       |
 | stashed original is the wrapper itself                                | —                                                 | no recursion (`CCX_STATUSLINE_WRAPPED` guard), prints nothing    |
 
-Secrets: the token is read with shell builtins and handed to curl as a header file on an inherited fd
+Secrets: `ccx-relay` reads the token itself and starts nothing. In the scripts it is read with shell builtins and handed to curl as a header file on an inherited fd
 (`-H @/dev/fd/5` fed by a here-document), so it never appears in `argv` / `ps` (tested with a fake `curl`).
 It is never printed. `-q` makes curl ignore `~/.curlrc`; `--noproxy '*'` keeps it off any proxy.
 `CCX_DAEMON_URL` is accepted only as loopback `http://127.0.0.1|localhost|[::1]:<port>`; any other value (another
@@ -165,7 +166,33 @@ against servers that don't answer 100 and silently drops the event.
 Note: under bash-as-`/bin/sh`, here-documents are backed by a short-lived `0600` temp file in `$TMPDIR`
 (per-user on macOS); dash uses a pipe. The statusline wrapper buffers stdin in an unlinked `mktemp` file.
 
-## Latency (why POSIX sh + curl)
+## Latency
+
+### `ccx-relay` (2026-12-27)
+
+`curl` alone takes longer to load than a whole hook has to: `/usr/bin/curl --version` 6 ms and 4 ms of CPU. Hooks run
+twice per command and for every batch of a reply, the statusline several times a second, so this was most of what ccx
+cost while Claude worked. `bun scripts/perf/process-cost.ts --runs 80`, wall time and CPU per call, run as Claude Code
+runs it (`/bin/sh -c`, which alone takes 4.5 ms and 2.9 ms of CPU):
+
+|                                                       |      sh + curl |    `ccx-relay` |
+| ----------------------------------------------------- | -------------: | -------------: |
+| hook, wall p50 / p95                                  | 12.1 / 13.9 ms |   7.4 / 8.2 ms |
+| hook, CPU                                             |         8.3 ms |         5.5 ms |
+| statusline and the user's own command, wall p50 / p95 | 14.0 / 15.5 ms | 12.4 / 14.0 ms |
+| the same with the relay not left in the background    |        18.9 ms |        10.6 ms |
+
+Tried and not used:
+
+- **zsh** (`zsh/net/tcp`): starts in 3 ms, but a hook through its `ztcp` takes 5 ms of CPU (looking up the address,
+  probably).
+- **bash** (`/dev/tcp`): as fast as perl for 1 KB, but it reads a pipe byte by byte: 10 ms for 40 KB. No NUL bytes, no
+  timeout for the connection.
+- **`use strict`, `Socket.pm`** in the relay: 0.2 ms and 3.5 ms of CPU per call.
+
+Apple may leave perl out of a later macOS: then the scripts are used, as before.
+
+### POSIX sh + curl against Bun
 
 Measured on this Mac (Apple M4 Pro, 12 cores, macOS 26.4.1, Bun 1.4.4, curl 8.7.1) with
 `bun bench/bench.ts 100`: wall time per invocation from spawn to exit, 100 interleaved runs per candidate after
@@ -217,7 +244,7 @@ backgrounded). With no token the wrapper skips buffering and `exec`s the origina
 
 ```sh
 bun install
-bun test                 # 126 tests: transport (sh + dash), permission hook, statusline byte-identity, installer
+bun test                 # transport (sh, dash, perl), permission hook, statusline byte-identity, installer
 bun run typecheck
 bun run lint:sh          # sh -n on the scripts
 bun run bench            # hook latency table above
