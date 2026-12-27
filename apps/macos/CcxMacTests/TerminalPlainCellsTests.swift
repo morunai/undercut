@@ -104,4 +104,27 @@ final class TerminalPlainCellsTests: XCTestCase {
             XCTAssertFalse(isPlain(text), text)
         }
     }
+
+    /// The emulator stores these without the checks other characters need: all of them must pass those.
+    func testLettersAndLinesTakeOneCellEach() {
+        let t = Terminal(delegate: SilentDelegate(), options: TerminalOptions(cols: 10, rows: 2))
+        for value in UInt32(0x80)...0x2fff where Terminal.isPlainLetterOrLine(value) {
+            let scalar = Unicode.Scalar(value)!
+            XCTAssertEqual(UnicodeUtil.columnWidth(rune: scalar), 1, String(value, radix: 16))
+            XCTAssertEqual(scalar.properties.canonicalCombiningClass, .notReordered)
+            // Also right after what joins with an emoji, and before a mark.
+            t.feed(text: "\u{1b}[H\u{1b}[2K👩\u{200d}\(scalar)a\u{323}")
+            XCTAssertEqual(t.getCharacter(for: t.buffer.lines[0][2]), Character(scalar))
+            XCTAssertEqual(t.getCharacter(for: t.buffer.lines[0][3]), "a\u{323}")
+            XCTAssertEqual(t.buffer.x, 4)
+        }
+        t.feed(text: "\u{1b}[H\u{1b}[2K\u{1b}[1;10H─│ế\u{323}")
+        XCTAssertEqual(t.buffer.lines[0][9].code, 0x2500)
+        XCTAssertEqual(t.buffer.lines[1][0].code, 0x2502, "wraps")
+        XCTAssertEqual(t.getCharacter(for: t.buffer.lines[1][1]), "ế\u{323}")
+    }
+
+    private final class SilentDelegate: TerminalDelegate {
+        func send(source: Terminal, data: ArraySlice<UInt8>) {}
+    }
 }
