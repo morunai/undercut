@@ -1,32 +1,145 @@
 import AppKit
 import SwiftUI
 
-/// The scroll view of a chat. AppKit's own, with all rows in one hosting view: scrolling then only moves that view. In a
+/// The scroll view of a chat. AppKit's own, with the rows in a hosting view: scrolling then only moves that view. In a
 /// SwiftUI `ScrollView` each step ran several updates of the whole window, with the position of every text of every row.
-struct ChatScroll<Content: View>: NSViewRepresentable {
+/// What moves by itself at the end (the reply being written, the spinner) is in a second one, so the rows stay as they are.
+struct ChatScroll<Rows: View, Tail: View>: NSViewRepresentable {
     let model: AppModel
+    let settings: TerminalSettings
     let key: TranscriptKey
     let end: ChatEnd
     /// Made once: what changes later is observed by the content itself.
-    let content: (ChatScrollState) -> Content
+    let rows: (ChatScrollState) -> Rows
+    let tail: () -> Tail
 
     func makeNSView(context: Context) -> ChatScrollView {
         let state = ChatScrollState(end: end) { [model, key] in ChatColumn.isWorking(key, in: model.store) }
-        let view = ChatScrollView(state: state, model: model, key: key)
-        let host = ChatHost(rootView: content(state))
-        // `ChatScrollState.show` gives it its height; asked for its ideal size it would lay all rows out once more.
-        host.sizingOptions = []
-        host.safeAreaRegions = []
-        host.autoresizingMask = .width
-        view.documentView = host
-        view.clip.host = host
-        return view
+        let document = ChatDocumentView(state: state)
+        let surroundings = ChatSurroundings(model: model, settings: settings, end: end, threadId: key.threadId)
+        document.show(ChatHost(rootView: ChatPart(content: rows(state)) { [weak document] in document?.measured($0, part: 0) }.modifier(surroundings)),
+                      ChatHost(rootView: ChatPart(content: tail()) { [weak document] in document?.measured($0, part: 1) }.modifier(surroundings)))
+        return ChatScrollView(state: state, document: document, model: model, key: key)
     }
 
     func updateNSView(_ view: ChatScrollView, context: Context) {}
+
+    /// All the room there is. Left to SwiftUI, it would ask everything in the chat for its smallest size.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ChatScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
 }
 
-/// What the clip view needs to know of the hosting view, whatever its content is.
+/// What reaches the chat's own hosting views from outside.
+private struct ChatSurroundings: ViewModifier {
+    let model: AppModel
+    let settings: TerminalSettings
+    let end: ChatEnd
+    let threadId: String
+
+    func body(content: Content) -> some View {
+        let k = settings.chatScale
+        content
+            .textSelection(.enabled)
+            .font(.system(size: 14 * k))
+            .foregroundStyle(Chrome.textPrimary)
+            .environment(\.chatScale, k)
+            .environment(\.openURL, OpenURLAction { [model] in model.openChatLink($0, threadId: threadId) })
+            .environment(model).environment(settings).environment(end)
+    }
+}
+
+/// As high as it is at the width it has, whatever height its hosting view has now.
+private struct ChatPart<Content: View>: View {
+    @Environment(\.chatScale) private var k
+    let content: Content
+    let measured: (ChatScrollState.Content) -> Void
+
+    var body: some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: ChatScrollState.Content.self) { [k] in .init(size: $0.size, scale: k) } action: { measured($0) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// The parts of a chat, one below the other.
+final class ChatDocumentView: NSView {
+    private let state: ChatScrollState
+    private var parts: [StillWhileScrolled] = []
+    private var sizes: [ChatScrollState.Content?] = [nil, nil]
+
+    fileprivate init(state: ChatScrollState) {
+        self.state = state
+        super.init(frame: .zero)
+        autoresizingMask = .width
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    fileprivate func show(_ parts: StillWhileScrolled...) {
+        self.parts = parts
+        // `layout` places them; resized with this view, all of them would lay out again whenever one grows.
+        autoresizesSubviews = false
+        for part in parts { addSubview(part) }
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        if size.width != frame.width { needsLayout = true }
+        super.setFrameSize(size)
+    }
+
+    override var isFlipped: Bool { true }
+
+    fileprivate func measured(_ size: ChatScrollState.Content, part: Int) {
+        sizes[part] = size
+        needsLayout = true
+    }
+
+    /// Both together: a finished reply goes from one to the other, and in between the chat would be too high.
+    override func layout() {
+        for part in parts where part.frame.width != bounds.width { part.setFrameSize(NSSize(width: bounds.width, height: part.frame.height)) }
+        let sizes = sizes.compactMap(\.self)
+        if sizes.count == parts.count {
+            var y: CGFloat = 0
+            for (part, size) in zip(parts, sizes) {
+                let frame = NSRect(x: 0, y: y, width: bounds.width, height: size.size.height)
+                if part.frame != frame { part.frame = frame }
+                y += frame.height
+            }
+            // It grows at its end: nothing in it moves.
+            if frame.height != y { still { setFrameSize(NSSize(width: frame.width, height: y)) } }
+            state.show(.init(size: CGSize(width: sizes[0].size.width, height: y), scale: sizes[0].scale))
+        }
+        super.layout()
+    }
+
+    // MARK: Moving
+
+    private var isStill = false { didSet { for part in parts { part.isScrolled = isStill } } }
+    private var settling: DispatchWorkItem?
+
+    /// `move` changes only where the parts are, or not even that: they are told once it is over.
+    fileprivate func still(_ move: () -> Void) {
+        let was = isStill
+        isStill = true
+        move()
+        isStill = was
+        settling?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.parts.forEach { $0.settle() } }
+        settling = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+    }
+
+    /// What follows from a move is no part of it.
+    fileprivate func apart(_ work: () -> Void) {
+        let was = isStill
+        isStill = false
+        work()
+        isStill = was
+    }
+}
+
 @MainActor
 private protocol StillWhileScrolled: NSView {
     var isScrolled: Bool { get set }
@@ -34,11 +147,20 @@ private protocol StillWhileScrolled: NSView {
     func settle()
 }
 
-/// The rows. SwiftUI lays out a hosting view each time it moves in its window, and all of the window with it, though nothing
-/// in it changes. This one stays as it is while it is scrolled, and learns its new place when that is over.
+/// SwiftUI lays out a hosting view each time it moves in its window, though nothing in it changes. This one stays as it is
+/// while it is scrolled, and learns its new place when that is over.
 private final class ChatHost<Content: View>: NSHostingView<Content>, StillWhileScrolled {
     var isScrolled = false
     private var isBehind = false
+
+    required init(rootView: Content) {
+        super.init(rootView: rootView)
+        // `ChatDocumentView` gives it its height; asked for its ideal size it would lay everything out once more.
+        sizingOptions = []
+        safeAreaRegions = []
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     override var needsLayout: Bool {
         get { super.needsLayout }
@@ -47,6 +169,8 @@ private final class ChatHost<Content: View>: NSHostingView<Content>, StillWhileS
         }
     }
 
+    /// Asked for with each layout; it lays out all of the window. At other times it has to go through: SwiftUI asks again and
+    /// again for one that is not answered.
     override var needsUpdateConstraints: Bool {
         get { super.needsUpdateConstraints }
         set { if !isScrolled || !newValue { super.needsUpdateConstraints = newValue } }
@@ -69,28 +193,14 @@ private final class ChatHost<Content: View>: NSHostingView<Content>, StillWhileS
 }
 
 final class ChatClipView: NSClipView {
-    fileprivate weak var host: StillWhileScrolled?
-    private var settling: DispatchWorkItem?
+    fileprivate weak var document: ChatDocumentView?
 
     override func scroll(to point: NSPoint) { scrolled { super.scroll(to: point) } }
     override func setBoundsOrigin(_ origin: NSPoint) { scrolled { super.setBoundsOrigin(origin) } }
 
     private func scrolled(_ move: () -> Void) {
-        host?.isScrolled = true
-        move()
-        host?.isScrolled = false
-        settling?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.host?.settle() }
-        settling = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
-    }
-
-    /// What follows from a scroll is no part of it.
-    func apart(_ work: () -> Void) {
-        let was = host?.isScrolled ?? false
-        host?.isScrolled = false
-        work()
-        host?.isScrolled = was
+        guard let document else { return move() }
+        document.still(move)
     }
 }
 
@@ -100,12 +210,14 @@ final class ChatScrollView: NSScrollView {
     private let model: AppModel
     private let key: TranscriptKey
 
-    init(state: ChatScrollState, model: AppModel, key: TranscriptKey) {
+    init(state: ChatScrollState, document: ChatDocumentView, model: AppModel, key: TranscriptKey) {
         self.state = state
         self.model = model
         self.key = key
         super.init(frame: .zero)
         contentView = clip
+        documentView = document
+        clip.document = document
         drawsBackground = false
         hasVerticalScroller = true
         // A scroll bar with a track of its own (a mouse is connected) would push the messages out of line with the composer.
@@ -124,7 +236,7 @@ final class ChatScrollView: NSScrollView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func moved() { clip.apart(state.moved) }
+    @objc private func moved() { clip.document?.apart(state.moved) }
 
     @objc private func keepScroller() {
         DispatchQueue.main.async { [weak self] in self?.scrollerStyle = .overlay }
@@ -137,7 +249,7 @@ final class ChatScrollView: NSScrollView {
         guard bounds.contains(convert(point, from: nil)),
               let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return }
-        document.mouseMoved(with: event)
+        for part in document.subviews { part.mouseMoved(with: event) }
     }
 
     // MARK: Keys
@@ -184,7 +296,7 @@ final class ChatScrollView: NSScrollView {
 /// Where the reader is in the chat. Not observed: it changes with every step of a scroll, and nothing is drawn from it.
 @MainActor
 final class ChatScrollState {
-    /// All rows as they were laid out last.
+    /// The chat as it was laid out last.
     struct Content: Equatable {
         var size = CGSize.zero
         /// The text size: it changes the height too.
@@ -204,11 +316,9 @@ final class ChatScrollState {
         self.isWorking = isWorking
     }
 
-    /// The rows have this size now.
+    /// The chat has this size now.
     func show(_ content: Content) {
         self.content = content
-        guard let document = glide.view?.documentView else { return }
-        if document.frame.height != content.size.height { document.setFrameSize(NSSize(width: document.frame.width, height: content.size.height)) }
         moved()
     }
 

@@ -132,10 +132,10 @@ private struct ChatMessages: View {
         let store = model.store
         let feed = store.feed(key)
         GeometryReader { viewport in
-            ChatScroll(model: model, key: key, end: end) { scroll in
-                ChatDocument(key: key, feed: feed, viewport: viewport.size.height, scroll: scroll, end: end)
-                    .environment(model).environment(settings).environment(end)
-                    .environment(\.openURL, OpenURLAction { [model] in model.openChatLink($0, threadId: key.threadId) })
+            ChatScroll(model: model, settings: settings, key: key, end: end) { scroll in
+                ChatColumn(key: key, feed: feed, viewport: viewport.size.height, scroll: scroll, end: end)
+            } tail: {
+                ChatTail(key: key, feed: feed)
             }
         }
         .overlay(alignment: .bottom) { ChatEndPill(end: end) }
@@ -147,29 +147,6 @@ private struct ChatMessages: View {
         }
         .onAppear { store.transcriptShown(key) }
         .onDisappear { store.transcriptHidden(key) }
-    }
-}
-
-/// All of the chat in its scroll view, in a hosting view of its own (`ChatScroll`): what surrounds the chat does not reach it.
-private struct ChatDocument: View {
-    @Environment(TerminalSettings.self) private var settings
-    let key: TranscriptKey
-    let feed: TranscriptFeed
-    /// The height of the window's part for it when it opened.
-    let viewport: CGFloat
-    let scroll: ChatScrollState
-    let end: ChatEnd
-
-    var body: some View {
-        let k = settings.chatScale
-        ChatColumn(key: key, feed: feed, viewport: viewport, scroll: scroll, end: end)
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: ChatScrollState.Content.self) { [k] in .init(size: $0.size, scale: k) } action: { scroll.show($0) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .textSelection(.enabled)
-            .font(.system(size: 14 * k))
-            .environment(\.chatScale, k)
-            .foregroundStyle(Chrome.textPrimary)
     }
 }
 
@@ -300,16 +277,8 @@ struct ChatColumn: View {
                 ChatRow(row: row, key: key, folds: folds, isAnswer: answers.contains(row.id), isLastWord: row.id == limit)
                     .modifier(FadeIn(isOn: arrived.contains(row.id) && !feed.isSettledLive(row) && !reduceMotion))
                     .padding(.top, (gaps[row.id] ?? 0) * k)
-                    .id(row.id)
             }
-            if key.isMain {
-                ChatLiveReply(feed: feed)
-                ChatWorkingLine(threadId: key.threadId)
-                ChatQueue(draft: model.chatDraft(for: key.threadId), feed: feed)
-            }
-            Color.clear.frame(height: 8).id("chat-end")
         }
-        .id("chat-start")
         .padding(.top, 20)
         .chatColumn()
         .onChange(of: key.isMain ? model.chatDraft(for: key.threadId).sent : 0) { scroll.goToEnd(gliding: true) }
@@ -368,6 +337,27 @@ struct ChatColumn: View {
             firstShown = next.shown.first?.id
             loadingOlder = false
         }
+    }
+}
+
+/// Below the rows: what Claude does now, and what waits for it.
+private struct ChatTail: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.chatScale) private var k
+    let key: TranscriptKey
+    let feed: TranscriptFeed
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: ChatPage.gap * k) {
+            if key.isMain {
+                ChatLiveReply(feed: feed)
+                ChatWorkingLine(threadId: key.threadId)
+                ChatQueue(draft: model.chatDraft(for: key.threadId), feed: feed)
+            }
+            Color.clear.frame(height: 8)
+        }
+        .padding(.top, feed.rows.isEmpty ? 0 : ChatPage.gap * k)
+        .chatColumn()
     }
 }
 
@@ -565,19 +555,6 @@ struct ChatPosition: Equatable {
     }
 }
 
-/// A row that arrives while the chat is open fades in. Decided when the row first appears.
-private struct FadeIn: ViewModifier {
-    @State private var opacity: Double
-
-    init(isOn: Bool) { _opacity = State(initialValue: isOn ? 0 : 1) }
-
-    func body(content: Content) -> some View {
-        content.opacity(opacity).onAppear {
-            if opacity < 1 { withAnimation(.easeOut(duration: 0.2)) { opacity = 1 } }
-        }
-    }
-}
-
 /// The reply Claude is writing, laid out like the finished one that takes its place. It alone reads the live text.
 private struct ChatLiveReply: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -586,8 +563,7 @@ private struct ChatLiveReply: View {
 
     var body: some View {
         if let reply = feed.live {
-            MarkdownBlocksView(blocks: markdown.blocks, settled: false)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: markdown.blocks.count)
+            MarkdownBlocksView(blocks: markdown.blocks, settled: false, fadesIn: !reduceMotion)
                 .onChange(of: reply.text, initial: true) { _, text in markdown.show(text) }
                 .accessibilityIdentifier("chat.live")
         }
