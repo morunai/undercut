@@ -102,9 +102,26 @@ enum Bench {
             await pause(1)
             for _ in 0..<40 { Automation.run("fake-transcript:\(plan.chat)", model: model) }
             await pause(2.5)
+            await measure("a chat at rest") { await pause(2) }
             if let chat = scrollView(in: shellWindow(screen, model), leftmost: false) {
                 await measure("scroll a chat") { await flick(chat) }
+                await measure("read a chat") { await flick(chat, points: 1200) }
+                await measure("a chat, notch by notch") {
+                    for i in 0..<24 {
+                        wheel(chat, by: i < 12 ? 60 : -60)
+                        await pause(0.15)
+                    }
+                }
             }
+            await measure("open a chat") {
+                for _ in 0..<5 {
+                    model.showTerminal(plan.chat)
+                    await pause(0.2)
+                    model.showChat(thread)
+                    await pause(0.6)
+                }
+            }
+            await measure("a reply streams into a chat") { await stream(into: thread, model) }
         }
 
         for i in 0..<plan.churn {
@@ -117,6 +134,23 @@ enum Bench {
         await pause(1.5)
         if let screen = terminal(plan.screen) {
             await measure("scroll a program, after use") { await flick(screen) }
+        }
+    }
+
+    /// A reply as the daemon sends it while Claude writes: whole lines, 20 a second.
+    private static func stream(into thread: CcxThread, _ model: AppModel) async {
+        for part in 0..<60 {
+            let text = switch part % 10 {
+            case 0: "## Step \(part / 10 + 1)\n\n"
+            case 6: "```swift\nlet total = items.map(\\.price).reduce(0, +)\n"
+            case 7: "return total\n```\n\n"
+            case 8: "- The **cart** keeps what was in it.\n"
+            case 9: "- A payment that times out is tried again.\n\n"
+            default: "The total reads every item once, and keeps `rounding` until all rows of the cart add up again.\n"
+            }
+            model.store.apply(.transcriptPartial(LivePart(threadId: thread.id, sessionId: thread.activeSessionID ?? "demo", messageId: "bench",
+                                                          part: part, text: text, isFinal: false)))
+            await pause(0.05)
         }
     }
 
@@ -174,9 +208,9 @@ enum Bench {
         if let field = CGEventField(rawValue: 51) { cg.setIntegerValueField(field, value: Int64(window.windowNumber)) }
         guard let event = NSEvent(cgEvent: cg) else { return }
         // `sendEvent` drops it in a window that takes no mouse (DebugLaunch): look for the view under it as AppKit does,
-        // which costs too, then hand it over.
-        _ = window.contentView?.superview?.hitTest(event.locationInWindow)
-        view.scrollWheel(with: event)
+        // which costs too, then hand it over. A table in a chat gets it first.
+        let hit = window.contentView?.superview?.hitTest(view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+        (hit?.isDescendant(of: view) == true ? hit : view)?.scrollWheel(with: event)
     }
 
     // MARK: Measuring
@@ -185,6 +219,7 @@ enum Bench {
         if let only, !name.contains(only) { return }
         LayoutCounter.install()
         LayoutCounter.reasons = [:]
+        LayoutCounter.views = [:]
         print("BENCH start \(name)")
         fflush(stdout)
         let refreshes = Refreshes()
@@ -203,7 +238,8 @@ enum Bench {
                                      "dropped": round(dropped * 1000) / 10, "worst": round(worst * 10000) / 10, "memory": footprint()]
         if let data = try? JSONSerialization.data(withJSONObject: result, options: .sortedKeys) {
             print("BENCH " + String(decoding: data, as: UTF8.self))
-            for (stack, n) in LayoutCounter.reasons.sorted(by: { $0.value > $1.value }).prefix(4) {
+            for (view, n) in LayoutCounter.views.sorted(by: { $0.value > $1.value }).prefix(8) { print("LAID OUT \(n) times: \(view)") }
+            for (stack, n) in LayoutCounter.reasons.sorted(by: { $0.value > $1.value }).prefix(8) {
                 print("WHY \(name): \(n) times\n\(stack)")
             }
             fflush(stdout)
@@ -256,6 +292,8 @@ private enum LayoutCounter {
     static var asksWhy = false
     /// Stack traces of what marked a hosting view for layout.
     static var reasons: [String: Int] = [:]
+    /// Layouts of each hosting view, by its type and size.
+    static var views: [String: Int] = [:]
     private static var counted: [AnyClass] = []
 
     /// The hosting views on screen now. Each is a class of its own (the type of its root view), and none calls
@@ -264,7 +302,9 @@ private enum LayoutCounter {
         var classes: [AnyClass] = []
         func walk(_ view: NSView) {
             let type: AnyClass = type(of: view)
-            if String(describing: type).contains("HostingView"), !classes.contains(where: { $0 == type }) { classes.append(type) }
+            // Also a subclass of ours, whatever its name.
+            let isHosting = sequence(first: type, next: { class_getSuperclass($0) }).contains { String(describing: $0).hasPrefix("NSHostingView") }
+            if isHosting, !classes.contains(where: { $0 == type }) { classes.append(type) }
             view.subviews.forEach(walk)
         }
         for window in NSApp.windows { if let root = window.contentView?.superview ?? window.contentView { walk(root) } }
@@ -275,7 +315,10 @@ private enum LayoutCounter {
             counted.append(type)
             let original = unsafeBitCast(method_getImplementation(method), to: (@convention(c) (NSView, Selector) -> Void).self)
             let counting: @convention(block) (NSView) -> Void = { view in
-                MainActor.assumeIsolated { count += 1 }
+                MainActor.assumeIsolated {
+                    count += 1
+                    if asksWhy { views["\(String(describing: Swift.type(of: view)).prefix(60)) \(Int(view.frame.width))x\(Int(view.frame.height / 100))00", default: 0] += 1 }
+                }
                 original(view, #selector(NSView.layout))
             }
             if asksWhy { countReasons(type) }
@@ -290,7 +333,7 @@ private enum LayoutCounter {
         let asking: @convention(block) (NSView, Bool) -> Void = { view, needed in
             MainActor.assumeIsolated {
                 guard needed, !view.needsLayout else { return }
-                let stack = Foundation.Thread.callStackSymbols.dropFirst(2).prefix(30).joined(separator: "\n")
+                let stack = "of \(String(describing: Swift.type(of: view)).prefix(60))\n" + Foundation.Thread.callStackSymbols.dropFirst(2).prefix(60).joined(separator: "\n")
                 reasons[stack, default: 0] += 1
             }
             original(view, selector, needed)

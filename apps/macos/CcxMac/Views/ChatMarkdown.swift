@@ -13,11 +13,13 @@ struct MarkdownBlocksView: View {
     let blocks: [MarkdownBlock]
     /// Claude has finished it: only then is it worth colouring the code.
     var settled = true
+    /// Its blocks appear one after the other.
+    var fadesIn = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13 * k) {
             ForEach(blocks) { block in
-                render(block.kind).padding(.top, block.id > 0 && isHeading(block.kind) ? 8 * k : 0).transition(.opacity)
+                render(block.kind).padding(.top, block.id > 0 && isHeading(block.kind) ? 8 * k : 0).modifier(FadeIn(isOn: fadesIn))
             }
         }
         .lineSpacing(6 * k)
@@ -102,10 +104,12 @@ struct ChatCopy: View {
     let text: String
     let help: String
     @State private var copied = false
+    /// Another one in tests.
+    static var pasteboard = NSPasteboard.general
 
     var body: some View {
         Button {
-            copy(text)
+            copy(text, to: Self.pasteboard)
             copied = true
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")

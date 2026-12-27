@@ -34,7 +34,13 @@ const LIMITS: Record<string, Limit> = {
   "a program that keeps printing": { cpu: 25, layouts: 5, dropped: 5 },
   typing: { cpu: 25, layouts: 5, dropped: 5 },
   "scroll the sidebar": { cpu: 80, dropped: 15 },
-  "scroll a chat": { cpu: 85, dropped: 20 },
+  "a chat at rest": { cpu: 8, layouts: 5 },
+  "scroll a chat": { cpu: 75, layouts: 150, dropped: 15 },
+  "read a chat": { cpu: 75, layouts: 220, dropped: 15 },
+  "a chat, notch by notch": { cpu: 40, layouts: 120, dropped: 20 },
+  "open a chat": { cpu: 85, worst: 200 },
+  // About 190, or 290 in some runs of the same build: then the pane around the chat is laid out as well.
+  "a reply streams into a chat": { cpu: 75, layouts: 350, dropped: 25 },
   "switch tabs": { cpu: 90, worst: 150 },
 };
 
