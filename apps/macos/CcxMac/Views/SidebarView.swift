@@ -192,12 +192,23 @@ final class SidebarClock {
     }
 }
 
+/// Where the threads and groups on screen are in the list: a click on one gives the list the keyboard. One on a header or
+/// beside them leaves it where it is, in the terminal mostly. Not observed: nothing is drawn from it.
+@MainActor
+final class SidebarPlaces {
+    static let space = "sidebar.list"
+    fileprivate var frames: [String: CGRect] = [:]
+
+    func takesKeyboard(at point: CGPoint) -> Bool { frames.values.contains { $0.contains(point) } }
+}
+
 /// The flattened, filtered sidebar in a lazy stack. Keyboard (SidebarKeyboard) while it has focus (⌘⇧E or a click
 /// on it): ↑/↓ move the selection, ←/→ collapse / expand, Enter opens, Delete asks to delete.
 private struct SidebarList: View {
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
     @State private var clock = SidebarClock()
+    @State private var places = SidebarPlaces()
 
     var body: some View {
         let filter = model.sidebarFilter
@@ -211,7 +222,7 @@ private struct SidebarList: View {
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(items) { item in
-                        SidebarItemView(item: item, keyboard: focused && model.sidebarCursor == item.id)
+                        SidebarItemView(item: item, places: places, keyboard: focused && model.sidebarCursor == item.id)
                             .id(item.id)
                     }
                     if items.isEmpty, filter != .all {
@@ -222,6 +233,8 @@ private struct SidebarList: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 12)
+                .coordinateSpace(.named(SidebarPlaces.space))
+                .background(MouseDownWatcher { [places] in if places.takesKeyboard(at: $0) { focused = true } })
                 .environment(clock)
             }
             .background(SidebarClock.Tick(clock: clock))
@@ -252,7 +265,6 @@ private struct SidebarList: View {
                     }
                     .accessibilityHidden(true)
             }
-            .background(MouseDownWatcher { focused = true })
             .onChange(of: focused) {
                 guard focused, !items.contains(where: { $0.id == model.sidebarCursor }) else { return }
                 model.sidebarCursor = SidebarKeyboard.initialCursor(items, selectedThread: model.sidebarSelection)
@@ -313,6 +325,7 @@ private struct SidebarItemView: View {
     @Environment(AppModel.self) private var model
     /// Without the selection.
     var item: SidebarItem
+    let places: SidebarPlaces
     /// The sidebar's keyboard selection is on this item (and the sidebar has focus).
     var keyboard = false
 
@@ -328,6 +341,17 @@ private struct SidebarItemView: View {
             }
             .modifier(ItemChrome(item: item))
             .accessibilityAddTraits(keyboard ? .isSelected : [])
+            .onGeometryChange(for: CGRect?.self) { [isPlace] in isPlace ? $0.frame(in: .named(SidebarPlaces.space)) : nil } action: { [places, id = item.id] in
+                places.frames[id] = $0
+            }
+            .onDisappear { [places, id = item.id] in places.frames[id] = nil }
+    }
+
+    private var isPlace: Bool {
+        switch item.kind {
+        case .row, .group: true
+        default: false
+        }
     }
 
     @ViewBuilder private func content(_ item: SidebarItem) -> some View {

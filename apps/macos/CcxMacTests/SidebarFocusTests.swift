@@ -77,12 +77,26 @@ final class SidebarFocusTests: XCTestCase {
         click(fromTop: 20)
         XCTAssertFalse(hasKeyboard, "above the list")
         click(fromTop: 400)
-        XCTAssertTrue(hasKeyboard, "beside the rows")
-        XCTAssertEqual(model.sidebarCursor, rows[0], "from the selected thread on")
-        XCTAssertTrue(window.makeFirstResponder(other))
-        settle()
+        XCTAssertFalse(hasKeyboard, "beside the rows: what is typed next is for the terminal")
         click(fromTop: 215)
         XCTAssertTrue(hasKeyboard, "a row")
+        XCTAssertEqual(model.sidebarCursor, rows[0], "from the selected thread on")
+    }
+
+    /// Folding a project while a terminal has the keyboard leaves it there: Delete would ask to delete a thread.
+    func testOnlyThreadsAndGroupsTakeTheKeyboard() {
+        show()
+        var taking: [CGFloat] = []
+        for y in stride(from: CGFloat(100), to: 420, by: 6) {
+            XCTAssertTrue(window.makeFirstResponder(other))
+            settle(0.03)
+            click(fromTop: y)
+            if hasKeyboard { taking.append(y) }
+        }
+        let first = taking.first ?? 0, last = taking.last ?? 0
+        XCTAssertGreaterThan(first, 120, "the project's header is above")
+        XCTAssertGreaterThan(last - first, 60, "three rows")
+        XCTAssertLessThan(last, 380, "nothing below them")
     }
 
     func testTheArrowKeysMoveThroughTheListAndReturnOpens() {

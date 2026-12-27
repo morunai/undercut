@@ -51,7 +51,7 @@ final class ChromeTests: XCTestCase {
                         Field().frame(height: 40)
                     }
                 }
-                .background(MouseDownWatcher { seen.clicks += 1 })
+                .background(MouseDownWatcher { _ in seen.clicks += 1 })
                 .overlay { if seen.covered { Color.blue.onTapGesture {} } }
                 .frame(width: 200, height: 200)
             }
