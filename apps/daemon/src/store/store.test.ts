@@ -374,6 +374,11 @@ describe("agents", () => {
 describe("permissions", () => {
   beforeEach(() => store.insertThread(makeThread()));
 
+  test("asked in the same millisecond: in the order they came", () => {
+    for (const id of ["prm_c", "prm_a", "prm_b"]) store.insertPermission(makePermission({ id }));
+    expect(store.listPermissions({ status: ["pending"] }).map((x) => x.id)).toEqual(["prm_c", "prm_a", "prm_b"]);
+  });
+
   test("JSON toolInput round-trips; resolve; filters", () => {
     const input = { command: "rm -rf /tmp/x", nested: { a: [1, "two", null] } };
     expect(store.insertPermission(makePermission({ toolInput: input, sessionId: "ses_a" })).toolInput).toEqual(input);

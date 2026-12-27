@@ -1170,8 +1170,9 @@ class SqliteStoreImpl implements SqliteStore {
       params.push(filter.expiresBefore);
     }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    // Ids are random: of two asked in the same millisecond, the first one stays first.
     return this.db
-      .query<PermissionRow, Param[]>(`SELECT * FROM permissions ${whereSql} ORDER BY created_at, id`)
+      .query<PermissionRow, Param[]>(`SELECT * FROM permissions ${whereSql} ORDER BY created_at, rowid`)
       .all(...params)
       .map(toPermission);
   }
