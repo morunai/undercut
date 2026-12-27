@@ -239,6 +239,7 @@ enum Automation {
             case "rename-thread": model.sheet = .renameThread(id)
             case "rename-project": model.sheet = .renameProject(id)
             case "takeover": model.sheet = .takeover(id)
+            case "handoff": model.sheet = .handoff(id, to: model.store.thread(id)?.otherAgent == nil ? CodingAgent.codex : CodingAgent.claude)
             default: break
             }
         case "dismiss-sheet": model.sheet = nil; model.paletteOpen = false
@@ -270,6 +271,10 @@ enum Automation {
         case "inbox": model.toggleInbox()
         case "usage": model.toggleUsage()
         case "landing": if parts.count > 1 { model.projectLanding = parts[1] }
+        case "choose-agent": if parts.count > 2 { model.chooseAgent(parts[2], projectId: parts[1]) }
+        case "chat-earlier":
+            // `chat-earlier:<thread>:<session>`: what the link above a handoff does.
+            if parts.count > 2, let t = model.store.thread(parts[1]) { model.showEarlier(t, session: parts[2]) }
         case "add-project": if parts.count > 1 { Task { await model.addProject(path: String(command.dropFirst("add-project:".count))) } }
         case "selection-hint": model.selectionHintVisible = true
         case "recheck": Task { await model.daemon.recheckPrerequisites() }

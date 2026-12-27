@@ -19,6 +19,10 @@ import {
 
 /** The Claude Code docs/architecture/claude-code.md was last checked with, and the tmux ADR 0001 was. */
 export const TESTED_CLAUDE_VERSION = "2.1.357";
+/** The Codex the tests with the real one were last run with (bun run check:codex). */
+export const TESTED_CODEX_VERSION = "0.177.4";
+/** Oldest Codex whose terminal and app server do everything ccx uses. */
+export const MIN_CODEX_VERSION = "0.177.0";
 export const TESTED_TMUX_VERSION = "3.6a";
 /** Oldest tmux with everything ccx uses (wait-for latch, set-hook -g pane-died, grouped sessions, -L). */
 export const MIN_TMUX_VERSION = "3.2";
@@ -41,7 +45,11 @@ export interface ExecResult {
   stderr: string;
 }
 /** Runs argv (never through a shell) with a timeout. Rejects if the binary cannot be started. */
-export type ExecLike = (argv: string[], opts?: { timeoutMs?: number }) => Promise<ExecResult>;
+export type ExecLike = (
+  argv: string[],
+  /** `env`: all of its environment. Default: the one this process was started with, whatever process.env says now. */
+  opts?: { timeoutMs?: number; env?: Readonly<Record<string, string | undefined>> },
+) => Promise<ExecResult>;
 export type DoctorFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface DoctorDeps {
@@ -61,13 +69,19 @@ export interface DoctorDeps {
 /** 124 when it did not end in time. */
 export const defaultExec: ExecLike = async (argv, opts = {}) => {
   try {
-    return await exec(argv, { timeoutMs: opts.timeoutMs ?? 5000 });
+    return await exec(argv, { timeoutMs: opts.timeoutMs ?? 5000, ...(opts.env ? { env: opts.env } : {}) });
   } catch (err) {
     const message = (err as Error).message;
     if (message.endsWith("timed out")) return { code: 124, stdout: "", stderr: message };
     throw err;
   }
 };
+
+/** Where a program is: a path as given, a name on `path` only (never this process's PATH). */
+export function whichIn(bin: string, path: string): string | undefined {
+  if (bin.includes("/")) return Bun.which(bin) ?? undefined;
+  return Bun.which(bin, { PATH: path }) ?? undefined;
+}
 
 /** Compare dotted versions numerically ("3.6a" → 3.6, suffix letters compare after numbers). */
 export function compareVersions(a: string, b: string): number {
@@ -116,6 +130,21 @@ async function claudeCheck(deps: DoctorDeps, timeoutMs: number): Promise<DoctorC
     level: "warn",
     detail: `${version}; ccx was verified with ${TESTED_CLAUDE_VERSION} (${cmp < 0 ? "older" : "newer"}: hook payloads may differ)`,
   };
+}
+
+/** Codex is optional: without it there is nothing to say. */
+async function codexCheck(deps: DoctorDeps, timeoutMs: number): Promise<DoctorCheck | undefined> {
+  const bin = whichIn(deps.env.CCX_CODEX_BIN || "codex", deps.env.PATH ?? "");
+  if (!bin) return undefined;
+  const res = await deps.exec([bin, "--version"], { timeoutMs, env: deps.env }).catch(() => undefined);
+  const version = /(\d+\.\d+\.\d+)/.exec(res?.stdout ?? "")?.[1];
+  if (res?.code !== 0 || !version) return { name: "codex", level: "warn", detail: `\`${bin} --version\` failed` };
+  if (compareVersions(version, MIN_CODEX_VERSION) < 0) {
+    const detail = `${version}; ccx needs ≥ ${MIN_CODEX_VERSION} for Codex threads`;
+    return { name: "codex", level: "warn", detail, fix: "codex update" };
+  }
+  if (version === TESTED_CODEX_VERSION) return { name: "codex", level: "ok", detail: `${version} (tested)` };
+  return { name: "codex", level: "ok", detail: `${version} (verified with ${TESTED_CODEX_VERSION})` };
 }
 
 async function tmuxCheck(deps: DoctorDeps, timeoutMs: number): Promise<DoctorCheck> {
@@ -355,8 +384,9 @@ async function launchdCheck(deps: DoctorDeps, timeoutMs: number): Promise<Doctor
 /** All checks, in a fixed order. */
 export async function runDoctor(deps: DoctorDeps): Promise<DoctorCheck[]> {
   const timeoutMs = deps.timeoutMs ?? 3000;
-  const [claude, tmux, daemon, tailscale, launchd] = await Promise.all([
+  const [claude, codex, tmux, daemon, tailscale, launchd] = await Promise.all([
     claudeCheck(deps, timeoutMs),
+    codexCheck(deps, timeoutMs),
     tmuxCheck(deps, timeoutMs),
     daemonCheck(deps, timeoutMs),
     tailscaleCheck(deps),
@@ -365,6 +395,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorCheck[]> {
   const install = deps.install ?? defaultInstallOptions(deps.env);
   return [
     claude,
+    ...(codex ? [codex] : []),
     tmux,
     launchCheck(install.ccxHome),
     ...installChecks(install),

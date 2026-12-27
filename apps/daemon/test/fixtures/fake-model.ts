@@ -12,6 +12,7 @@
  *   do:agent  the Agent tool in the background; its agent answers slowly
  *   do:shell  the Bash tool in the background: two seconds, then exit code 3
  *   do:rename the ccx MCP server's rename_thread tool, "Named by Claude"
+ * The text of a handoff quotes such words and asks for none of it.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -107,9 +108,12 @@ export function startFakeModel(): FakeModel {
         .map((m) => textOf(m.content))
         .join("\n");
       const n = asked.push(last);
+      const wanted = last.includes("[Undercut handoff ") ? "" : last;
       const what =
         [
-          ...last.matchAll(/do:(slow|long|hang|sleep|nap|ask|write|fail|limit|choose|plan|agent|shell|rename|danger)/g),
+          ...wanted.matchAll(
+            /do:(slow|long|hang|sleep|nap|ask|write|fail|limit|choose|plan|agent|shell|rename|danger)/g,
+          ),
         ].at(-1)?.[1] ?? (last.includes('"SQLite"') ? "slow" : "");
       if (what === "fail") {
         const error = { type: "invalid_request_error", message: "The test says no." };

@@ -70,6 +70,10 @@ describe("entities", () => {
     ["permission-request.schema.json", fx.permission],
     ["permission-request.schema.json", fx.deniedPermission],
     ["state.schema.json", fx.state],
+    ["thread.schema.json", fx.codexThread],
+    ["session.schema.json", fx.codexSession],
+    ["statusline.schema.json", fx.codexStatusline],
+    ["state.schema.json", fx.codexState],
   ] as const)("%s accepts fixture", (ref, data) => {
     expect(validate(ref, data)).toBe(true);
   });
@@ -107,6 +111,40 @@ describe("entities", () => {
       "expired",
       "cancelled",
     ]);
+  });
+});
+
+describe("agents and handoff", () => {
+  const api = (name: string) => `api.schema.json#/$defs/${name}`;
+
+  test("an agent, a state or a feature nobody knows yet is a valid value", () => {
+    const { handoff } = fx.codexThread;
+    const thread = { ...fx.codexThread, agent: "other", handoff: { ...handoff, to: "other", state: "paused" } };
+    expect(validate("thread.schema.json", thread)).toBe(true);
+    const agents = [{ id: "other", name: "Other", ready: true, features: ["flying"] }];
+    expect(validate(api("ListAgentsResponse"), { agents })).toBe(true);
+  });
+
+  test("requests and the preview", () => {
+    expect(validate(api("CreateThreadRequest"), { projectId: "p", agent: "codex" })).toBe(true);
+    expect(validate(api("CreateThreadRequest"), { projectId: "p", agent: "" })).toBe(false);
+    expect(validate(api("HandoffRequest"), { to: "codex", digest: "d" })).toBe(true);
+    expect(validate(api("HandoffRequest"), { to: "codex", digest: "d", note: "tests first", stopWork: true })).toBe(
+      true,
+    );
+    // Without the digest the user has seen no text.
+    expect(validate(api("HandoffRequest"), { to: "codex" })).toBe(false);
+    const preview = {
+      threadId: fx.thread.id,
+      from: "claude",
+      to: "codex",
+      recipient: "OpenAI",
+      text: "[Undercut handoff from Claude Code]",
+      digest: "d",
+      removedSecrets: 0,
+      warnings: [{ kind: "working", text: "Claude is still working." }],
+    };
+    expect(validate(api("HandoffPreview"), preview)).toBe(true);
   });
 });
 

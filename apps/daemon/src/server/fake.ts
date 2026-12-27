@@ -1,5 +1,6 @@
 /** Recording fakes for server tests (no store, tmux or git). */
 import type {
+  AgentInfo,
   CreateProjectRequest,
   CreateProjectResponse,
   CreateThreadRequest,
@@ -8,6 +9,8 @@ import type {
   DeleteThreadResponse,
   ForkThreadRequest,
   ForkThreadResponse,
+  HandoffPreview,
+  HandoffRequest,
   HookIngestRequest,
   HookIngestResponse,
   ListBranchesResponse,
@@ -29,7 +32,9 @@ import type {
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type {
+  AvailableAgents,
   EventBus,
+  HandoffService,
   HookIngest,
   PermissionBroker,
   PermissionOutcome,
@@ -65,6 +70,27 @@ export function fakeThread(id: string, extra: Partial<Thread> = {}): Thread {
   };
 }
 
+/** Claude, and a Codex that is ready, with what their threads can do. */
+export const fakeAgents: AgentInfo[] = [
+  {
+    id: "claude",
+    name: "Claude",
+    ready: true,
+    version: "2.1.152",
+    features: [
+      ...["chat", "prompt", "interrupt", "approvals", "questions", "plan", "fork", "handoff", "model"],
+      ...["titleSync", "viewAgent", "agents", "takeover", "outsideSessions", "trustButton", "skipPermissions"],
+    ],
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    ready: true,
+    version: "0.177.4",
+    features: ["chat", "prompt", "interrupt", "approvals", "questions", "plan", "fork", "handoff", "model"],
+  },
+];
+
 export type Call = { method: string; args: unknown[] };
 
 /** ThreadService fake: keeps threads in a Map, records calls, publishes events like the real one. */
@@ -73,6 +99,8 @@ export class FakeThreadService implements ThreadService {
   readonly threads = new Map<string, Thread>();
   /** When set, the next call throws it (then clears). */
   failNext: unknown;
+  /** What the snapshot says; undefined: a daemon that only knows Claude Code. */
+  availableAgents: AgentInfo[] | undefined;
   private n = 0;
 
   constructor(private readonly bus: EventBus) {}
@@ -102,7 +130,11 @@ export class FakeThreadService implements ThreadService {
 
   async createThread(req: CreateThreadRequest, origin?: SpawnOrigin): Promise<CreateThreadResponse> {
     this.record("createThread", req, ...(origin?.spawnedBy ? [origin] : []));
-    const thread = fakeThread(`thr_${++this.n}`, { title: req.title ?? "untitled", kind: req.kind ?? "task" });
+    const thread = fakeThread(`thr_${++this.n}`, {
+      title: req.title ?? "untitled",
+      kind: req.kind ?? "task",
+      ...(req.agent !== undefined && req.agent !== "claude" ? { agent: req.agent } : {}),
+    });
     this.threads.set(thread.id, thread);
     this.bus.publish("thread.created", { thread }, thread.id);
     return { project: fakeProject, thread };
@@ -263,12 +295,89 @@ export class FakeThreadService implements ThreadService {
       agents: [],
       statuslines: [],
       permissions: [],
+      ...(this.availableAgents ? { availableAgents: this.availableAgents } : {}),
     };
   }
 
   private update(id: string, patch: Partial<Thread>): Thread {
     const thread = { ...this.get(id), ...patch };
     this.threads.set(id, thread);
+    return thread;
+  }
+}
+
+export class FakeAvailableAgents implements AvailableAgents {
+  constructor(readonly agents: AgentInfo[] = fakeAgents) {}
+  current(): AgentInfo[] {
+    return this.agents;
+  }
+  async refresh(): Promise<AgentInfo[]> {
+    return this.agents;
+  }
+}
+
+/** Hands the fake threads over: `starting` until `finish` says how the new agent did. */
+export class FakeHandoffService implements HandoffService {
+  readonly calls: Call[] = [];
+
+  constructor(
+    private readonly threads: Map<string, Thread>,
+    private readonly bus: EventBus,
+  ) {}
+
+  async preview(threadId: string, to: string): Promise<HandoffPreview> {
+    this.calls.push({ method: "preview", args: [threadId, to] });
+    const thread = this.get(threadId);
+    return {
+      threadId,
+      from: thread.agent ?? "claude",
+      to,
+      recipient: to === "claude" ? "Anthropic" : "OpenAI",
+      text: `[Undercut handoff from ${thread.agent === "codex" ? "Codex" : "Claude Code"}]\n\nThe task: ${thread.title}`,
+      digest: `digest-${threadId}`,
+      removedSecrets: 0,
+      warnings: thread.status === "working" ? [{ kind: "working", text: "It is still working." }] : [],
+    };
+  }
+
+  async start(threadId: string, req: HandoffRequest): Promise<Thread> {
+    this.calls.push({ method: "start", args: [threadId, req] });
+    const { activeSessionId, ...thread } = this.get(threadId);
+    const from = thread.agent ?? "claude";
+    if (from === req.to) return this.get(threadId);
+    if (req.digest !== `digest-${threadId}`) throw new CcxError("conflict", "The conversation has changed.");
+    if (thread.status === "working" && !req.stopWork) throw new CcxError("conflict", "It is still working.");
+    return this.set({
+      ...thread,
+      agent: req.to,
+      handoff: { from, to: req.to, at: thread.updatedAt, state: "starting", sessionId: activeSessionId ?? "" },
+    });
+  }
+
+  async undo(threadId: string): Promise<Thread> {
+    this.calls.push({ method: "undo", args: [threadId] });
+    const { handoff, ...thread } = this.get(threadId);
+    if (!handoff) throw new CcxError("conflict", "This thread was not handed over.");
+    return this.set({ ...thread, agent: handoff.from, activeSessionId: handoff.sessionId });
+  }
+
+  /** The new agent took the text (no `error`), or ended before it did. */
+  finish(threadId: string, error?: string): Thread {
+    const thread = this.get(threadId);
+    if (!thread.handoff) throw new CcxError("conflict", "This thread was not handed over.");
+    const state = error === undefined ? "done" : "failed";
+    return this.set({ ...thread, handoff: { ...thread.handoff, state, ...(error === undefined ? {} : { error }) } });
+  }
+
+  private get(id: string): Thread {
+    const thread = this.threads.get(id);
+    if (!thread) throw new CcxError("not_found", `thread ${id} not found`);
+    return thread;
+  }
+
+  private set(thread: Thread): Thread {
+    this.threads.set(thread.id, thread);
+    this.bus.publish("thread.updated", { thread }, thread.id);
     return thread;
   }
 }

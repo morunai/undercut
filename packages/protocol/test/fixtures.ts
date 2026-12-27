@@ -1,5 +1,6 @@
 import type {
   Agent,
+  AgentInfo,
   AuxTerminal,
   Lane,
   PermissionRequest,
@@ -271,4 +272,70 @@ export const state: StateSnapshot = {
   lanes: [lane],
   groups: [group],
   terminals: [auxTerminal],
+};
+
+/** A thread that Claude started and Codex goes on with: every optional field of the two. */
+export const codexThread: Thread = {
+  ...thread,
+  id: "thr_01jcodex",
+  tmuxWindow: "thr_01jcodex",
+  title: "Fix the cart total",
+  agent: "codex",
+  status: "needs_input",
+  sessionIds: ["8f9c0e8e-0000-4000-8000-000000000003", "0198c0de-0000-7000-8000-000000000001"],
+  activeSessionId: "0198c0de-0000-7000-8000-000000000001",
+  handoff: {
+    from: "claude",
+    to: "codex",
+    at: 1_700_000_000_800,
+    state: "failed",
+    sessionId: "8f9c0e8e-0000-4000-8000-000000000003",
+    error: "Codex ended before it read the text.",
+  },
+  pendingInput: { kind: "terminal", text: "Codex is asking something in its terminal", since: 1_700_000_000_900 },
+  lastExit: { what: "claude", reason: "quit", at: 1_700_000_000_850 },
+};
+
+export const handedOverSession: Session = {
+  ...session,
+  id: "8f9c0e8e-0000-4000-8000-000000000003",
+  threadId: codexThread.id,
+  endedAt: 1_700_000_000_800,
+};
+
+export const codexSession: Session = {
+  id: "0198c0de-0000-7000-8000-000000000001",
+  threadId: codexThread.id,
+  transcriptPath: "/tmp/ccx/codex/history/thr_01jcodex/0198c0de.jsonl",
+  cwd: thread.cwd as string,
+  startedAt: 1_700_000_000_900,
+  source: "startup",
+  agent: "codex",
+  handoffFrom: handedOverSession.id,
+};
+
+export const codexStatusline: Statusline = {
+  threadId: codexThread.id,
+  model: "gpt-5.5-codex",
+  effort: "high",
+  agentLimits: [
+    { usedPct: 12.5, windowMin: 300, resetsAt: 1_700_010_000_000 },
+    { usedPct: 40, windowMin: 10_080 },
+  ],
+  raw: {},
+  updatedAt: 1_700_000_000_950,
+};
+
+export const availableAgents: AgentInfo[] = [
+  { id: "claude", name: "Claude", ready: true, version: "2.1.152", features: ["chat", "handoff", "viewAgent"] },
+  { id: "codex", name: "Codex", ready: false, version: "0.150.0", reason: "Update Codex", features: ["chat"] },
+];
+
+/** What a daemon that knows Codex sends, also to the apps that were installed before it. */
+export const codexState: StateSnapshot = {
+  ...state,
+  threads: [...state.threads, codexThread],
+  sessions: [...state.sessions, handedOverSession, codexSession],
+  statuslines: [...state.statuslines, codexStatusline],
+  availableAgents,
 };

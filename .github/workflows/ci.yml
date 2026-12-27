@@ -75,6 +75,11 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      - name: Protocol of the installed apps (macOS)
+        if: runner.os == 'macOS'
+        # old-clients.test.ts decodes with the Protocol.swift of these releases; without the tags it is skipped.
+        run: git fetch --depth=1 origin refs/tags/v0.2.13:refs/tags/v0.2.13 refs/tags/v0.2.15:refs/tags/v0.2.15
+
       - name: Test
         # The root "test" script must cover ./scripts too (install-launchd tests).
         # A test that tmux could not open a terminal for (macOS runners, now and then) gets two more tries.

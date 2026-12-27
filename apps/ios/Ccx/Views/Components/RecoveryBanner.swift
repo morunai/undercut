@@ -32,7 +32,7 @@ struct RecoveryBanner: View {
                         VStack(alignment: .leading, spacing: CCXSpace.s4) {
                             ForEach(info.stopped, id: \.threadID) { s in
                                 Label {
-                                    Text("\(s.title) · \(RecoveryText.stopped(s))")
+                                    Text("\(s.title) · \(RecoveryText.stopped(s, agent: store.state.thread(s.threadID)?.agentName))")
                                 } icon: {
                                     Image(systemName: "stop.circle")
                                 }
@@ -127,9 +127,10 @@ enum RecoveryText {
         return parts.joined(separator: " ")
     }
 
-    static func stopped(_ s: RecoveryStopped) -> String {
+    static func stopped(_ s: RecoveryStopped, agent: String? = nil) -> String {
+        let agent = agent ?? CodingAgent.name(nil)
         var what: [String] = []
-        if s.processes.contains(.claude) { what.append(s.wasWorking == true ? "Claude, mid-reply" : "Claude") }
+        if s.processes.contains(.claude) { what.append(s.wasWorking == true ? "\(agent), mid-reply" : agent) }
         if s.processes.contains(.shell) { what.append("shell and what ran in it") }
         return what.isEmpty ? "stopped" : what.joined(separator: ", ") + " stopped"
     }

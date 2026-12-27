@@ -180,3 +180,7 @@ describe("ThreadService titles", () => {
     expect(titles()).toEqual(["make all", "zsh — shop", "zsh — shop 2"]);
   });
 });
+
+test("bug 23: the text of a handoff names no thread", () => {
+  expect(promptTitle("[Undercut handoff from Claude Code]\n\nThe user worked on this")).toBeUndefined();
+});

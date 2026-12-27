@@ -316,8 +316,10 @@ private struct ExitOverTerminal: View {
     @State private var working = false
 
     var body: some View {
+        if let handoff = store.failedHandoffToShow(thread) {
+            HandoffFailedCard(thread: thread, handoff: handoff).padding(.horizontal, CCXSpace.s12)
         // Closed for this exit: the terminal under it is all there is to see.
-        if let exit = ExitState.of(thread), thread.claudeRunning != true, !store.isExitClosed(thread) {
+        } else if let exit = ExitState.of(thread), thread.claudeRunning != true, !store.isExitClosed(thread) {
             card(title: exit.title, message: exit.message, button: exit.buttonTitle, symbol: exit.symbol) {
                 await store.perform(exit, on: thread.id)
             }

@@ -39,7 +39,8 @@ struct DaemonConfig: Sendable, Equatable {
     /// Non-secret daemon settings `ccxd setup` writes into the LaunchAgent and keeps across upgrades (the daemon's
     /// PERSISTED_SETTINGS, apps/daemon/src/install/setup.ts): notably its network exposure.
     static let persistedSettings = ["CCX_TAILSCALE", "CCX_TAILSCALE_LOGINS", "CCX_TAILSCALE_BIN", "CCX_TMUX_SOCKET",
-                                    "CCX_WORKTREE_ROOT", "CCX_CLAUDE_BIN", "CCX_CLAUDE_PROJECTS_DIR"]
+                                    "CCX_WORKTREE_ROOT", "CCX_CLAUDE_BIN", "CCX_CODEX_BIN",
+                                    "CCX_CLAUDE_PROJECTS_DIR"]
 
     static let defaultPort = 47800
     static let defaultLabel = "dev.ccx.daemon"

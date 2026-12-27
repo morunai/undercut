@@ -65,7 +65,7 @@ enum Make {
                            updatedAt: Int) -> Statusline {
         // One account: every thread's sample carries the same windows (the next whole hour + 3 h, + 4 days 2 h).
         let hour = (Int(Date.now.timeIntervalSince1970) / 3600 + 1) * 3600 * 1000
-        return Statusline(contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost, effort: "high",
+        return Statusline(agentLimits: nil, contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost, effort: "high",
                           limit5HPct: h5, limit5HResetsAt: h5 == nil ? nil : hour + 3 * 3_600_000,
                           limit7DPct: d7, limit7DResetsAt: d7 == nil ? nil : hour + 98 * 3_600_000,
                           model: model, modelID: "claude-" + model.lowercased().replacing(/[ .]/, with: "-"), raw: [:], threadID: thread, updatedAt: updatedAt)
@@ -117,6 +117,11 @@ struct MockFixture: Sendable {
         model("opus", "Opus", "Opus 5.6 · For complex work", "claude-opus-5-6"),
         model("sonnet", "Sonnet", "Sonnet 5.6 · For everyday tasks", "claude-sonnet-5-6"),
         model("haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers", "claude-haiku-5-5", efforts: []),
+    ]
+
+    static let codexModels: [ClaudeModel] = [
+        model("gpt-6.3-astra", "GPT-6.3-Astra", "For the hardest work", "gpt-6.3-astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]),
+        model("gpt-5.5", "GPT-5.5", "For everyday tasks", "gpt-5.5", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]),
     ]
 
     private static func model(_ id: String, _ name: String, _ description: String, _ modelID: String,
@@ -272,8 +277,8 @@ struct MockFixture: Sendable {
         ]
 
         let sessions = threads.map { t in
-            Session(cwd: t.workingDirectory ?? "/", endedAt: nil, endReason: nil, forkPointMessageUUID: t.forkPointMessageUUID,
-                    hasMessages: true, id: t.activeSessionID ?? "ses_\(t.id)", parentCandidates: nil,
+            Session(agent: nil, cwd: t.workingDirectory ?? "/", endedAt: nil, endReason: nil, forkPointMessageUUID: t.forkPointMessageUUID,
+                    handoffFrom: nil, hasMessages: true, id: t.activeSessionID ?? "ses_\(t.id)", parentCandidates: nil,
                     parentSessionID: t.parentThreadID.map { "ses_\($0)" }, parentVia: t.parentThreadID.map { _ in .fork },
                     source: t.isUnmanaged ? .unknown : (t.kind == .fork ? .fork : .startup), startedAt: t.createdAt,
                     threadID: t.id, transcriptPath: "/Users/me/.claude/projects/undercut/\(t.id).jsonl")

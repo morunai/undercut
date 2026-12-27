@@ -19,7 +19,7 @@ struct ThreadIconSheet: View {
                 }
                 .padding(.horizontal, CCXSpace.s12)
                 if icon?.setBy == .claude {
-                    Text("Claude picked the current icon.")
+                    Text("\(store.state.thread(threadId)?.agentName ?? CodingAgent.name(nil)) picked the current icon.")
                         .font(CCXFont.meta).foregroundStyle(Color.ccxTextTertiary).padding(CCXSpace.s12)
                 }
             }

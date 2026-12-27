@@ -11,7 +11,8 @@ your own idea of a simpler approach, the spec wins — raise it as a question in
 
 ## 0. Non-negotiable principles
 
-1. **Claude Code only, deeply integrated.** Do not build a generic "any CLI agent" wrapper. No Codex/Gemini support.
+1. **Claude Code first, deeply integrated.** Do not build a generic "any CLI agent" wrapper. Codex is the one other agent
+   (beta): its real TUI in tmux, and handing a thread over. No others.
 2. **The real `claude` TUI in tmux is the source of truth.** Never replace it with Agent SDK / `stream-json` sessions.
    The user must be able to `tmux attach` at any time and see the untouched Claude Code TUI.
 3. **GUI views are projections.** Chat view, agent strip and background panel are rendered from the session

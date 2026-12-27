@@ -533,3 +533,32 @@ describe("tailing (D23, D24)", () => {
     expect(batches[0]?.messages[0]).toMatchObject({ kind: "user", text: "watched" });
   });
 });
+
+describe("transcripts the daemon writes itself", () => {
+  test("read like Claude Code's, and never taken for a session somebody started elsewhere", async () => {
+    const own = tempDir("own-");
+    const { store, tailer, batches, discovered } = setup({ tailer: { ownDirs: [own] } });
+    const line = (uuid: string, text: string, parentUuid?: string) =>
+      `${JSON.stringify({ uuid, parentUuid, type: "user", cwd: "/r", message: { role: "user", content: text } })}\n`;
+    const write = (id: string) => {
+      mkdirSync(join(own, id));
+      writeFileSync(join(own, id, `${id}.jsonl`), line(`${id}-1`, "hello"));
+    };
+    write("before");
+    await tailer.start();
+    write("codex1");
+    claim(store, "thr_c", "codex1");
+    write("nobodys");
+    tailer.scan();
+    await tailer.flush();
+    appendFileSync(join(own, "codex1", "codex1.jsonl"), line("codex1-2", "more", "codex1-1"));
+    tailer.track("codex1", { transcriptPath: join(own, "codex1", "codex1.jsonl") });
+    await tailer.flush();
+    const heard = batches.filter((b) => b.sessionId === "codex1").flatMap((b) => b.messages.map((m) => m.uuid));
+    expect(heard).toEqual(["codex1-1", "codex1-2"]);
+    expect(await tailer.locate("codex1")).toBe(join(own, "codex1", "codex1.jsonl"));
+    expect([...(await tailer.locateAll(["codex1", "before", "none"])).keys()]).toEqual(["codex1", "before"]);
+    expect((await tailer.page({ threadId: "thr_c" })).messages).toHaveLength(2);
+    expect(discovered.filter((d) => d.path.startsWith(own))).toEqual([]);
+  });
+});

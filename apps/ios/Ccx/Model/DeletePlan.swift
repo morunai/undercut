@@ -31,15 +31,15 @@ struct DeletePlan: Equatable {
     var removes: [Line] { lines.filter { $0.tone == .removes } }
     var keeps: [Line] { lines.filter { $0.tone == .keeps } }
 
-    /// `titles`: thread id → title, for forks that move to the top level.
-    static func thread(_ p: ThreadDeletePreview, repoPath: String?, titles: [String: String] = [:]) -> DeletePlan {
+    /// `agent`: `Thread.agent`. `titles`: thread id → title, for forks that move to the top level.
+    static func thread(_ p: ThreadDeletePreview, repoPath: String?, titles: [String: String] = [:], agent: String? = nil) -> DeletePlan {
         let isShell = p.kind == .terminal && !p.processes.contains { $0.what == .claude } && !p.conversationKept
         var lines: [Line] = []
 
         for proc in p.processes {
             switch proc.what {
             case .claude:
-                lines.append(Line(tone: .stops, text: "Quits Claude. A reply in progress is interrupted."))
+                lines.append(Line(tone: .stops, text: "Quits \(CodingAgent.name(agent)). A reply in progress is interrupted."))
             case .shell:
                 lines.append(Line(tone: .stops, text: "Ends the shell.", detail: proc.command))
             case .program:
@@ -68,7 +68,8 @@ struct DeletePlan: Equatable {
             }
         }
         if p.conversationKept {
-            lines.append(Line(tone: .keeps, text: "The conversation stays in Claude Code's history; claude --resume can open it."))
+            lines.append(Line(tone: .keeps, text: "The conversation stays in \(CodingAgent.product(agent))'s history"
+                + (CodingAgent.resumeCommand(agent).map { "; \($0) can open it." } ?? ".")))
         }
         if !p.childrenMovedToTopLevel.isEmpty {
             let names = p.childrenMovedToTopLevel.map { titles[$0] ?? "a fork" }
@@ -91,14 +92,14 @@ struct DeletePlan: Equatable {
             reassurance: reassurance(repoPath),
             requiresForce: p.requiresForce,
             blocked: p.blocked.map { HumanError.sentence(HumanError.stripIds($0)) },
-            summary: summary(p),
+            summary: summary(p, agent: agent),
             isDirty: dirty)
     }
 
     /// What stops: "quits Claude", "ends the shell", "stops npm run dev", or "closes the tab".
-    static func stopParts(_ p: ThreadDeletePreview) -> [String] {
+    static func stopParts(_ p: ThreadDeletePreview, agent: String? = nil) -> [String] {
         var parts: [String] = []
-        if p.processes.contains(where: { $0.what == .claude }) { parts.append("quits Claude") }
+        if p.processes.contains(where: { $0.what == .claude }) { parts.append("quits \(CodingAgent.name(agent))") }
         if p.processes.contains(where: { $0.what == .shell }) { parts.append("ends the shell") }
         let programs = p.processes.filter { $0.what == .program }
         if let first = programs.first { parts.append(programs.count == 1 ? "stops \(first.command)" : "stops \(programs.count) programs") }
@@ -107,12 +108,13 @@ struct DeletePlan: Equatable {
     }
 
     /// The one-line summary with the preview's defaults.
-    static func summary(_ p: ThreadDeletePreview) -> String {
+    static func summary(_ p: ThreadDeletePreview, agent: String? = nil) -> String {
         let c = DeleteChoices.from(p)
-        return c.summary(stops: stopParts(p), removeFolder: c.folder?.defaultOn ?? false, deleteBranch: c.branch?.defaultOn ?? false)
+        return c.summary(stops: stopParts(p, agent: agent), removeFolder: c.folder?.defaultOn ?? false, deleteBranch: c.branch?.defaultOn ?? false)
     }
 
-    static func project(_ p: ProjectDeletePreview) -> DeletePlan {
+    /// `agent`: `Thread.agent` by thread id.
+    static func project(_ p: ProjectDeletePreview, agent: (String) -> String? = { _ in nil }) -> DeletePlan {
         var lines: [Line] = []
         let n = p.threads.count
         let running = p.threads.filter { !$0.processes.isEmpty }.count
@@ -133,8 +135,10 @@ struct DeletePlan: Equatable {
             let why = p.threads.first { $0.worktree?.path == path }?.worktree.map(keepFolderText) ?? "Kept on disk."
             lines.append(Line(tone: .keeps, text: why, detail: Format.shortPath(path)))
         }
-        if p.threads.contains(where: \.conversationKept) {
-            lines.append(Line(tone: .keeps, text: "Conversations stay in Claude Code's history."))
+        let kept = p.threads.filter(\.conversationKept)
+        if !kept.isEmpty {
+            let whose = Set(kept.map { CodingAgent.product(agent($0.threadID)) }).sorted().joined(separator: " and ")
+            lines.append(Line(tone: .keeps, text: "Conversations stay in \(whose)'s history."))
         }
         return DeletePlan(title: "Remove “\(p.name)” from \(Brand.name)?", actionTitle: "Remove Project", lines: lines,
                           reassurance: reassurance(p.repoPath), requiresForce: false, blocked: nil)

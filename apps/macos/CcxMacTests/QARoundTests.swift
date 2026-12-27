@@ -423,18 +423,18 @@ final class QAClientRequestTests: XCTestCase {
 
     func testWorktreeThreadBodies() async throws {
         StubProtocol.handler = { _ in (200, Fixtures.data(["thread": Fixtures.threadJSON()])) }
-        _ = try await client.createWorktreeThread(projectId: "p", branch: .existing("origin/release"))
+        _ = try await client.createWorktreeThread(projectId: "p", branch: .existing("origin/release"), agent: nil)
         var b = body(StubProtocol.requests.last!)
         XCTAssertEqual(b["branch"] as? String, "origin/release")
         XCTAssertEqual(b["useExistingBranch"] as? Bool, true)
         XCTAssertEqual(b["worktree"] as? Bool, true)
         XCTAssertNil(b["baseRef"])
-        _ = try await client.createWorktreeThread(projectId: "p", branch: .new(name: "fix-login", base: "main", fetch: true))
+        _ = try await client.createWorktreeThread(projectId: "p", branch: .new(name: "fix-login", base: "main", fetch: true), agent: nil)
         b = body(StubProtocol.requests.last!)
         XCTAssertEqual(b["baseRef"] as? String, "main")
         XCTAssertEqual(b["fetch"] as? Bool, true)
         XCTAssertNil(b["useExistingBranch"])
-        _ = try await client.createThread(projectId: "p", kind: .terminal, inWorktree: "/src/shop-feature")
+        _ = try await client.createThread(projectId: "p", kind: .terminal, inWorktree: "/src/shop-feature", agent: nil)
         b = body(StubProtocol.requests.last!)
         XCTAssertEqual(b["worktreePath"] as? String, "/src/shop-feature")
         XCTAssertEqual(b["kind"] as? String, "terminal")

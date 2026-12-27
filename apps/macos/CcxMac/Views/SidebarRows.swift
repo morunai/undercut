@@ -42,6 +42,7 @@ struct ThreadRow: View {
                         .foregroundStyle(titleColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if let agent = row.agent { AgentMark(agent: agent) }
                     if row.pinned {
                         Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(SB.faint)
                     }
@@ -109,7 +110,7 @@ struct ThreadRow: View {
             guard let id = items.first.flatMap(ThreadDrag.threadId) else { return false }
             return model.store.dropThread(id, onRow: row)
         } isTargeted: { dropTarget = $0 }
-        .help([row.title, row.live.map { "\($0.verb) \($0.detail)" }, row.place?.text].compactMap { $0 }.joined(separator: "\n"))
+        .help([row.title, row.agent.map { "Runs \(CodingAgent.name($0))" }, row.live.map { "\($0.verb) \($0.detail)" }, row.place?.text].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
         .accessibilityHint("Opens the thread")
@@ -246,7 +247,7 @@ struct ThreadRow: View {
     private var trailing: some View {
         HStack(spacing: 5) {
             if row.isWaiting {
-                ReviewButton { model.showTerminal(row.id) }
+                ReviewButton(agent: CodingAgent.name(row.agent)) { model.showTerminal(row.id) }
             } else if let tag = row.exitTag {
                 Text(tag).font(.system(size: 9.5, weight: .heavy)).tracking(0.4)
                     .foregroundStyle(SB.failedText)
@@ -293,6 +294,7 @@ struct ThreadRow: View {
 
 /// Amber "Review": opens the thread on its permission / question.
 private struct ReviewButton: View {
+    var agent: String
     var action: () -> Void
     @State private var hover = false
 
@@ -309,7 +311,7 @@ private struct ReviewButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .help("Open the request Claude is waiting on")
+        .help("Open the request \(agent) is waiting on")
         .accessibilityLabel("Review")
     }
 }
@@ -490,7 +492,8 @@ struct WorktreeRow: View {
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 RowAction(symbol: "apple.terminal", help: "Open Terminal Here") { open(.terminal) }
-                RowAction(symbol: "sparkle", help: "Start Claude Here") { open(.claude) }
+                let agent = model.newThreadAgent(worktree.projectId)
+                RowAction(symbol: CodingAgent.symbol(agent), help: "Start \(CodingAgent.name(agent)) Here") { open(.claude) }
             }
             .shownOnHover(hover)
         }
@@ -506,19 +509,22 @@ struct WorktreeRow: View {
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { model.showWorktree(worktree.path, projectId: worktree.projectId) }
         .accessibilityAction(named: "Open Terminal Here") { open(.terminal) }
-        .accessibilityAction(named: "Start Claude Here") { open(.claude) }
+        .accessibilityAction(named: "Start \(CodingAgent.name(model.newThreadAgent(worktree.projectId))) Here") { open(.claude) }
         .help("\(worktree.path)\n\(worktree.owned ? "Made by \(Brand.name)" : "A worktree made outside \(Brand.name)")")
         .contextMenu {
             Button("Open Terminal Here") { open(.terminal) }
-            Button("Start Claude Here") { open(.claude) }
+            Button("Start Claude Here") { open(.claude, agent: CodingAgent.claude) }
+            ForEach(model.otherAgents, id: \.id) { agent in
+                Button("Start \(agent.name) Here") { open(.claude, agent: agent.id) }.disabled(!agent.ready).help(agent.reason ?? "")
+            }
             Divider()
             Button("Reveal in Finder") { model.revealInFinder(worktree.path) }.disabled(!model.canRevealInFinder)
             Button("Copy Path") { copy(worktree.path) }
         }
     }
 
-    private func open(_ kind: NewThreadChoice) {
-        model.openInWorktree(worktree.path, projectId: worktree.projectId, kind: kind)
+    private func open(_ kind: NewThreadChoice, agent: String? = nil) {
+        model.openInWorktree(worktree.path, projectId: worktree.projectId, kind: kind, agent: agent)
     }
 }
 
@@ -854,6 +860,7 @@ enum SidebarA11y {
 
     static func rowLabel(_ row: SidebarRow, preview: Bool) -> String {
         var parts = [row.title]
+        if let agent = row.agent { parts.append(CodingAgent.name(agent)) }
         if row.isFork && !preview { parts.append("fork") }
         parts.append(status(row.glyph))
         if let live = row.live {

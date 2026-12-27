@@ -129,6 +129,8 @@ final class MacStore {
     static let maxFeeds = 24
     static let maxHiddenMessages = 2_000
     @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
+    /// Notes of handoffs that have not got through yet, by thread: for the next try.
+    @ObservationIgnored var handoffNotes: [String: String] = [:]
     @ObservationIgnored private var loadingOlder: Set<TranscriptKey> = []
     /// Bumped by every newest-page load and every session switch: an overtaken fetch is dropped.
     @ObservationIgnored private var loadGeneration: [TranscriptKey: Int] = [:]
@@ -434,9 +436,9 @@ final class MacStore {
         (worktrees[projectId] ?? []).filter { $0.threadIDS.isEmpty }
     }
 
-    func newThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async -> CcxThread? {
+    func newThread(projectId: String, kind: NewThreadChoice, inWorktree path: String, agent: String? = nil) async -> CcxThread? {
         do {
-            let t = try await api.createThread(projectId: projectId, kind: kind, inWorktree: path)
+            let t = try await api.createThread(projectId: projectId, kind: kind, inWorktree: path, agent: agent)
             apply(.threadUpserted(t))
             return t
         } catch {
@@ -476,7 +478,7 @@ final class MacStore {
         if case .transcriptGap(let key) = event {
             // What was left out is on the newest page: a chat on screen fetches it now, another one when it is shown.
             loadedTranscripts.remove(key)
-            if shownFeeds.contains(key) { Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) } }
+            if shownFeeds.contains(key) { Task { await loadTranscript(key) } }
             return
         }
         if case .transcriptPartial(let part) = event {
@@ -512,11 +514,27 @@ final class MacStore {
         default:
             break
         }
+        let before: CcxThread? = if case .threadUpserted(let t) = event { state.current.thread(t.id) } else { nil }
         state.apply(event, now: now)
         if case .snapshot = event { activity.seed(threads: state.current.threads) }
-        if case .threadUpserted(let t) = event, let active = t.activeSessionID, !active.isEmpty {
+        if case .threadUpserted(let t) = event {
             let key = TranscriptKey(threadId: t.id, agentId: nil)
-            if let held = feeds[key]?.sessionId, held != active { switchSession(key, to: active) }
+            if t.handoff?.state == "done" { handoffNotes[t.id] = nil }
+            if let active = t.activeSessionID, !active.isEmpty {
+                if let held = feeds[key]?.sessionId {
+                    if held != active { switchSession(key, to: active) }
+                } else if t.handoff != nil || before?.handoff != nil, before?.activeSessionID != active || !loadedTranscripts.contains(key) {
+                    // Emptied by a handoff, or opened while the new agent had no conversation: there is one (again).
+                    loadedTranscripts.remove(key)
+                    if shownFeeds.contains(key) { Task { await loadTranscript(key) } }
+                }
+            } else if let before, before.agentId != t.agentId, let feed = feeds[key] {
+                // Handed over, and the new agent has no session yet: what is held is the other one's conversation.
+                feed.reset()
+                feed.load = .loaded
+                loadGeneration[key, default: 0] += 1
+                loadedTranscripts.remove(key)
+            }
         }
         switch event {
         case .snapshot, .projectRemoved, .threadUpserted, .threadRemoved, .laneUpserted, .laneRemoved, .laneConflict,
@@ -567,6 +585,9 @@ final class MacStore {
         defer {
             if key.agentId == nil, liveReplies.ended(by: messages, in: key.threadId) { feed?.show(live: nil) }
         }
+        // The last words of an agent whose work was handed over: they are in the earlier conversation.
+        if let sessionId, let thread = state.current.thread(key.threadId), thread.handoff?.sessionID == sessionId,
+           thread.activeSessionID != sessionId { return }
         if key.agentId == nil, let sessionId, let held = feed?.sessionId, held != sessionId {
             // Another session of this thread: the new active one (`/clear`), else an old one still written to.
             let active = state.current.thread(key.threadId)?.activeSessionID
@@ -607,6 +628,12 @@ final class MacStore {
     /// A terminal thread with no claude running in it: show it as a plain shell.
     func isPlainShell(_ t: CcxThread) -> Bool { t.kind == .terminal && t.claudeRunning != true }
 
+    /// What the thread's agent last reported. A figure from before a handoff is the other agent's: its model, its context.
+    func statusline(_ threadId: String) -> Statusline? {
+        guard let line = state.statusline(threadId) else { return nil }
+        if let handoff = state.thread(threadId)?.handoff, line.updatedAt < handoff.at { return nil }
+        return line
+    }
     func openElsewhere(_ threadId: String) -> OpenElsewhere? { state.thread(threadId)?.openElsewhere }
 
     func indicator(for t: CcxThread, now: Date) -> WorkingIndicator? {
@@ -647,7 +674,7 @@ final class MacStore {
         feedUse[key] = feedClock
         if let feed = feeds[key] { return feed }
         let feed = TranscriptFeed(turnActions: false)
-        if key.agentId == nil { feed.show(live: liveReplies[key.threadId]) }
+        if key.agentId == nil, key.sessionId == nil { feed.show(live: liveReplies[key.threadId]) }
         feeds[key] = feed
         evictFeeds(keeping: key)
         return feed
@@ -686,7 +713,11 @@ final class MacStore {
     /// switch or an eviction overtook is dropped. False when the fetch failed.
     @discardableResult
     func loadTranscript(threadId: String, agentId: String?) async -> Bool {
-        let key = TranscriptKey(threadId: threadId, agentId: agentId)
+        await loadTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
+    }
+
+    @discardableResult
+    func loadTranscript(_ key: TranscriptKey) async -> Bool {
         guard !loadedTranscripts.contains(key) else { return true }
         loadedTranscripts.insert(key)
         loadGeneration[key, default: 0] += 1
@@ -695,7 +726,7 @@ final class MacStore {
         feed.load = .loading
         let heldAtStart = Set(feed.messages.map(\.uuid))
         do {
-            let page = try await api.fetchTranscript(threadId: threadId, agentId: agentId, cursor: nil)
+            let page = try await api.fetchTranscript(threadId: key.threadId, agentId: key.agentId, cursor: nil, sessionId: key.sessionId)
             await MarkdownCache.prepareOffMain(page.messages)
             guard loadGeneration[key] == generation else { return true }
             feed.merge(page: page, heldAtStart: heldAtStart)
@@ -715,7 +746,7 @@ final class MacStore {
         feeds[key]?.switchSession(to: session)
         loadGeneration[key, default: 0] += 1
         loadedTranscripts.remove(key)
-        Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) }
+        Task { await loadTranscript(key) }
     }
 
     func hasOlderTranscript(threadId: String, agentId: String?) -> Bool {
@@ -724,12 +755,15 @@ final class MacStore {
 
     /// The page before what is held. A cursor the daemon no longer accepts (400: the chain changed) reloads.
     func loadOlderTranscript(threadId: String, agentId: String?) async {
-        let key = TranscriptKey(threadId: threadId, agentId: agentId)
+        await loadOlderTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
+    }
+
+    func loadOlderTranscript(_ key: TranscriptKey) async {
         guard let feed = feeds[key], let cursor = feed.olderCursor, !loadingOlder.contains(key) else { return }
         loadingOlder.insert(key)
         defer { loadingOlder.remove(key) }
         do {
-            let page = try await api.fetchTranscript(threadId: threadId, agentId: agentId, cursor: cursor)
+            let page = try await api.fetchTranscript(threadId: key.threadId, agentId: key.agentId, cursor: cursor, sessionId: key.sessionId)
             await MarkdownCache.prepareOffMain(page.messages)
             guard feeds[key] === feed, feed.olderCursor == cursor,
                   page.sessionID.isEmpty || feed.sessionId.map({ $0 == page.sessionID }) ?? true else { return }
@@ -737,7 +771,7 @@ final class MacStore {
         } catch let DaemonClientError.http(status, _, _) where status == 400 {
             feed.reset()
             loadedTranscripts.remove(key)
-            await loadTranscript(threadId: threadId, agentId: agentId)
+            await loadTranscript(key)
         } catch {
             report(error, doing: "Couldn't load earlier messages")
         }
@@ -868,10 +902,10 @@ final class MacStore {
         }
     }
 
-    func newThread(projectId: String, kind: NewThreadChoice, title: String? = nil, groupId: String? = nil) async -> CcxThread? {
+    func newThread(projectId: String, kind: NewThreadChoice, title: String? = nil, groupId: String? = nil, agent: String? = nil) async -> CcxThread? {
         do {
             // No title: the daemon names it ("Terminal", the foreground job, the first prompt) until the user renames it.
-            let t = try await api.createThread(projectId: projectId, kind: kind, title: title, groupId: groupId)
+            let t = try await api.createThread(projectId: projectId, kind: kind, title: title, groupId: groupId, agent: agent)
             apply(.threadUpserted(t))
             return t
         } catch let DaemonClientError.http(400, _, message?) where kind == .terminal && message.contains("kind") {
@@ -1075,6 +1109,18 @@ final class MacStore {
     @discardableResult
     func resume(_ id: String, doing what: String = "Couldn't resume the thread") async -> Bool {
         await run(what) { try await api.openThread(id: id) }
+    }
+
+    /// The agents again, now: one may have been installed or signed in since. An older daemon has no such list.
+    func refreshAgents() async {
+        guard !state.current.availableAgents.isEmpty, let agents = try? await api.listAgents(), agents != state.current.availableAgents else { return }
+        state.set(availableAgents: agents)
+    }
+
+    /// Back to the agent the thread was handed over from.
+    @discardableResult
+    func undoHandoff(_ id: String, to agent: String) async -> Bool {
+        await run("Couldn't go back to \(CodingAgent.name(agent))") { apply(.threadUpserted(try await api.undoHandoff(threadId: id))) }
     }
 
     @discardableResult

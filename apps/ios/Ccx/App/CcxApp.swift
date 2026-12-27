@@ -18,6 +18,9 @@ struct CcxApp: App {
         _router = State(initialValue: router)
         Notifier.shared.install()
         Notifier.shared.openThread = { threadId, projectId in router.openThread(threadId, projectId: projectId) }
+        Notifier.shared.openHandoff = { threadId, projectId, agent in
+            router.openThread(threadId, projectId: projectId, handoffTo: agent)
+        }
     }
 
     var body: some Scene {

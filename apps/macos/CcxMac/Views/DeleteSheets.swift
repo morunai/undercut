@@ -45,16 +45,16 @@ enum DeletePreviewText {
     }
 
     /// What stops, short: Claude's own helpers (MCP servers it started) are one line, commands are shortened.
-    static func stopLines(_ processes: [DeleteProcess]) -> [ConsequenceLine] {
+    static func stopLines(_ processes: [DeleteProcess], agent: String = CodingAgent.name(nil)) -> [ConsequenceLine] {
         guard !processes.isEmpty else { return [ConsequenceLine(tone: .info, text: "Nothing is running in it right now.")] }
         let hasClaude = processes.contains { $0.what == .claude }
         var out: [ConsequenceLine] = []
-        if hasClaude { out.append(ConsequenceLine(tone: .stop, text: "Quits Claude. A reply in progress is interrupted.")) }
+        if hasClaude { out.append(ConsequenceLine(tone: .stop, text: "Quits \(agent). A reply in progress is interrupted.")) }
         let shells = processes.filter { $0.what == .shell }
         for sh in shells { out.append(ConsequenceLine(tone: .stop, text: "Ends the shell (\(shortCommand(sh.command)))." )) }
         let programs = processes.filter { $0.what == .program }
         if hasClaude, !programs.isEmpty {
-            out.append(ConsequenceLine(tone: .stop, text: "Stops \(programs.count == 1 ? "a helper" : "\(programs.count) helpers") Claude started (MCP servers, tools)."))
+            out.append(ConsequenceLine(tone: .stop, text: "Stops \(programs.count == 1 ? "a helper" : "\(programs.count) helpers") \(agent) started (MCP servers, tools)."))
         } else {
             for p in programs { out.append(ConsequenceLine(tone: .stop, text: "Stops \(shortCommand(p.command)).")) }
         }
@@ -196,7 +196,8 @@ enum DeletePreviewText {
     /// Worth a receipt sheet: some work was kept outside the project folder.
     static func hasKeptWork(_ lines: [ConsequenceLine]) -> Bool { lines.contains { $0.revealPath != nil } }
 
-    static func projectLines(_ p: ProjectDeletePreview) -> [ConsequenceLine] {
+    /// `agent`: `Thread.agent` by thread id.
+    static func projectLines(_ p: ProjectDeletePreview, agent: (String) -> String? = { _ in nil }) -> [ConsequenceLine] {
         var out: [ConsequenceLine] = []
         let n = p.threads.count
         if n > 0 {
@@ -207,7 +208,8 @@ enum DeletePreviewText {
         let shells = procs.filter { $0.what == .shell }
         let programs = p.threads.flatMap { t in t.processes.contains { $0.what == .claude } ? [] : t.processes.filter { $0.what == .program } }
         if claudes > 0 {
-            out.append(ConsequenceLine(tone: .stop, text: "Quits \(claudes == 1 ? "the Claude session" : "\(claudes) Claude sessions") running there."))
+            let names = Self.names(p.threads.filter { $0.processes.contains { $0.what == .claude } }.map { CodingAgent.name(agent($0.threadID)) })
+            out.append(ConsequenceLine(tone: .stop, text: "Quits \(claudes == 1 ? "the \(names) session" : "\(claudes) \(names) sessions") running there."))
         }
         if !shells.isEmpty || !programs.isEmpty {
             var seen: [String] = []
@@ -238,12 +240,18 @@ enum DeletePreviewText {
         if !p.lanes.isEmpty {
             out.append(ConsequenceLine(tone: .info, text: "Closes \(p.lanes.count) lane shell\(p.lanes.count == 1 ? "" : "s"); their folders stay."))
         }
-        if p.threads.contains(where: \.conversationKept) {
-            out.append(ConsequenceLine(tone: .keep, text: "Conversations stay in Claude Code's history."))
+        let kept = p.threads.filter(\.conversationKept)
+        if !kept.isEmpty {
+            out.append(ConsequenceLine(tone: .keep, text: "Conversations stay in \(Self.names(kept.map { CodingAgent.product(agent($0.threadID)) }))'s history."))
         }
         out.append(ConsequenceLine(tone: .keep, text: "Your project folder \(Format.shortPath(p.repoPath)) and its files are not touched. You can add it again any time."))
         return out
     }
+}
+
+extension DeletePreviewText {
+    /// "Claude", "Claude and Codex": each once.
+    fileprivate static func names(_ all: [String]) -> String { Set(all).sorted().joined(separator: " and ") }
 }
 
 /// A list of consequence lines; kept folders get "Reveal in Finder".
@@ -346,7 +354,7 @@ struct DeleteThreadSheet: View {
     var body: some View {
         let t = model.store.thread(threadId)
         let repo = t.flatMap { model.store.project($0.projectID)?.repoPath }
-        let plan = preview.map { DeleteChoicesPlan(preview: $0) }
+        let plan = preview.map { DeleteChoicesPlan(preview: $0, agent: t?.agent) }
         // Its own worktree goes too: then it is a deletion, not only the end of a shell.
         let verbKind: ThreadKind? = preview?.worktree?.owned == true ? nil : t?.kind ?? kind
         let discards = plan?.discardsChanges(removeWorktree: removeWorktree, lanes: laneRemove) ?? false
@@ -551,6 +559,8 @@ private struct LaneChoice: View {
 /// The checkboxes a thread preview offers and what each choice sends (pure; unit-tested).
 struct DeleteChoicesPlan {
     var preview: ThreadDeletePreview
+    /// `Thread.agent`.
+    var agent: String?
 
     /// Only a folder ccx created can be removed (older daemons: `action == remove` means it would be).
     var worktreeChoice: Bool {
@@ -601,7 +611,7 @@ struct DeleteChoicesPlan {
     /// What stops: Claude / the shell / helpers, then each child terminal (§11) and the job running in it.
     var stopLines: [ConsequenceLine] {
         let terminals = DeletePreviewText.terminalLines(preview.terminals)
-        let processes = DeletePreviewText.stopLines(preview.processes)
+        let processes = DeletePreviewText.stopLines(preview.processes, agent: CodingAgent.name(agent))
         // "Nothing is running in it right now" is wrong when its terminals still run something.
         if !terminals.isEmpty, preview.processes.isEmpty { return terminals }
         return processes + terminals
@@ -639,7 +649,7 @@ struct DeleteChoicesPlan {
     func footerLines(repoPath: String?) -> [ConsequenceLine] {
         var out: [ConsequenceLine] = []
         if preview.conversationKept {
-            out.append(ConsequenceLine(tone: .keep, text: "The conversation stays in Claude Code's history."))
+            out.append(ConsequenceLine(tone: .keep, text: "The conversation stays in \(CodingAgent.product(agent))'s history."))
         }
         if !preview.childrenMovedToTopLevel.isEmpty {
             let n = preview.childrenMovedToTopLevel.count
@@ -681,7 +691,7 @@ struct DeleteProjectSheet: View {
                             // A large project: the daemon removes it as a job (202); its receipt follows.
                             JobProgressView(job: job)
                         } else if let preview {
-                            ConsequenceList(lines: DeletePreviewText.projectLines(preview))
+                            ConsequenceList(lines: DeletePreviewText.projectLines(preview, agent: { model.store.thread($0)?.agent }))
                             if attempted, let failure { Notice(text: failure.sentence, details: failure.details) }
                         } else if let failure {
                             Text("\(Brand.name) forgets this project and closes its threads. The folder \(p.map { Format.shortPath($0.repoPath) } ?? "") is not touched.")

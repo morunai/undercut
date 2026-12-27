@@ -2,145 +2,27 @@
  * A daemon of its own with the real Claude Code and a local model (opt-in tests; CCX_TEST_CLAUDE is the program).
  *
  * Nothing leaves the machine and nothing of the user's is read: HOME and Claude Code's config are temp folders, tmux
- * has a socket of its own. The daemon is a process of its own, because tmux and so Claude Code get its environment.
- * Two clients listen, as a Mac and an iPhone do.
+ * has a socket of its own (real-daemon.ts).
  */
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  HOOK_HEADERS,
-  type PromptRequest,
-  type StateSnapshot,
-  type Statusline,
-  type Thread,
-  type ThreadStatus,
-  type TranscriptMessage,
-} from "@ccx/protocol";
-import type { BusEvent } from "../../src/events";
+import type { PromptRequest, StateSnapshot, Thread, ThreadStatus, TranscriptMessage } from "@ccx/protocol";
 import { tempDir, testTmuxSocket } from "../../src/testing";
 import { startFakeModel } from "./fake-model";
+import { freeUrl, realDaemon, until } from "./real-daemon";
+
+export { until } from "./real-daemon";
 
 const KEY = "sk-ant-test-000000000000";
-const MAIN = join(import.meta.dir, "../../src/cli/main.ts");
 
-type Seen = BusEvent & { at: number };
-
-export async function until(cond: () => unknown, what: string, ms = 15_000): Promise<number> {
-  const from = Date.now();
-  while (!(await cond())) {
-    if (Date.now() - from > ms) throw new Error(`not in time: ${what}`);
-    await Bun.sleep(20);
-  }
-  return Date.now() - from;
-}
-
-/** One app: the snapshot it loads when it connects, and the events after it. */
-class Client {
-  readonly events: Seen[] = [];
-  private readonly threads = new Map<string, Thread>();
-  private readonly working = new Set<string>();
-  private socket: WebSocket | undefined;
-
-  async connect(url: string, token: string): Promise<void> {
-    const headers = { authorization: `Bearer ${token}` };
-    const socket = new WebSocket(`${url.replace("http", "ws")}/v1/events`, { headers } as unknown as string);
-    this.socket = socket;
-    const early: Seen[] = [];
-    let live = false;
-    socket.onmessage = (m) => {
-      const e = { ...(JSON.parse(String(m.data)) as BusEvent), at: Date.now() };
-      if (live) this.take(e);
-      else early.push(e);
-    };
-    await until(() => early.length > 0, "the event stream");
-    const state = (await (await fetch(`${url}/v1/state`, { headers })).json()) as StateSnapshot;
-    this.threads.clear();
-    this.working.clear();
-    for (const t of state.threads) this.threads.set(t.id, t);
-    for (const a of state.activities ?? []) if (a.state === "working") this.working.add(a.threadId);
-    live = true;
-    for (const e of early) this.take(e);
-  }
-
-  private take(e: Seen): void {
-    this.events.push(e);
-    if (e.type === "thread.created" || e.type === "thread.updated") {
-      this.threads.set(e.payload.thread.id, e.payload.thread);
-    } else if (e.type === "thread.status") {
-      const t = this.threads.get(e.payload.threadId);
-      if (t) this.threads.set(t.id, { ...t, status: e.payload.status });
-    } else if (e.type === "thread.activity") {
-      if (e.payload.activity?.state === "working") this.working.add(e.payload.threadId);
-      else this.working.delete(e.payload.threadId);
-    }
-  }
-
-  close(): void {
-    this.socket?.close();
-  }
-
-  thread(id: string): Thread | undefined {
-    return this.threads.get(id);
-  }
-
-  statusline(id: string): Statusline | undefined {
-    return this.events
-      .flatMap((e) => (e.type === "statusline" && e.threadId === id ? [e.payload.statusline] : []))
-      .at(-1);
-  }
-
-  showsWorkingLine(id: string): boolean {
-    return this.working.has(id);
-  }
-
-  /** The statuses events brought, in order. */
-  statuses(id: string, from = 0): ThreadStatus[] {
-    return this.events.flatMap((e) =>
-      e.type === "thread.status" && e.threadId === id && e.at >= from ? [e.payload.status] : [],
-    );
-  }
-}
-
-export async function startRealClaude(
-  claude: string,
-  name: string,
-  opts: { path?: string; main?: string; moreModels?: string[] } = {},
-) {
-  const socket = `${testTmuxSocket()}-${name}`;
-  const root = realpathSync(tempDir(`${name}-`));
-  const repo = join(root, "repo");
+/**
+ * Claude Code's config in the home `root`, with `repo` trusted and nothing that covers the prompt. Returns the
+ * environment that sends it there, and to the local model.
+ */
+export function claudeHome(root: string, repo: string, modelUrl: string, moreModels?: string[]) {
   const config = join(root, ".claude");
-  const log = join(root, "daemon.log");
-  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
-  const url = `http://127.0.0.1:${probe.port}`;
-  await probe.stop(true);
-  const model = startFakeModel();
-  const env = {
-    PATH: opts.path ?? process.env.PATH,
-    HOME: root,
-    SHELL: "/bin/sh",
-    LANG: "en_US.UTF-8",
-    TERM: "xterm-256color",
-    CCX_HOME: join(root, "ccx"),
-    CCX_PORT: new URL(url).port,
-    CCX_TMUX_SOCKET: socket,
-    CCX_TAILSCALE: "off",
-    CCX_CLAUDE_BIN: claude,
-    CLAUDE_CONFIG_DIR: config,
-    ANTHROPIC_API_KEY: KEY,
-    ANTHROPIC_BASE_URL: model.url,
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    DISABLE_AUTOUPDATER: "1",
-    // Claude Code looks for an editor on PATH and would open the user's (/keybindings, /memory).
-    EDITOR: "true",
-    VISUAL: "true",
-  };
-  mkdirSync(repo);
   mkdirSync(join(config, "projects"), { recursive: true });
-  const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" }).stdout;
-  git("init", "-q", "-b", "main");
-  git("commit", "-q", "--allow-empty", "-m", "init");
   writeFileSync(
     join(config, ".claude.json"),
     JSON.stringify({
@@ -148,11 +30,7 @@ export async function startRealClaude(
       hasSeenAutoDefaultNudge: true, // an offer that would cover the prompt
       theme: "dark",
       // What an account is offered beside the usual ones.
-      additionalModelOptionsCache: opts.moreModels?.map((value) => ({
-        value,
-        label: value,
-        description: "Another one",
-      })),
+      additionalModelOptionsCache: moreModels?.map((value) => ({ value, label: value, description: "Another one" })),
       customApiKeyResponses: { approved: [KEY.slice(-20)], rejected: [] },
       projects: { [repo]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } },
     }),
@@ -164,62 +42,53 @@ export async function startRealClaude(
       skipDangerousModePermissionPrompt: true, // its warning was accepted before
     }),
   );
+  return {
+    CLAUDE_CONFIG_DIR: config,
+    ANTHROPIC_API_KEY: KEY,
+    ANTHROPIC_BASE_URL: modelUrl,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_AUTOUPDATER: "1",
+  };
+}
 
-  let daemon: ChildProcess | undefined;
-  let token = "";
-  const mac = new Client();
-  const phone = new Client();
-  const clients = [mac, phone];
+export async function startRealClaude(
+  claude: string,
+  name: string,
+  opts: { path?: string; main?: string; moreModels?: string[] } = {},
+) {
+  const socket = `${testTmuxSocket()}-${name}`;
+  const root = realpathSync(tempDir(`${name}-`));
+  const repo = join(root, "repo");
+  const url = await freeUrl();
+  const model = startFakeModel();
+  mkdirSync(repo);
+  const env = {
+    PATH: opts.path ?? process.env.PATH,
+    HOME: root,
+    SHELL: "/bin/sh",
+    LANG: "en_US.UTF-8",
+    TERM: "xterm-256color",
+    CCX_HOME: join(root, "ccx"),
+    CCX_PORT: new URL(url).port,
+    CCX_TMUX_SOCKET: socket,
+    CCX_TAILSCALE: "off",
+    CCX_CLAUDE_BIN: claude,
+    CCX_CODEX_BIN: "/usr/bin/false",
+    ...claudeHome(root, repo, model.url, opts.moreModels),
+    // Claude Code looks for an editor on PATH and would open the user's (/keybindings, /memory).
+    EDITOR: "true",
+    VISUAL: "true",
+  };
+  const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" }).stdout;
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "init");
 
-  async function api<T = Record<string, unknown>>(
-    method: string,
-    path: string,
-    body?: unknown,
-    /** The thread whose Claude asks, as ccx's own tools do. */
-    from?: string,
-  ): Promise<T & { httpStatus: number }> {
-    const res = await fetch(`${url}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        ...(from === undefined ? {} : { [HOOK_HEADERS.threadId]: from }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    return { httpStatus: res.status, ...((await res.json()) as T) };
-  }
-
-  /** The daemon answers and is done starting (503 until then). */
-  async function up(): Promise<boolean> {
-    try {
-      token = readFileSync(join(env.CCX_HOME, "token"), "utf8").trim();
-      return (await api("GET", "/v1/state")).httpStatus === 200;
-    } catch {
-      return false;
-    }
-  }
-
-  async function start(main = opts.main ?? MAIN): Promise<void> {
-    const out = openSync(log, "a");
-    daemon = spawn(process.execPath, [main, "daemon"], { env, stdio: ["ignore", out, out] });
-    closeSync(out);
-    await until(up, "the daemon").catch((err) => {
-      throw new Error(`${err.message}\n${readFileSync(log, "utf8")}`);
-    });
-    for (const c of clients) await c.connect(url, token);
-  }
-
-  /** The daemon alone: tmux and Claude Code go on. */
-  async function stopDaemon(): Promise<void> {
-    for (const c of clients) c.close();
-    const running = daemon;
-    daemon = undefined;
-    if (!running || running.exitCode !== null) return;
-    const exited = new Promise((done) => running.once("exit", done));
-    running.kill("SIGTERM");
-    await exited;
-  }
+  const { api, mac, phone, clients, tmux, start, stopDaemon, log } = realDaemon({
+    url,
+    log: join(root, "daemon.log"),
+    env,
+    ...(opts.main ? { main: opts.main } : {}),
+  });
 
   async function close(): Promise<void> {
     await stopDaemon();
@@ -227,8 +96,6 @@ export async function startRealClaude(
     await Bun.sleep(1000); // a Claude Code that ends still writes its logs, and the folder is removed next
     model.stop();
   }
-
-  const tmux = (...args: string[]) => spawnSync("tmux", ["-L", socket, ...args], { encoding: "utf8" }).stdout;
 
   /** A thread that exists, as its clients see it and as a person at the terminal does. */
   function thread(id: string, pane: string) {
@@ -300,7 +167,7 @@ export async function startRealClaude(
     start,
     stopDaemon,
     close,
-    log: () => readFileSync(log, "utf8"),
+    log,
     /** A new thread with Claude Code at its prompt. */
     open: async (body: object = {}) => {
       const made = await api<{ thread: Thread }>("POST", "/v1/threads", { projectId, ...body });

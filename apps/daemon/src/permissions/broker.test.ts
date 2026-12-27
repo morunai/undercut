@@ -151,6 +151,11 @@ describe("create", () => {
     expect(timers.map((t) => t.ms)).toEqual([PERMISSION_EXPIRY_MS]);
   });
 
+  test("an agent that waits longer than Claude Code's hook says so", () => {
+    expect(request({ expiryMs: 3600_000 }).expiresAt).toBe(T0 + 3600_000);
+    expect(timers.map((t) => t.ms)).toEqual([3600_000]);
+  });
+
   test("unknown or unmanaged threads never get a record (Q6)", () => {
     expectCcx(() => request({ threadId: "thr_nope" }), "not_found");
     expectCcx(() => request({ threadId: "thr_u" }), "forbidden");

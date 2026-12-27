@@ -143,6 +143,20 @@ describe("projects", () => {
   });
 });
 
+test("a prompt for an agent that was to take over and never got the text is refused, whoever sends it", async () => {
+  const { thread } = await svc.createThread({ repoPath: repo });
+  const handoff = { from: "codex", to: "claude", at: 1, state: "failed" as const, sessionId: "s" };
+  store.updateThread(thread.id, { handoff });
+  await until(thread.id, "❯");
+  const before = await screen(thread.id);
+  const sent = svc.sendPrompt(thread.id, { text: "go on with the cart" });
+  expect(await sent.catch((e: Error) => e.message)).toContain("did not get the work");
+  expect(await screen(thread.id)).toBe(before);
+  // The first agent has it: like any thread.
+  store.updateThread(thread.id, { handoff: { ...handoff, from: "claude", to: "codex" } });
+  await expect(svc.sendPrompt(thread.id, { text: "go on with the cart" })).resolves.toMatchObject({ ok: true });
+});
+
 describe("createThread", () => {
   test("worktree + branch + tmux window running claude with the ccx env and the initial prompt", async () => {
     const { project, thread } = await svc.createThread({

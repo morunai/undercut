@@ -265,4 +265,34 @@ describe("ThreadMessages", () => {
     expect(audit.kinds().filter((k) => k === "mcp.denied")).toHaveLength(7);
     m.stop();
   });
+
+  test("a thread that went to another agent meanwhile: nothing it says is reported, and it hears no report", async () => {
+    const { make, rows, sent, status, say, settle, clock } = setup();
+    const m = make();
+    await m.send("lead", "a", "Look into it", true);
+    await m.send("a", "b", "And you?", true);
+    status("a", "working");
+    status("b", "working");
+    clock.advance(1000);
+    const handoff = { from: "claude", to: "codex", at: clock.now(), state: "done", sessionId: "s" };
+    rows.set("a", { ...(rows.get("a") as Thread), agent: "codex", handoff });
+    say("a", "WORDS OF CODEX");
+    say("b", "WORDS OF CLAUDE");
+    status("a", "idle");
+    status("b", "idle");
+    await settle(m);
+    expect(sent.slice(2).map((s) => s.to)).toEqual(["lead"]);
+    expect(sent[2]?.req.text).toContain("The user gave it to Codex");
+    expect(sent[2]?.req.text).not.toContain("WORDS");
+    m.stop();
+  });
+
+  test("Codex says who it is", async () => {
+    const { make, rows, sent } = setup();
+    for (const id of ["a", "b"]) rows.set(id, { ...(rows.get(id) as Thread), agent: "codex" });
+    const m = make();
+    await m.send("a", "b", "hello", false);
+    expect(sent[0]?.req.text).toStartWith("Message from Codex in the thread");
+    m.stop();
+  });
 });

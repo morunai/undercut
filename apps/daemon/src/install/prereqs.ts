@@ -18,7 +18,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Prerequisite, Prerequisites, Readiness } from "@ccx/protocol";
 import { folderGate } from "../access";
-import { compareVersions, type ExecLike, MIN_TMUX_VERSION } from "./doctor";
+import { compareVersions, type ExecLike, MIN_CODEX_VERSION, MIN_TMUX_VERSION, whichIn } from "./doctor";
 
 export interface PrereqOptions {
   /** PATH the daemon runs tools with. */
@@ -39,18 +39,14 @@ export interface PrereqOptions {
   timeoutMs?: number;
 }
 
-function which(bin: string, path: string): string | undefined {
-  if (bin.includes("/")) return Bun.which(bin) ?? undefined;
-  return Bun.which(bin, { PATH: path }) ?? undefined;
-}
-
 async function version(
-  o: PrereqOptions,
+  o: Pick<PrereqOptions, "exec" | "timeoutMs">,
   argv: string[],
   pattern: RegExp,
+  env?: PrereqOptions["env"],
 ): Promise<{ version?: string; failed?: string }> {
   try {
-    const r = await o.exec(argv, { timeoutMs: o.timeoutMs ?? 5000 });
+    const r = await o.exec(argv, { timeoutMs: o.timeoutMs ?? 5000, ...(env ? { env } : {}) });
     const v = pattern.exec(`${r.stdout}\n${r.stderr}`)?.[1];
     if (r.code !== 0) return { failed: `\`${argv.join(" ")}\` failed (exit ${r.code})` };
     return v ? { version: v } : { failed: `\`${argv.join(" ")}\` printed no version` };
@@ -177,9 +173,9 @@ export async function claudeSignIn(
 }
 
 export async function checkPrerequisites(o: PrereqOptions): Promise<Prerequisites> {
-  const tmuxPath = which("tmux", o.path);
-  const claudePath = which(o.claudeBin, o.path);
-  const foundGit = which("git", o.path);
+  const tmuxPath = whichIn("tmux", o.path);
+  const claudePath = whichIn(o.claudeBin, o.path);
+  const foundGit = whichIn("git", o.path);
   const gitStub = foundGit !== undefined && (await isGitStub(o, foundGit));
   const gitPath = gitStub ? undefined : foundGit;
   const [tmuxV, claudeV, gitV] = await Promise.all([
@@ -236,6 +232,88 @@ export async function checkPrerequisites(o: PrereqOptions): Promise<Prerequisite
     } else git.problem = gitV?.failed ?? "git did not report its version";
   }
   return { tmux, claude, git, checkedAt: o.now() };
+}
+
+export interface CodexOptions extends Pick<PrereqOptions, "path" | "exec" | "timeoutMs"> {
+  /** Codex's whole environment: CODEX_HOME, or else HOME, says whose account is asked about. */
+  env: Readonly<Record<string, string | undefined>>;
+  /** codex binary (CCX_CODEX_BIN or `codex`). */
+  codexBin: string;
+  /** Whether Codex itself wants an account it does not have. Default: asks its app server (codexWantsAccount). */
+  wantsAccount?: (codex: string, env: CodexOptions["env"]) => Promise<boolean>;
+}
+
+/** Codex on this Mac, for AgentInfo: `reason` says why it cannot start a thread. */
+export interface CodexCheck {
+  ready: boolean;
+  version?: string;
+  reason?: string;
+}
+
+/**
+ * Codex says itself whether it is signed in (`codex login status`: exit 0 when it is), so ccx never opens its
+ * auth.json or its Keychain item. That command only knows accounts. Somebody with a model provider of their own in
+ * config.toml needs none, and only the app server tells: it is asked when the first answer is no. When nothing can be
+ * found out, Codex starts and asks in its terminal.
+ */
+export async function checkCodex(o: CodexOptions): Promise<CodexCheck> {
+  const codex = whichIn(o.codexBin, o.path);
+  if (!codex) return { ready: false, reason: "Codex is not installed (the `codex` command was not found)." };
+  const v = await version(o, [codex, "--version"], /(\d+\.\d+\.\d+)/, o.env);
+  if (!v.version) return { ready: false, reason: v.failed ?? "codex did not report its version" };
+  if (compareVersions(v.version, MIN_CODEX_VERSION) < 0) {
+    const reason = `Update Codex: ${v.version} is installed, Undercut needs ${MIN_CODEX_VERSION} or newer.`;
+    return { ready: false, version: v.version, reason };
+  }
+  const status = await o
+    .exec([codex, "login", "status"], { timeoutMs: o.timeoutMs ?? 5000, env: o.env })
+    .catch(() => undefined);
+  if (status?.code === 1 && (await (o.wantsAccount ?? codexWantsAccount)(codex, o.env).catch(() => false))) {
+    return {
+      ready: false,
+      version: v.version,
+      reason: "Codex is not signed in. Run `codex` once in a terminal and sign in.",
+    };
+  }
+  return { ready: true, version: v.version };
+}
+
+/** `account/read` of an app server on stdio, which starts no thread and sends nothing to a model. */
+async function codexWantsAccount(codex: string, env: CodexOptions["env"]): Promise<boolean> {
+  const ask = [
+    { id: 1, method: "initialize", params: { clientInfo: { name: "ccx", title: "Undercut", version: "0" } } },
+    { method: "initialized" },
+    { id: 2, method: "account/read", params: { refreshToken: false } },
+  ];
+  // It ends without an answer when stdin is closed: the pipe stays open until the answer is there.
+  const proc = Bun.spawn([codex, "app-server"], {
+    env,
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: 5000,
+  });
+  try {
+    proc.stdin.write(ask.map((m) => `${JSON.stringify(m)}\n`).join(""));
+    proc.stdin.flush();
+    let text = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of proc.stdout) {
+      text += decoder.decode(chunk, { stream: true });
+      const lines = text.split("\n");
+      text = lines.pop() ?? "";
+      for (const line of lines) {
+        const answer = JSON.parse(line) as {
+          id?: number;
+          result?: { account?: unknown; requiresOpenaiAuth?: unknown };
+        };
+        if (answer.id === 2) return answer.result?.requiresOpenaiAuth === true && !answer.result.account;
+      }
+    }
+    return false;
+  } finally {
+    proc.kill("SIGKILL");
+  }
 }
 
 /** Ready to start Claude: tmux and claude usable, and claude not known to be signed out. */

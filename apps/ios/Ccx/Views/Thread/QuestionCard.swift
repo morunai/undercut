@@ -23,8 +23,8 @@ struct QuestionCard: View {
     private var isLast: Bool { step == questions.count - 1 }
 
     var body: some View {
-        let question = questions[step]
-        SlotCard(status: .needsInput, symbol: "questionmark.bubble", title: "Claude has a question") {
+        let question = questions[step], title = PermissionAsk.question(questions).title(agent: store.state.thread(request.threadID)?.agentName ?? CodingAgent.name(nil))
+        SlotCard(status: .needsInput, symbol: "questionmark.bubble", title: title) {
             if questions.count > 1 { place }
             ScrollView {
                 VStack(alignment: .leading, spacing: CCXSpace.s12) {
@@ -61,7 +61,7 @@ struct QuestionCard: View {
             Answer(request: request, showTerminal: showTerminal) { buttons }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Claude has a question")
+        .accessibilityLabel(title)
         .sensoryFeedback(.selection, trigger: picks)
         .onChange(of: writing) { writes = writing }
         .onDisappear { writes = false }

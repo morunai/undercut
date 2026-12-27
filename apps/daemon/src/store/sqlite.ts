@@ -6,8 +6,8 @@
  * Every multi-row write runs in one IMMEDIATE transaction.
  */
 import { Database, SQLiteError } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type {
   Agent,
   AuxTerminal,
@@ -22,7 +22,7 @@ import type {
   ThreadGroup,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
-import { limitResets } from "../hooks/statusline";
+import { agentLimits, limitResets } from "../hooks/statusline";
 import type {
   AgentFilter,
   AgentPatch,
@@ -37,6 +37,7 @@ import type {
   PermissionSettleResult,
   ProjectPatch,
   SessionFilter,
+  SessionHandoff,
   SessionPatch,
   Store,
   StoreOptions,
@@ -46,9 +47,10 @@ import type {
   ThreadRecordExtras,
 } from "../interfaces";
 import type { JobStore } from "../jobs/service";
-import { migrate, schemaVersion } from "./migrations";
+import { latestVersion, migrate, schemaVersion } from "./migrations";
 import {
   type AgentRow,
+  DEFAULT_AGENT,
   type DeviceRow,
   type GroupRow,
   jsonObject,
@@ -65,6 +67,7 @@ import {
   toPermission,
   toProject,
   toSession,
+  toSessionHandoff,
   toStatusline,
   toTerminal,
   toThread,
@@ -133,6 +136,8 @@ const THREAD_PATCH_COLUMNS = {
   pendingInput: "pending_input",
   icon: "icon",
   unread: "unread",
+  agent: "agent",
+  handoff: "handoff",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {
@@ -144,6 +149,7 @@ const SESSION_PATCH_COLUMNS = {
   forkPointMessageUuid: "fork_point_message_uuid",
   endedAt: "ended_at",
   endReason: "end_reason",
+  handoff: "handoff",
 } as const satisfies Record<keyof SessionPatch, string>;
 
 const AGENT_PATCH_COLUMNS = {
@@ -255,6 +261,7 @@ class SqliteStoreImpl implements SqliteStore {
       const jm = this.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode = WAL").get();
       this.journalMode = jm?.journal_mode ?? "unknown";
       this.db.run("PRAGMA synchronous = NORMAL");
+      if (!inMemory && existed) keepCopy(this.db, opts.path);
       migrate(this.db, this.clock.now());
     } catch (err) {
       this.db.close();
@@ -358,8 +365,8 @@ class SqliteStoreImpl implements SqliteStore {
              pending_session_id, fork_point_message_index, tmux_window_id, tmux_pane_id, exit_code, permission_mode,
              awaiting_trust, unmanaged, spawned_by, cwd, claude_running, open_elsewhere, forked_from_thread_id,
              user_detached, owns_worktree, owns_branch, forked_from_session_id, title_source, last_exit,
-             owned_branch, owned_branch_origin, group_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             owned_branch, owned_branch_origin, group_id, agent)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.id,
@@ -401,6 +408,7 @@ class SqliteStoreImpl implements SqliteStore {
           t.ownsBranch && t.branch ? t.branch : null,
           t.ownsBranch && t.branch ? (record.ownedBranchOrigin ?? null) : null,
           groupId,
+          t.agent ?? DEFAULT_AGENT,
         );
     } catch (err) {
       mapError(err, `thread ${t.id}`);
@@ -905,8 +913,8 @@ class SqliteStoreImpl implements SqliteStore {
       this.db
         .query(
           `INSERT INTO sessions (id, thread_id, transcript_path, cwd, started_at, source, parent_session_id, parent_via,
-             parent_candidates, fork_point_message_uuid, ended_at, end_reason)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             parent_candidates, fork_point_message_uuid, ended_at, end_reason, agent)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO UPDATE SET thread_id = excluded.thread_id, transcript_path = excluded.transcript_path,
              cwd = excluded.cwd, started_at = excluded.started_at, source = excluded.source,
              parent_session_id = coalesce(excluded.parent_session_id, sessions.parent_session_id),
@@ -916,7 +924,7 @@ class SqliteStoreImpl implements SqliteStore {
              ended_at = excluded.ended_at, end_reason = excluded.end_reason`,
         )
         // Lineage is never cleared by a re-upsert (SessionStart(resume) knows none); ended_* are, because
-        // a new SessionStart means the session is live again.
+        // a new SessionStart means the session is live again. A session never changes its agent.
         .run(
           s.id,
           s.threadId,
@@ -930,6 +938,7 @@ class SqliteStoreImpl implements SqliteStore {
           n(s.forkPointMessageUuid),
           n(s.endedAt),
           n(s.endReason),
+          s.agent ?? DEFAULT_AGENT,
         );
     } catch (err) {
       mapError(err, `session ${s.id}`);
@@ -939,6 +948,13 @@ class SqliteStoreImpl implements SqliteStore {
   getSession(id: string): Session | undefined {
     const row = this.db.query<SessionRow, [string]>("SELECT * FROM sessions WHERE id = ?").get(id);
     return row ? toSession(row) : undefined;
+  }
+
+  getSessionHandoff(id: string): SessionHandoff | undefined {
+    const row = this.db
+      .query<{ handoff: string | null }, [string]>("SELECT handoff FROM sessions WHERE id = ?")
+      .get(id);
+    return toSessionHandoff(row?.handoff ?? null);
   }
 
   listSessions(filter: SessionFilter = {}): Session[] {
@@ -1154,8 +1170,9 @@ class SqliteStoreImpl implements SqliteStore {
       params.push(filter.expiresBefore);
     }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    // Ids are random: of two asked in the same millisecond, the first one stays first.
     return this.db
-      .query<PermissionRow, Param[]>(`SELECT * FROM permissions ${whereSql} ORDER BY created_at, id`)
+      .query<PermissionRow, Param[]>(`SELECT * FROM permissions ${whereSql} ORDER BY created_at, rowid`)
       .all(...params)
       .map(toPermission);
   }
@@ -1237,7 +1254,9 @@ class SqliteStoreImpl implements SqliteStore {
         s.updatedAt,
       );
     // Read back only when the stored sample is not this one.
-    return res.changes > 0 ? { ...s, ...limitResets(s.raw) } : (this.getStatusline(s.threadId) as Statusline);
+    return res.changes > 0
+      ? { ...s, ...limitResets(s.raw), ...agentLimits(s.raw) }
+      : (this.getStatusline(s.threadId) as Statusline);
   }
 
   getStatusline(threadId: string): Statusline | undefined {
@@ -1333,4 +1352,26 @@ class SqliteStoreImpl implements SqliteStore {
 /** Opens (creating and migrating if needed) the SQLite store at `opts.path`. */
 export function createStore(opts: StoreOptions): SqliteStore {
   return new SqliteStoreImpl(opts);
+}
+
+/**
+ * An older build cannot open the file once it is migrated: what it was before stays beside it as `ccx.db.v<version>`,
+ * the newest one only. Without room for it on the disk the daemon starts all the same.
+ */
+function keepCopy(db: Database, path: string): void {
+  const version = schemaVersion(db);
+  if (version === 0 || version >= latestVersion()) return;
+  const name = `${basename(path)}.v${version}`;
+  const copy = join(dirname(path), name);
+  try {
+    rmSync(`${copy}.part`, { force: true });
+    db.run("VACUUM INTO ?", [`${copy}.part`]);
+    chmodSync(`${copy}.part`, 0o600);
+    renameSync(`${copy}.part`, copy);
+    for (const f of readdirSync(dirname(path))) {
+      if (f !== name && f.startsWith(`${basename(path)}.v`)) rmSync(join(dirname(path), f), { force: true });
+    }
+  } catch {
+    rmSync(`${copy}.part`, { force: true });
+  }
 }

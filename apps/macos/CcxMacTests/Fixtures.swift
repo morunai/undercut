@@ -225,12 +225,12 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         guard let moveResponse else { throw DaemonClientError.http(status: 409, code: nil, message: "claude is running in it") }
         return moveResponse
     }
-    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async throws -> CcxThread {
-        try record("createThread \(projectId) \(kind.rawValue) in \(path)")
+    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String, agent: String?) async throws -> CcxThread {
+        try record("createThread \(projectId) \(kind.rawValue) in \(path)" + (agent.map { " agent=\($0)" } ?? ""))
         return createdThread
     }
-    func createWorktreeThread(projectId: String, branch: BranchPick) async throws -> CcxThread {
-        try record("createWorktree \(projectId) \(branch)")
+    func createWorktreeThread(projectId: String, branch: BranchPick, agent: String?) async throws -> CcxThread {
+        try record("createWorktree \(projectId) \(branch)" + (agent.map { " agent=\($0)" } ?? ""))
         return createdThread
     }
     func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws {
@@ -239,8 +239,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func answerQuestion(id: String, threadId: String, inputDigest: String, answers: [String: String]) async throws {
         try record("answer \(id) " + answers.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; "))
     }
-    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
-        try record("createThread \(projectId) \(kind.rawValue)" + (groupId.map { " group=\($0)" } ?? ""))
+    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?, agent: String?) async throws -> CcxThread {
+        try record("createThread \(projectId) \(kind.rawValue)" + (groupId.map { " group=\($0)" } ?? "") + (agent.map { " agent=\($0)" } ?? ""))
         return createdThread
     }
     var groupResult: GroupInfo?
@@ -347,7 +347,32 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         if let viewRefusal { throw viewRefusal }
     }
     var models: [ClaudeModel] = []
-    func listModels() async throws -> [ClaudeModel] { models }
+    func listModels(threadId: String?) async throws -> [ClaudeModel] {
+        if let threadId { try record("models \(threadId)") }
+        return models
+    }
+    var agentsResult: [AgentInfo] = []
+    func listAgents() async throws -> [AgentInfo] { try record("agents"); return agentsResult }
+    var handoffPreviews: [HandoffPreview] = []
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview {
+        try record("handoffPreview \(threadId) \(agent)")
+        let next = lock.withLock { handoffPreviews.count > 1 ? handoffPreviews.removeFirst() : handoffPreviews.first }
+        guard let next else { throw DaemonClientError.http(status: 409, code: "conflict", message: "This thread has no conversation yet.") }
+        return next
+    }
+    /// The next handoff alone is refused with this.
+    var handoffRefusal: (any Error)?
+    var handedOver: CcxThread?
+    func handOff(threadId: String, _ request: HandoffRequest) async throws -> CcxThread {
+        try record("handoff \(threadId) \(request.to) \(request.digest) note=\(request.note ?? "-") stop=\(request.stopWork == true)")
+        if let refusal = handoffRefusal {
+            handoffRefusal = nil
+            throw refusal
+        }
+        return handedOver ?? createdThread
+    }
+    var undoneHandoff: CcxThread?
+    func undoHandoff(threadId: String) async throws -> CcxThread { try record("undoHandoff \(threadId)"); return undoneHandoff ?? createdThread }
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
         try record("model \(threadId) \(request.model ?? "-") \(request.effort ?? "-")")
         return SetModelResponse(applied: true, confirm: nil)
@@ -361,8 +386,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         return promptResult
     }
 
-    func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
-        try record("transcript \(cursor ?? "-")")
+    func fetchTranscript(threadId: String, agentId: String?, cursor: String?, sessionId: String?) async throws -> TranscriptPage {
+        try record("transcript \(cursor ?? "-")" + (sessionId.map { " of \($0)" } ?? ""))
         let page = transcriptPages[cursor] ?? TranscriptPage(agentID: agentId, messages: [], nextCursor: nil, sessionID: "s", threadID: threadId)
         if let hook = duringTranscriptFetch { await hook() }
         return page

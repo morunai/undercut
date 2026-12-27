@@ -11,9 +11,10 @@ enum PermissionAsk: Equatable {
         self = !questions.isEmpty ? .question(questions) : request.toolName == "ExitPlanMode" ? .plan : .tool(request.toolName)
     }
 
-    var title: String {
+    var title: String { title(agent: CodingAgent.name(nil)) }
+    func title(agent: String) -> String {
         switch self {
-        case .question: "Claude has a question"
+        case .question: "\(agent) has a question"
         case .plan: "Approve this plan?"
         case .tool(let name): "Allow \(name)?"
         }

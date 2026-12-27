@@ -703,4 +703,17 @@ describe("read_threads", () => {
     expect(r.text).toContain("matches 2 threads");
     expect(r.text).toContain("(id t3)");
   });
+
+  test("a thread of another agent: the daemon's reason reaches the caller as it is", async () => {
+    const message = "This is a conversation with Codex. Ask the user to hand this over if you need it.";
+    daemon.override = (req) =>
+      req.path.endsWith("/transcript")
+        ? Response.json({ error: { code: "forbidden", message } }, { status: 403 })
+        : undefined;
+    const s = await connect(ccxEnv());
+    const r = await call(s, "read_threads", { threads: ["t2"] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain(message);
+    expect(r.text).not.toContain("token");
+  });
 });

@@ -1,6 +1,7 @@
 import type { LastExit, Thread, ThreadStatus } from "@ccx/protocol";
 import { folderGate } from "../access";
 import { CcxError } from "../errors";
+import { recoverHandoff } from "../handoff/recover";
 import type {
   Clock,
   EventBus,
@@ -14,7 +15,7 @@ import type {
   TmuxWindowInfo,
 } from "../interfaces";
 import { type PaneInspector, systemPaneInspector, terminalClaudes } from "../threads/foreground";
-import { forkSourceSession, historyRemoved, type LaunchContext, threadCwd } from "../threads/launch";
+import { codexLaunchMode, forkSourceSession, historyRemoved, type LaunchContext, threadCwd } from "../threads/launch";
 import { claudeGone, paneExit } from "../threads/monitor";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
@@ -56,6 +57,10 @@ export interface RecoveryDeps {
   expirePermissions?: (at: number) => number;
   /** D11 cross-check: claude processes alive right now. A live pane whose pid is not listed runs no claude. */
   liveClaude?: () => Promise<readonly LiveClaude[]>;
+  /** Threads that change hands right now (handoff/service.ts): left alone. */
+  inHandoff?: (threadId: string) => boolean;
+  /** Whether the agent that took a thread over has the text (handoff/service.ts handoffArrived). */
+  handoffArrived?: (thread: Thread) => Promise<boolean>;
   /** Releases pinned placeholders one at a time (default: StaggeredReleaser over tmux, staggerMs apart). */
   releaser?: Releasable;
   /** Default 1000 ms between pinned claude starts. */
@@ -131,9 +136,15 @@ async function reconcileLazy(
   const notRunning: string[] = [];
   const lazy = new Set<string>();
 
-  for (const thread of threads) {
-    const win = live.get(thread.tmuxWindow);
+  for (const found of threads) {
+    if (deps.inHandoff?.(found.id)) continue;
+    const win = live.get(found.tmuxWindow);
+    let thread = found;
     try {
+      if (found.handoff?.state === "starting") {
+        thread = (await undoHandoff(deps, ctx().home, found, win)) ?? found;
+        if (win && isLazy(win) && !thread.openElsewhere) await tmux.setHold?.(thread.tmuxWindow, false);
+      }
       if (win) {
         refreshIds(deps, thread, win);
         if (isLazy(win)) {
@@ -224,9 +235,23 @@ async function reconcileLazy(
   return report;
 }
 
+async function undoHandoff(
+  deps: RecoveryDeps,
+  ccxHome: string,
+  thread: Thread,
+  win: TmuxWindowInfo | undefined,
+): Promise<Thread | undefined> {
+  const runs = win !== undefined && !win.paneDead && !isLazy(win);
+  const arrived = async () => (await deps.handoffArrived?.(thread).catch(() => false)) ?? false;
+  const undone = await recoverHandoff({ store: deps.store, ccxHome }, thread, runs, arrived);
+  if (undone) deps.bus.publish("thread.updated", { thread: undone }, thread.id);
+  return undone;
+}
+
 /** D1 / D4.5 / D29.7: what the placeholder of `thread` execs once released. */
 async function launchMode(deps: RecoveryDeps, thread: Thread, report: RecoveryReport): Promise<LaunchMode> {
   const exists = deps.sessionExists;
+  if (thread.agent) return codexLaunchMode(thread, exists ?? (async () => true));
   const forkSource = () => forkSourceSession(deps.store, thread, thread.pendingSessionId ?? thread.activeSessionId);
   const pending = thread.pendingSessionId;
   if (pending && (!exists || !(await exists(pending)))) {
@@ -240,7 +265,8 @@ async function launchMode(deps: RecoveryDeps, thread: Thread, report: RecoveryRe
   }
   const active = thread.activeSessionId;
   if (!active) return { kind: "new" };
-  if (exists && thread.kind === "fork" && !(await exists(active))) {
+  // One that was handed over was forked from a session of the other agent, or long ago.
+  if (exists && thread.kind === "fork" && !thread.handoff && !(await exists(active))) {
     // A confirmed fork that never had a first turn has no file: `--resume <id>` would fail (D4.5).
     const source = forkSource();
     if (source && source !== active) {

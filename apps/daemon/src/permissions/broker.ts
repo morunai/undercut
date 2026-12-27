@@ -170,7 +170,7 @@ export class DaemonPermissionBroker implements HookPermissionBroker {
       ...(toolUseId ? { toolUseId } : {}),
       ...(input.permissionMode ? { permissionMode: sanitizeLine(input.permissionMode, 64) } : {}),
       createdAt: now,
-      expiresAt: now + this.expiryMs,
+      expiresAt: now + (input.expiryMs ?? this.expiryMs),
       status: "pending",
     };
     const inserted = this.deps.store.insertPermission(record);

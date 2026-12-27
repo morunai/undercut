@@ -13,9 +13,11 @@
 import type {
   AdoptCheckResponse,
   Agent,
+  AgentInfo,
   AgentKind,
   AgentStatus,
   AuxTerminal,
+  ClaudeModel,
   CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -30,6 +32,8 @@ import type {
   EventType,
   ForkThreadRequest,
   ForkThreadResponse,
+  HandoffPreview,
+  HandoffRequest,
   HookIngestRequest,
   HookIngestResponse,
   LastExit,
@@ -59,6 +63,7 @@ import type {
   ThreadDeletePreview,
   ThreadGroup,
   ThreadGroupColor,
+  ThreadHandoff,
   ThreadIcon,
   ThreadIconSetBy,
   ThreadStatus,
@@ -194,6 +199,19 @@ export interface ThreadPatch {
   icon?: ThreadIcon | null;
   /** What finished and was not read yet; null: read. */
   unread?: ThreadUnread | null;
+  /** The coding agent in its terminal (a handoff changes it, together with activeSessionId). */
+  agent?: string;
+  /** The last handoff; null: none. */
+  handoff?: ThreadHandoff | null;
+}
+
+/** Where a session got its work from (the store's own record; clients get Session.handoffFrom). */
+export interface SessionHandoff {
+  fromSessionId: string;
+  /** When it was handed over (epoch ms): what came later is news to the agent that gave it away. */
+  at: number;
+  /** Commit checked out then; absent outside a git repository. */
+  head?: string;
 }
 
 /** Fields a child terminal update may change. `null` clears an optional field. */
@@ -230,6 +248,7 @@ export interface SessionPatch {
   /** SessionEnd. */
   endedAt?: number | null;
   endReason?: string | null;
+  handoff?: SessionHandoff | null;
 }
 
 export interface SessionFilter {
@@ -343,9 +362,14 @@ export interface Store {
   updateThread(id: string, patch: ThreadPatch): Thread;
   deleteThread(id: string): boolean;
 
-  /** Insert or replace by id. Does not change Thread.activeSessionId (ThreadService does). */
+  /**
+   * Insert or replace by id. Does not change Thread.activeSessionId (ThreadService does), nor the agent and handoff of
+   * a session that exists. `handoffFrom` is not read: updateSession sets it with `handoff`.
+   */
   upsertSession(session: Session): Session;
   getSession(id: string): Session | undefined;
+  /** What was handed over to the session (Session.handoffFrom, with the time and commit); undefined when nothing was. */
+  getSessionHandoff(id: string): SessionHandoff | undefined;
   listSessions(filter?: SessionFilter): Session[];
   updateSession(id: string, patch: SessionPatch): Session;
   /** The session's transcript has a user/assistant message (Thread.resumable); true when this call set it. */
@@ -588,6 +612,11 @@ export interface TmuxServerControl {
   setHold?(name: string, held: boolean): Promise<void>;
   /** D28: respawn a pane by id (`respawn-pane`, `-k` when kill is true for a live pane). */
   respawnPane(paneId: string, launch: LaunchSpec, opts?: { kill?: boolean }): Promise<void>;
+  /**
+   * What runs in the pane of window `name` is hung up on (`respawn-pane -k`), and a held placeholder of `launch` is
+   * there instead: nothing starts it until setHold(name, false), and the next respawnPane replaces it.
+   */
+  parkPane(name: string, paneId: string, launch: LaunchSpec, message: string): Promise<void>;
   /** capture-pane by pane id (D25.2 / D30 screen gates). */
   capturePane(paneId: string, opts?: CaptureOptions): Promise<string>;
   /**
@@ -782,9 +811,12 @@ export interface EventBus {
  * How a thread's claude process is (re)started. D1: resume runs in the thread's own worktree.
  * D4: app/MCP forks always pass `newSessionId` (fresh crypto.randomUUID(), `--session-id`), stored as
  * Thread.pendingSessionId before launch; recovery re-runs the same fork launch while the file is missing.
+ * A `new` one has it only when Claude takes over a thread (handoff/service.ts). Codex always chooses its own.
  */
 export type LaunchMode =
-  { kind: "new" } | { kind: "resume"; sessionId: string } | { kind: "fork"; sessionId: string; newSessionId?: string };
+  | { kind: "new"; newSessionId?: string }
+  | { kind: "resume"; sessionId: string }
+  | { kind: "fork"; sessionId: string; newSessionId?: string };
 
 export interface LaunchSpec {
   cwd: string;
@@ -836,6 +868,10 @@ export interface ThreadService {
   interruptThread(threadId: string): Promise<void>;
   /** POST /v1/threads/:id/view-agent: the terminal shows that running subagent, or (absent) Claude itself. */
   viewAgent(threadId: string, agentId?: string): Promise<void>;
+  /** GET /v1/models?threadId=: those of another agent than Claude while it runs; undefined: the thread is Claude's. */
+  agentModels?(threadId: string): Promise<ClaudeModel[] | undefined>;
+  /** POST /v1/threads/:id/model of such a thread; false: it is Claude's, and nothing was done. */
+  setAgentModel?(threadId: string, wanted: { model?: string; effort?: string }): Promise<boolean>;
   /** POST /v1/threads/:id/model: model and effort of a running claude, for its session only (tmux/inject.ts). */
   chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse>;
   /**
@@ -922,6 +958,27 @@ export interface ThreadService {
   snapshot(): StateSnapshot;
 }
 
+/** The coding agents this Mac knows (GET /v1/agents, StateSnapshot.availableAgents). */
+export interface AvailableAgents {
+  /** As last looked up: a snapshot does not wait for a process. */
+  current(): AgentInfo[];
+  /** Looked up again now. */
+  refresh(): Promise<AgentInfo[]>;
+}
+
+/**
+ * Another agent goes on with a thread's work, in the same tab and folder. For the user only: the server refuses calls
+ * from an agent's own tools. Refusals are CcxError("conflict") with a sentence to show.
+ */
+export interface HandoffService {
+  /** GET /v1/threads/:id/handoff: what would be sent. Changes nothing. */
+  preview(threadId: string, to: string): Promise<HandoffPreview>;
+  /** POST /v1/threads/:id/handoff. A thread that is already with `req.to` is answered as it is. */
+  start(threadId: string, req: HandoffRequest): Promise<Thread>;
+  /** POST /v1/threads/:id/handoff/undo: back to the agent and session of Thread.handoff. Deletes no session. */
+  undo(threadId: string): Promise<Thread>;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Hooks — POST /v1/hooks and /v1/hooks/:event (SPEC §4.2 as amended, ADR 0001 §3.4)
 // ---------------------------------------------------------------------------------------------
@@ -929,11 +986,15 @@ export interface ThreadService {
 /** Per-request context the server adds to a hook. */
 export interface HookContext {
   receivedAt: number;
+  /** Whose event it is (Thread.agent). Absent: Claude Code's, whose hooks are the only ones that come over HTTP. */
+  agent?: string;
   /**
    * Aborted when the hook's HTTP connection closes. For PermissionRequest that means Claude Code
    * SIGTERMed the hook (terminal No/Esc, or its 600 s timeout): the request becomes `cancelled` (D16).
    */
   signal?: AbortSignal;
+  /** How long its card can be answered. Default: as long as Claude Code's hook waits. */
+  expiryMs?: number;
 }
 
 /**
@@ -997,6 +1058,8 @@ export interface PermissionRequestInput {
   toolName: string;
   toolInput: Record<string, unknown>;
   permissionMode?: string;
+  /** HookContext.expiryMs. */
+  expiryMs?: number;
 }
 
 export type PermissionCancelReason =

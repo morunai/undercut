@@ -14,6 +14,7 @@ import {
   runDoctor,
   SettingsInstaller,
   TESTED_CLAUDE_VERSION,
+  TESTED_CODEX_VERSION,
 } from ".";
 
 const UID = process.getuid?.() ?? 501;
@@ -124,6 +125,27 @@ describe("ccx doctor", () => {
     expect(byName(await runDoctor(nextTmux.deps)).tmux?.level).toBe("ok");
   });
 
+  test("Codex, where it is installed: too old warns, another version than the tested one is told", async () => {
+    const dir = tempDir("doctor-codex-");
+    const codex = join(dir, "codex");
+    writeFileSync(codex, "", { mode: 0o755 });
+    const check = async (version: string) => {
+      const w = await world({ exec: { [`${codex} --version`]: { code: 0, stdout: `codex-cli ${version}\n` } } });
+      return byName(await runDoctor({ ...w.deps, env: { ...w.deps.env, PATH: dir } })).codex;
+    };
+    expect(await check(TESTED_CODEX_VERSION)).toMatchObject({
+      level: "ok",
+      detail: `${TESTED_CODEX_VERSION} (tested)`,
+    });
+    expect(await check("0.200.0")).toMatchObject({
+      level: "ok",
+      detail: `0.200.0 (verified with ${TESTED_CODEX_VERSION})`,
+    });
+    expect(await check("0.150.0")).toMatchObject({ level: "warn", fix: "codex update" });
+    // Not on the PATH in question: nothing is said, whatever this process would find.
+    expect(byName(await runDoctor((await world()).deps)).codex).toBeUndefined();
+  });
+
   test("global hooks not installed (the default) / partly / outdated", async () => {
     const w = await world();
     await new SettingsInstaller().uninstall(w.install);
@@ -232,5 +254,15 @@ test("the page on what is relied on in Claude Code names the tested version and 
   const checks = readFileSync(join(root, "apps/daemon/test/claude-contract.test.ts"), "utf8");
   const ids = [...checks.matchAll(/^ {2}test(?:\.concurrent)?\("(\[\w+\])/gm)].map((m) => m[1] as string);
   expect(ids.length).toBeGreaterThan(5);
+  expect(ids.filter((id) => !page.includes(id))).toEqual([]);
+});
+
+test("the page on what is relied on in Codex names the tested version and every contract check", () => {
+  const root = join(import.meta.dir, "../../../..");
+  const page = readFileSync(join(root, "docs/architecture/codex.md"), "utf8");
+  expect(page).toContain(`Checked with Codex **${TESTED_CODEX_VERSION}**`);
+  const checks = readFileSync(join(root, "apps/daemon/test/codex-contract.test.ts"), "utf8");
+  const ids = [...checks.matchAll(/^ {2}test(?:\.concurrent)?\("(\[\w+\])/gm)].map((m) => m[1] as string);
+  expect(ids.length).toBeGreaterThan(3);
   expect(ids.filter((id) => !page.includes(id))).toEqual([]);
 });

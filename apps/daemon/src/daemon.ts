@@ -14,14 +14,19 @@
  * restart, crash) kills nothing. stop() closes terminals, the server, watchers and the database only.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import type { RecoveryInfo, RecoveryTerminal, ShellCount, Thread } from "@ccx/protocol";
 import { FolderAccess, type FolderProbe, folderGate, setFolderGate } from "./access";
 import { FullDiskAccess } from "./access/helper";
 import { agentSignalsFromHook } from "./agents";
+import { AgentsInfo } from "./agents-info";
 import { systemClock } from "./clock";
+import { codexHistoryDir } from "./codex/history";
+import { CodexLink } from "./codex/link";
+import { CodexLinks } from "./codex/links";
+import { codexPlanBox } from "./codex/screen";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
 import { findTailscale, LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
 import { servesDaemonPort, TailscaleWhois, tailscaleJsonRunner } from "./config/whois";
@@ -31,12 +36,13 @@ import { RemoteFiles } from "./files/service";
 import { createWorktreeManager } from "./git";
 import { createBranchGit } from "./git/branches";
 import { WorktreeWatch } from "./git/watch";
+import { Handoffs, handoffArrived } from "./handoff/service";
 import { createHookIngestService, createStopExporter, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
 import { claudeConfigDir, ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
 import { defaultExec } from "./install/doctor";
 import { OutsideSessions } from "./install/outside";
-import { checkPrerequisites, MANAGED_SETTINGS, PrerequisiteCache } from "./install/prereqs";
+import { checkCodex, checkPrerequisites, MANAGED_SETTINGS, PrerequisiteCache } from "./install/prereqs";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { JobService } from "./jobs/service";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
@@ -49,10 +55,12 @@ import { PullRequestTracker } from "./pull-requests/tracker";
 import { createRecovery, summarizeRecovery, TmuxWatchdog } from "./recovery";
 import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
+import { isAlive } from "./system/ended";
 import { AuxTerminals, TERMINAL_ID_RE } from "./terminals";
 import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
 import { createClaudeProbe } from "./threads/adopt";
+import { AgentWall } from "./threads/agent-wall";
 import { BranchTracker } from "./threads/branch-tracker";
 import { ThreadChangesReader } from "./threads/changes";
 import { allowsUnasked, ClaudeSettings } from "./threads/claude-settings";
@@ -95,6 +103,8 @@ export interface DaemonOptions {
   titleMs?: number;
   /** needs_input screen check period (threads/needs-input.ts; default 2000 ms; 0 = off). */
   needsInputMs?: number;
+  /** How often to look for Codex servers whose window is gone (codex/links.ts; default 3000 ms; 0 = off). */
+  codexLinksMs?: number;
   /** Child terminals' jobs and listening ports (terminals/service.ts). Default 3000 ms; 0 disables. */
   terminalMonitorMs?: number;
   /** tmux server watchdog period (default 1000 ms; 0 = off): a lost server is rebuilt while the daemon runs. */
@@ -277,6 +287,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       permissions: claudeSettings.get(),
       ...(terminal ? { terminal } : {}),
       claudeBin: config.claudeBin,
+      codexBin: config.codexBin,
       daemonUrl: url,
       home: config.home,
       ...(mcpConfig ? { mcpConfig } : {}),
@@ -342,10 +353,43 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const changes = new ThreadChangesReader({ store, clock });
     cleanups.push(bus.on("thread.status", (e) => changes.forget(e.payload.threadId)));
 
+    const paneOf = (threadId: string) => store.getThread(threadId)?.tmuxPaneId ?? "";
+    const codex = new CodexLinks({
+      ccxHome: config.home,
+      ...(opts.codexLinksMs !== undefined ? { intervalMs: opts.codexLinksMs } : {}),
+      link: (server) => {
+        if (store.getThread(server.threadId)?.agent !== "codex") return undefined;
+        return new CodexLink({
+          ...server,
+          ccxHome: config.home,
+          store,
+          threads,
+          hooks,
+          bus,
+          clock,
+          pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
+          planBox: {
+            shown: async () => codexPlanBox(await tmux.capturePane(paneOf(server.threadId))),
+            dismiss: () => tmux.sendKeysToPane(paneOf(server.threadId), ["Escape"]),
+          },
+          activity: (threadId, a) => activity?.report(threadId, a),
+          log,
+        });
+      },
+      log,
+    });
+    cleanups.push(() => codex.stop());
+
     let activity: ActivityMonitor | undefined;
     let turnWatcher: NeedsInputWatcher | undefined;
-    const recheckTurn = (threadId: string, opts?: { ended?: boolean }) => turnWatcher?.recheck(threadId, opts) ?? false;
+    const recheckTurn = (threadId: string, opts?: { ended?: boolean }) => {
+      if (!store.getThread(threadId)?.agent) return turnWatcher?.recheck(threadId, opts) ?? false;
+      // Codex says when a turn is over; nothing has to be waited for.
+      if (!opts?.ended) codex.recheck(threadId);
+      return false;
+    };
     let lastRecovery: RecoveryInfo | undefined;
+    let handoffs: Handoffs | undefined;
     // Created below (it needs `threads`); the thread service asks it about outside claude processes.
     let elsewhereTracker: ElsewhereTracker | undefined;
     // Linked worktrees of repo projects (ccx-made and external), observed only.
@@ -367,6 +411,11 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       childRepos: (projectId) => lanes.childRepos(projectId),
       laneScan: () => lanes.scan(),
       terminals,
+      agents: {
+        current: () => agentsInfo.current(),
+        refresh: () => agentsInfo.refresh(),
+      },
+      codex,
       activities: () => activity?.list() ?? [],
       pullRequests: () => {
         pullRequests?.viewed();
@@ -379,6 +428,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       launch,
       sessionExists,
       recheckTurn,
+      prompted: (threadId, prompt) => handoffs?.prompted(threadId, prompt),
       pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
       claudePids: (sessionId) => elsewhereTracker?.pidsOf(sessionId) ?? [],
       // Move into ccx: claude processes in a folder, with the session their hooks reported per pid.
@@ -409,6 +459,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     cleanups.push(() => permissions.dispose());
 
     const unmanaged = createUnmanagedSessions({ store, bus, ids, clock });
+    mkdirSync(codexHistoryDir(config.home), { recursive: true, mode: 0o700 });
     transcripts = createTranscripts({
       store,
       bus,
@@ -420,6 +471,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       searchedPath: join(config.home, "lineage-searched.json"),
       ...(config.syncSessionTitle ? { titles: threads } : {}),
       ...(opts.claudeProjectsDir ? { projectsDir: opts.claudeProjectsDir } : {}),
+      ownDirs: [codexHistoryDir(config.home)],
     });
     const tx = transcripts;
     cleanups.push(() => tx.stop());
@@ -436,11 +488,15 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     cleanups.push(() => elsewhere.stop());
     elsewhereTracker = elsewhere;
 
+    const interrupted = (sessionId: string, at: number) =>
+      tx.pipeline.interruptSession(sessionId, at).catch((err) => log("interrupting agents failed", err));
     const exporter = createStopExporter({ fallbackDir: config.exportsDir, log });
     const hooks = createHookIngestService({
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
       // A completed turn proves claude is signed in (settings-based keys, helpers, anything not readable here).
-      onTurnCompleted: () => prerequisites.verifySignIn(),
+      onTurnCompleted: (threadId) => {
+        if (!store.getThread(threadId)?.agent) prerequisites.verifySignIn();
+      },
       onTurnFailed: (threadId, text, at) => threads.turnFinished(threadId, text, at, true),
       recheckTurn,
       store,
@@ -458,6 +514,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       },
       permissions,
       allowsUnasked: (thread, request) => {
+        if (thread.agent) return false; // what the user allows Claude is not said of others
         const folders = new Set([request.cwd, thread.cwd, thread.worktreePath].filter((d) => d !== undefined));
         const own = [...folders].flatMap((d) => [
           join(d, ".claude/settings.json"),
@@ -469,7 +526,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       agentSignals: agentSignalsFromHook,
       // D21: re-read the jsonl for terminal records first, then interrupt what is still open.
       interruptSession: (sessionId, _threadId, at) => {
-        tx.pipeline.interruptSession(sessionId, at).catch((err) => log("interrupting agents failed", err));
+        void interrupted(sessionId, at);
       },
       unmanaged,
       audit,
@@ -574,7 +631,31 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         }),
       log,
     );
+    const agentsInfo = new AgentsInfo({
+      prerequisites,
+      codex: () => checkCodex({ path: env.PATH ?? "", codexBin: config.codexBin, env, exec: defaultExec }),
+      log,
+    });
     claudeVersion = () => prerequisites.get()?.claude.version;
+    const handedOver = new Handoffs({
+      store,
+      bus,
+      clock,
+      threads,
+      transcripts: tx.tailer,
+      agents: agentsInfo,
+      writing: (threadId) => hooks.liveReplies().find((r) => r.threadId === threadId)?.text,
+      sessionEnded: (threadId, sessionId, at) => {
+        activity?.handedOver(threadId);
+        permissions.cancelForSession(sessionId, "session_ended");
+        void interrupted(sessionId, at);
+      },
+      runsElsewhere: (sessionId) => elsewhere.pidsOf(sessionId).some(isAlive),
+      audit,
+      log,
+    });
+    handoffs = handedOver;
+    cleanups.push(() => handedOver.close());
     // Live panes (each a pty of the Mac) for health, counted off the request path every 10 s.
     let shellCount: ShellCount | undefined;
     const countShells = async () => {
@@ -591,6 +672,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     if (opts.prerequisites !== false) {
       prerequisites.start();
       cleanups.push(() => prerequisites.stop());
+      agentsInfo.start();
+      cleanups.push(() => agentsInfo.stop());
     }
     // Files for a paired Mac (its folder picker, Markdown reader, drops); uploads older than a week are removed.
     const remoteFiles = new RemoteFiles({
@@ -628,6 +711,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       terminals,
       changes,
       messages,
+      agents: agentsInfo,
+      handoffs: handedOver,
+      wall: new AgentWall({ store, audit }),
       models: new ModelList({ claudeBin: config.claudeBin, cwd: config.home, env, now: () => clock.now() }),
       takeover: (threadId, confirmed) => elsewhere.takeover(threadId, confirmed),
       ready: () => ready,
@@ -669,6 +755,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         log,
         launch,
         sessionExists,
+        inHandoff: (threadId) => handedOver.busy(threadId),
+        handoffArrived: (thread) => handoffArrived({ store, transcripts: tx.tailer }, thread),
         interruptAgents: (threadIds, at) =>
           threadIds.reduce((n, threadId) => n + tx.agents.interruptOpen({ threadId }, at).length, 0),
         // Hook connections of the previous run died with it: their records can never be answered.
@@ -784,6 +872,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       cleanups.push(() => needsInput.stop());
     }
     messages.start();
+    codex.start();
+    handedOver.follow();
     lanes.start();
     terminals.start();
     branches.start();

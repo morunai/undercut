@@ -31,8 +31,8 @@ protocol DaemonAPI: Sendable {
     func projectDeletePreview(id: String) async throws -> ProjectDeletePreview
 
     /// `POST /v1/threads`: a terminal (`kind: terminal`), claude in the project folder, or claude in a worktree;
-    /// `groupId`: the new thread's group (§10).
-    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread
+    /// `groupId`: the new thread's group (§10). `agent`: another agent than Claude (capability `agents.codex`).
+    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?, agent: String?) async throws -> CcxThread
     /// `PATCH /v1/threads/:id`
     func updateThread(id: String, patch: ThreadPatch) async throws
     /// `PATCH /v1/threads/:id {icon}`: the user's choice of icon (`WorkKind`), or `nil` = automatic (capability
@@ -68,11 +68,13 @@ protocol DaemonAPI: Sendable {
     /// `POST /v1/threads/:id/view-agent` (capability `thread.viewAgent`): the terminal shows that agent, or Claude (`nil`).
     func viewAgent(threadId: String, agentId: String?) async throws
     /// `GET /v1/models`, `POST /v1/threads/:id/model` (capability `thread.model`): for this session only.
-    func listModels() async throws -> [ClaudeModel]
+    /// `threadId`: of that thread's agent, when it is not Claude.
+    func listModels(threadId: String?) async throws -> [ClaudeModel]
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse
     /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
     /// `cursor`; `nextCursor` is absent at the start of the chain.
-    func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage
+    /// `sessionId`: an earlier session of the thread (default: its active one).
+    func fetchTranscript(threadId: String, agentId: String?, cursor: String?, sessionId: String?) async throws -> TranscriptPage
     /// `GET /v1/threads/:id/media`: an image the transcript refers to.
     func fetchMedia(_ ref: ChatImageRef) async throws -> Data
     /// `GET /v1/fs/stat`: whether a path is there on the daemon's Mac, and how large.
@@ -118,9 +120,20 @@ protocol DaemonAPI: Sendable {
     /// `POST /v1/threads/:id/move-worktree {name?}`: rename the worktree folder (default: after its branch).
     func moveWorktree(threadId: String, name: String?) async throws -> MoveWorktreeResponse
     /// `POST /v1/threads {worktreePath}`: a thread in an existing worktree (made outside ccx); never owned by ccx.
-    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async throws -> CcxThread
+    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String, agent: String?) async throws -> CcxThread
     /// `POST /v1/threads` for a worktree thread on a picked branch.
-    func createWorktreeThread(projectId: String, branch: BranchPick) async throws -> CcxThread
+    func createWorktreeThread(projectId: String, branch: BranchPick, agent: String?) async throws -> CcxThread
+
+    // MARK: Other agents
+
+    /// `GET /v1/agents`: the agents of `StateSnapshot.availableAgents`, looked up again now.
+    func listAgents() async throws -> [AgentInfo]
+    /// `GET /v1/threads/:id/handoff?to=` (capability `thread.handoff`): the text a handoff would send.
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview
+    /// `POST /v1/threads/:id/handoff`: the thread's agent stops, the other one goes on in the same tab.
+    func handOff(threadId: String, _ request: HandoffRequest) async throws -> CcxThread
+    /// `POST /v1/threads/:id/handoff/undo`: back to the agent and session it was handed over from.
+    func undoHandoff(threadId: String) async throws -> CcxThread
 
     /// `POST /v1/prerequisites`: check tmux / claude / git again now.
     func recheckPrerequisites() async throws -> PrerequisitesResponse
@@ -170,9 +183,9 @@ protocol DaemonAPI: Sendable {
 enum NewThreadChoice: String, CaseIterable, Sendable, Identifiable {
     /// A shell in the project folder; running `claude` there is tracked (thread kind `terminal`).
     case terminal
-    /// `claude` in the project folder.
+    /// `claude`, or another agent, in the project folder.
     case claude
-    /// `claude` in a new git worktree + branch.
+    /// The same in a new git worktree + branch.
     case worktree
 
     var id: String { rawValue }

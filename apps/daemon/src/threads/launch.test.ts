@@ -221,3 +221,9 @@ describe("launch", () => {
     expect(() => wrapLaunchCommand(ctx, {}, ["/opt/a=b/claude"])).toThrow(/=/);
   });
 });
+
+test("Claude that takes over a thread gets its session id with the start", () => {
+  const argv = launchArgs("claude", { kind: "new", newSessionId: "s-new" }, "go on");
+  expect(argv).toEqual(["claude", "--session-id", "s-new", "go on"]);
+  expect(launchArgs("claude", { kind: "new" })).toEqual(["claude"]);
+});

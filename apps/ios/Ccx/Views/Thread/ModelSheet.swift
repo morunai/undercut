@@ -40,7 +40,7 @@ struct ModelSheet: View {
     @State private var choice: ModelChoice?
 
     var body: some View {
-        let line = store.state.statusline(threadId)
+        let line = store.statusline(threadId)
         NavigationStack {
             List {
                 if let choice { rows(choice, line) }
@@ -64,9 +64,11 @@ struct ModelSheet: View {
         .sheetSurface()
         .task {
             guard choice == nil else { return }
-            let choice = ModelChoice(list: { [client = store.client] in try await client.listModels() },
+            let choice = ModelChoice(list: { [client = store.client, other = store.state.thread(threadId)?.otherAgent] in
+                                         other == nil ? try await client.listModels() : try await client.listModels(ofThread: threadId)
+                                     },
                                      set: { [client = store.client] in try await client.setModel(threadId: threadId, $0.request(confirmed: $1)) },
-                                     current: { [store] in store.state.statusline(threadId) })
+                                     current: { [store] in store.statusline(threadId) })
             self.choice = choice
             await choice.load()
         }
@@ -118,14 +120,20 @@ struct ModelSheet: View {
             .listRowBackground(Color.ccxFillHover)
             if let levels = inUse?.efforts, !levels.isEmpty {
                 Section {
-                    Picker("Effort", selection: Binding(get: { choice.setting?.effort ?? line?.effort ?? "" },
+                    let picker = Picker("Effort", selection: Binding(get: { choice.setting?.effort ?? line?.effort ?? "" },
                                                         set: { level in Task { await choice.choose(.init(effort: level)) } })) {
                         ForEach(levels, id: \.self) { Text(ModelChoice.effort($0)).tag($0) }
                     }
-                    .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
                     .accessibilityIdentifier("model.effort")
+                    if ModelChoice.fitsInARow(levels) {
+                        picker.pickerStyle(.segmented)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    } else {
+                        picker.pickerStyle(.menu)
+                            .tint(Color.ccxTextPrimary)
+                            .listRowBackground(Color.ccxFillHover)
+                    }
                 } header: {
                     Text("Effort")
                 } footer: {

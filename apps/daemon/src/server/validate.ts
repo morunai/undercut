@@ -7,6 +7,7 @@ import type {
   CreateThreadRequest,
   DeleteThreadRequest,
   ForkThreadRequest,
+  HandoffRequest,
   HookIngestRequest,
   MoveWorktreeRequest,
   OutsideSessionsRequest,
@@ -43,6 +44,7 @@ export interface RequestBodies {
   SetModelRequest: SetModelRequest;
   ViewAgentRequest: ViewAgentRequest;
   ForkThreadRequest: ForkThreadRequest;
+  HandoffRequest: HandoffRequest;
   PermissionDecisionRequest: PermissionDecisionRequest;
   HookIngestRequest: HookIngestRequest;
   TakeoverRequest: TakeoverRequest;

@@ -40,9 +40,13 @@ protocol DaemonClient: Sendable {
     /// at the start of the chain) fetches the page before it.
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage
 
+    /// The same of any transcript of the thread, also of an earlier session (`TranscriptKey.sessionId`).
+    func fetchTranscriptPage(_ key: TranscriptKey, cursor: String?) async throws -> TranscriptPage
+
     /// `GET /v1/threads/:id/media`: one image the transcript refers to — an image block of line `uuid`
     /// (`.block`) or the `index`-th path of a `SendUserFile` call in that line (`.file`, images only).
     func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data
+    func fetchMedia(_ key: TranscriptKey, uuid: String, index: Int, source: MediaSource) async throws -> Data
 
     /// `GET /v1/fs/stat`: whether a path is there on the Mac, and how large.
     func statFile(_ path: String) async throws -> PathStatResponse
@@ -68,7 +72,20 @@ protocol DaemonClient: Sendable {
 
     /// `GET /v1/models` and `POST /v1/threads/:id/model` (capability `thread.model`; 404 from an older daemon).
     func listModels() async throws -> [ClaudeModel]
+    /// The models of this thread's agent, when that is not Claude (`?threadId=`).
+    func listModels(ofThread threadId: String) async throws -> [ClaudeModel]
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse
+
+    /// `HealthResponse.capabilities`: what this daemon can do.
+    func capabilities() async throws -> Set<String>
+    /// `GET /v1/agents`: the agents of `StateSnapshot.availableAgents`, looked up again now.
+    func listAgents() async throws -> [AgentInfo]
+    /// `GET /v1/threads/:id/handoff?to=` (capability `thread.handoff`): the text a handoff would send.
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview
+    /// `POST /v1/threads/:id/handoff`: the thread's agent stops, the other one goes on in the same thread.
+    func handOff(threadId: String, _ request: HandoffRequest) async throws -> CcxThread
+    /// `POST /v1/threads/:id/handoff/undo`: back to the agent that had the thread.
+    func undoHandoff(threadId: String) async throws -> CcxThread
 
     /// `POST /v1/uploads?name&threadId` (capability `files`): a photo or file for the prompt, saved in a temporary
     /// folder on the Mac, streamed from `file`. Returns its path there. 404 from a daemon too old to take files.
@@ -94,6 +111,9 @@ protocol DaemonClient: Sendable {
     /// terminal tab in the project folder; `groupId` puts it in that group of the project.
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
                       groupId: String?) async throws -> CcxThread
+    /// The same with another agent than Claude (capability `agents.codex`; older daemons refuse the key).
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
+                      groupId: String?, agent: String?) async throws -> CcxThread
 
     /// `POST /v1/projects/:id/groups`: a new group, last in order (`color` nil: the daemon picks a free one).
     func createGroup(projectId: String, name: String, color: ThreadGroupColor?) async throws -> ThreadGroup
@@ -210,6 +230,24 @@ extension DaemonClient {
         TranscriptPage(agentID: agentId, messages: cursor == nil ? try await fetchTranscript(threadId: threadId, agentId: agentId) : [],
                        nextCursor: nil, sessionID: "", threadID: threadId)
     }
+    func fetchTranscriptPage(_ key: TranscriptKey, cursor: String?) async throws -> TranscriptPage {
+        guard key.sessionId == nil else { throw DaemonClientError.unsupported }
+        return try await fetchTranscriptPage(threadId: key.threadId, agentId: key.agentId, cursor: cursor)
+    }
+    func fetchMedia(_ key: TranscriptKey, uuid: String, index: Int, source: MediaSource) async throws -> Data {
+        guard key.sessionId == nil else { throw DaemonClientError.unsupported }
+        return try await fetchMedia(threadId: key.threadId, agentId: key.agentId, uuid: uuid, index: index, source: source)
+    }
+    func capabilities() async throws -> Set<String> { [] }
+    func listAgents() async throws -> [AgentInfo] { throw DaemonClientError.unsupported }
+    func handoffPreview(threadId: String, to agent: String) async throws -> HandoffPreview { throw DaemonClientError.unsupported }
+    func handOff(threadId: String, _ request: HandoffRequest) async throws -> CcxThread { throw DaemonClientError.unsupported }
+    func undoHandoff(threadId: String) async throws -> CcxThread { throw DaemonClientError.unsupported }
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
+                      groupId: String?, agent: String?) async throws -> CcxThread {
+        guard agent == nil else { throw DaemonClientError.unsupported }
+        return try await createThread(projectId: projectId, kind: kind, worktree: worktree, branch: branch, groupId: groupId)
+    }
     func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse {
         try await sendPrompt(threadId: threadId, text: text)
     }
@@ -219,6 +257,7 @@ extension DaemonClient {
     func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws { throw DaemonClientError.unsupported }
     func interruptThread(threadId: String) async throws { throw DaemonClientError.unsupported }
     func listModels() async throws -> [ClaudeModel] { throw DaemonClientError.unsupported }
+    func listModels(ofThread threadId: String) async throws -> [ClaudeModel] { throw DaemonClientError.unsupported }
     func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse { throw DaemonClientError.unsupported }
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String {
         throw DaemonClientError.unsupported
@@ -499,6 +538,11 @@ struct TranscriptKey: Hashable, Sendable {
     var threadId: String
     /// Claude agent id (`Agent.agentID`); `nil` = main agent.
     var agentId: String?
+    /// An earlier session of the thread, to read; `nil` = its active one.
+    var sessionId: String?
+
+    /// The conversation as it is now, where one can write.
+    var isMain: Bool { agentId == nil && sessionId == nil }
 }
 
 /// Pure reducer shared by the store (UI) and the mock daemon, so both agree on how an event mutates state.
@@ -525,6 +569,8 @@ struct DaemonState: Sendable {
     var terminals: [AuxTerminal] = []
     /// Thread groups of every project (`StateSnapshot.groups`, daemons with the `groups` capability).
     var groups: [ThreadGroup] = []
+    /// The coding agents this Mac knows (`StateSnapshot.availableAgents`); none from daemons that know only Claude.
+    var availableAgents: [AgentInfo] = []
     /// What each thread is about, as an icon (kept in step with `threads` by `load` and `apply`).
     private(set) var icons = ThreadIcons()
     var seq = 0
@@ -549,6 +595,7 @@ struct DaemonState: Sendable {
         recovery = s.recovery
         terminals = s.terminals ?? []
         groups = s.groups ?? []
+        availableAgents = s.availableAgents ?? []
         let laneIds = Set(lanes.map(\.id))
         laneConflicts = laneConflicts.filter { laneIds.contains($0.key) }
         seq = s.seq
@@ -569,7 +616,8 @@ struct DaemonState: Sendable {
             terminals: terminals.isEmpty ? nil : terminals,
             groups: groups.isEmpty ? nil : groups,
             pullRequests: pullRequests.isEmpty ? nil : pullRequests.sorted { $0.key < $1.key }
-                .map { ThreadPullRequests(pullRequests: $0.value, threadID: $0.key) }
+                .map { ThreadPullRequests(pullRequests: $0.value, threadID: $0.key) },
+            availableAgents: availableAgents.isEmpty ? nil : availableAgents
         )
     }
 

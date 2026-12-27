@@ -304,12 +304,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
   async newLazyWindow(spec: LazyWindowSpec): Promise<TmuxPaneRef> {
     const { name, launch } = spec;
     checkWindowName(name);
-    const placeholder = lazyPlaceholderCommand({
-      tmuxBin: this.tmuxBin,
-      channel: `${TMUX_OPEN_CHANNEL_PREFIX}${name}`,
-      message: singleLine(spec.message ?? `thread ${name} · waiting for tab to open`),
-      launch: launch.cmd,
-    });
+    const placeholder = this.placeholder(name, spec.message ?? `thread ${name} · waiting for tab to open`, launch);
     const argv = commandArgv(placeholder);
     const envArgs = envFlags(launch.env);
     const dir = await accessibleCwd(spec.cwd);
@@ -397,6 +392,29 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       ...["respawn-pane", ...(opts.kill ? ["-k"] : []), "-t", paneId, "-c", dir, ...envArgs, "--", ...argv],
     ]);
     if (r.code !== 0) throw paneError("respawn-pane", r, paneId);
+  }
+
+  async parkPane(name: string, paneId: string, launch: LaunchSpec, message: string): Promise<void> {
+    checkPaneId(paneId);
+    const target = this.target(name);
+    const placeholder = this.placeholder(name, message, launch);
+    const dir = await accessibleCwd(launch.cwd);
+    const r = await this.runForking([
+      // Held before it is lazy, lazy before it runs: a client that comes to the window never starts it.
+      ...["set-option", "-w", "-t", target, HOLD_OPTION, "1", ";"],
+      ...["set-option", "-w", "-t", target, LAZY_OPTION, name, ";"],
+      ...["respawn-pane", "-k", "-t", paneId, "-c", dir, ...envFlags(launch.env), "--", ...commandArgv(placeholder)],
+    ]);
+    if (r.code !== 0) throw paneError("respawn-pane", r, paneId);
+  }
+
+  private placeholder(name: string, message: string, launch: LaunchSpec): string[] {
+    return lazyPlaceholderCommand({
+      tmuxBin: this.tmuxBin,
+      channel: `${TMUX_OPEN_CHANNEL_PREFIX}${name}`,
+      message: singleLine(message),
+      launch: launch.cmd,
+    });
   }
 
   async capturePane(paneId: string, opts: CaptureOptions = {}): Promise<string> {

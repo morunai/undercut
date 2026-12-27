@@ -18,6 +18,10 @@ struct Attention: Equatable, Sendable {
     var projectId: String
     var threadTitle: String
     var kind: Kind
+    /// Who asks or stopped.
+    var agent = CodingAgent.name(nil)
+    /// A usage limit ended the turn: the agent that can go on.
+    var handoffTo: String?
 
     /// One notification per thread: a newer one (a permission after "needs input") replaces it.
     var identifier: String { "ccx.thread.\(threadId)" }
@@ -34,11 +38,11 @@ struct Attention: Equatable, Sendable {
 
     var body: String {
         switch kind {
-        case .permission("ExitPlanMode", _): "Claude is waiting for your answer."
+        case .permission("ExitPlanMode", _): "\(agent) is waiting for your answer."
         case .permission(_, let summary): summary
-        case .question(let text): text ?? "Claude is waiting for your answer."
+        case .question(let text): text ?? "\(agent) is waiting for your answer."
         case .finished(let text): text
-        case .stopped(let text): text ?? "Claude stopped by itself."
+        case .stopped(let text): text ?? "\(agent) stopped by itself."
         }
     }
 
@@ -59,35 +63,35 @@ struct Attention: Equatable, Sendable {
     /// What `event` asks of the human, judged against the state before it is applied (so a request seen in the
     /// snapshot, or a thread already waiting, does not notify again).
     static func detect(_ event: DaemonEvent, in state: DaemonState) -> Attention? {
+        func attention(_ t: CcxThread, _ kind: Kind) -> Attention {
+            Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: kind, agent: t.agentName)
+        }
         switch event {
         case .permission(let p):
             guard p.status == .pending, !state.permissions.contains(where: { $0.id == p.id }),
                   let t = state.thread(p.threadID) else { return nil }
             if let question = ClaudeQuestion.all(toolName: p.toolName, input: p.input).first {
-                return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question(text: question.text))
+                return attention(t, .question(text: question.text))
             }
             let summary = p.summary ?? ToolSummary.summary(toolName: p.toolName, input: p.input)
-            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title,
-                             kind: .permission(tool: p.toolName, summary: summary))
+            return attention(t, .permission(tool: p.toolName, summary: summary))
         case .threadStatus(let id, let status):
             guard status == .needsInput, let t = state.thread(id), t.status != .needsInput,
                   state.pendingPermission(forThread: id) == nil else { return nil }
-            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question())
+            return attention(t, .question())
         case .threadUpserted(let t):
             if let unread = t.unread, let before = state.thread(t.id), before.unread?.at != unread.at {
                 // Its background agents still run: it goes on when they report.
                 guard !state.agents.contains(where: { $0.threadID == t.id && $0.keepsThreadWorking }) else { return nil }
                 let failed = (t.status == .failed || t.status == .exited) && unread.text == nil
                 if unread.failed == true {
-                    return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title,
-                                     kind: .stopped(text: ChatError.notice(unread.text)))
+                    return attention(t, .stopped(text: ChatError.notice(unread.text, agent: t.agentName)))
                 }
-                return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title,
-                                 kind: failed ? .stopped() : .finished(text: unread.text ?? ""))
+                return attention(t, failed ? .stopped() : .finished(text: unread.text ?? ""))
             }
             guard t.status == .needsInput, let before = state.thread(t.id), before.status != .needsInput,
                   state.pendingPermission(forThread: t.id) == nil else { return nil }
-            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question())
+            return attention(t, .question())
         default:
             return nil
         }
@@ -103,11 +107,21 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// Opens a thread (set by the app: the router).
     var openThread: ((_ threadId: String, _ projectId: String) -> Void)?
+    /// Opens it with the sheet that asks about giving it to `agent`.
+    var openHandoff: ((_ threadId: String, _ projectId: String, _ agent: String) -> Void)?
+    /// One category per agent: the button names it.
+    private nonisolated static let handoffAction = "ccx.handoff"
+    private static func limitCategory(_ agent: String) -> String { "ccx.limit.\(agent)" }
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var isActive = true
 
     func install() {
         UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().setNotificationCategories(Set([CodingAgent.claude, CodingAgent.codex].map { agent in
+            UNNotificationCategory(identifier: Self.limitCategory(agent), actions: [
+                UNNotificationAction(identifier: Self.handoffAction, title: "Continue in \(CodingAgent.name(agent))…", options: [.foreground]),
+            ], intentIdentifiers: [], options: [])
+        }))
     }
 
     /// Asks once (after pairing). Never from a UI test (`-ccxNoNotificationPrompt YES`).
@@ -128,6 +142,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         content.sound = .default
         content.threadIdentifier = attention.threadId
         content.userInfo = ["threadId": attention.threadId, "projectId": attention.projectId]
+        if let agent = attention.handoffTo {
+            content.categoryIdentifier = Self.limitCategory(agent)
+            content.userInfo["handoffTo"] = agent
+        }
         content.interruptionLevel = attention.isWaiting ? .timeSensitive : .active
         let request = UNNotificationRequest(identifier: attention.identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
@@ -156,7 +174,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard let thread = info["threadId"] as? String, let project = info["projectId"] as? String else { return }
-        await MainActor.run { openThread?(thread, project) }
+        let agent = response.actionIdentifier == Self.handoffAction ? info["handoffTo"] as? String : nil
+        await MainActor.run {
+            if let agent { openHandoff?(thread, project, agent) } else { openThread?(thread, project) }
+        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,

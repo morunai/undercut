@@ -9,6 +9,7 @@
  */
 import { basename } from "node:path";
 import type { Thread, TitleSource } from "@ccx/protocol";
+import { isHandoff } from "../handoff/gather";
 import type { Store } from "../interfaces";
 import { singleLine } from "../text";
 import { foregroundInspector, isClaudeCommand, isShellName, type PaneInspector, type PaneSnapshot } from "./foreground";
@@ -29,6 +30,7 @@ const TITLE_MAX = 48;
 
 /** One short line from a prompt: first meaningful line, markdown markers dropped, cut at a word. Slash commands: none. */
 export function promptTitle(prompt: string): string | undefined {
+  if (isHandoff(prompt)) return undefined; // nobody wrote that
   const line = prompt
     .split(/\r?\n/)
     .map((l) =>

@@ -107,6 +107,13 @@ open build/DerivedData/Build/Products/Release/ccx.app
 - Daemon not running? The app says "Undercut's background service isn't running" and reconnects by itself when it
   comes back.
 
+- **Going back to an older version.** An older Undercut cannot open the data of a newer one: its service does not start,
+  while your tabs go on. So delete older copies of the app, and do not press **Replace** in one that says "A newer
+  Undercut service is running"; opening the newer app again repairs it. To go back for good, use the copy that is made
+  before an update changes the data: quit the app, run `launchctl bootout gui/$(id -u)/dev.ccx.daemon`, delete
+  `ccx.db-wal` and `ccx.db-shm` in `~/.ccx`, rename `ccx.db.v20` (the number is that of the older data) to `ccx.db`, and
+  open the older app. What happened since the update is not in it.
+
 ## 6. Add projects and start threads
 
 Two kinds of project. Undercut detects the kind; there is no flag.
@@ -125,6 +132,7 @@ ccx project add ~/code/acme            # folder with api/ and web/ repos inside 
 ccx project add ~/notes                # no git at all → also a workspace; add it again after `git init` → repo
 ccx thread new my-repo "fix login"     # or use the app; add --worktree for its own worktree + branch
 ccx thread list
+ccx thread handoff <thread> --to codex # another agent continues; shows the text it gets and asks first
 ```
 
 - **Rename:** double-click a project, group or tab name (or right-click → Rename). A project's name is only what the
@@ -272,6 +280,40 @@ it or ask you.
 - A report comes once per request, also after the daemon restarted. It waits while the asking thread is not running, for
   a day at most.
 - There are limits (20 messages per hour from one thread to another), so two threads cannot talk forever.
+
+### Codex, and handing a thread over
+
+This part is in **beta**.
+
+With Codex 0.177.0 or newer installed and signed in, a new thread can run **Codex** instead of Claude: choose **New Codex Thread**
+in the **+** menu, or `ccx thread new <project> "<title>" --agent codex`. Its terminal, chat, cards, plans, model menu, forks and
+Stop work as with Claude. Your own Codex settings decide about models, sandbox and approvals; Undercut changes none of
+them.
+
+<img src="media/codex-terminal.webp" width="100%" alt="A Codex thread in its terminal: the prompt, what Codex says and runs, and the change it made to a file. The sidebar lists it, with a small mark, among threads of Claude.">
+
+<img src="media/codex-new.webp" width="100%" alt="An empty project. A switch says Claude or Codex, and the cards below read Start Codex, Open Terminal and New Worktree.">
+
+**Continue in Codex…** (the thread's menu, and the card when Claude is out of usage) lets Codex go on in the same tab and
+folder; **Continue in Claude…** is the way back, into the conversation Claude had.
+
+<img src="media/codex-limit.webp" width="100%" alt="A thread whose Claude has reached its usage limit. The card says when the limit resets and has a button, Continue in Codex.">
+
+<img src="media/codex-sheet.webp" width="100%" alt="The Continue in Codex sheet: a note, the text that will be sent to OpenAI, how many passwords or keys were removed, and a warning about a background job.">
+
+<img src="media/codex-chat.webp" width="100%" alt="The same tab after the handoff. A line reads Claude to Codex, with a link to the earlier conversation, what Codex was given, and its reply.">
+
+<img src="media/codex-iphone.webp" width="100%" alt="Four iPhone screens: a new thread with Codex chosen, the usage limit card, the Continue in Codex sheet, and the chat after the handoff.">
+
+- What the other agent gets is one text: what you asked, the last messages, the state of git and the last commands. The
+  sheet shows all of it. It goes to the other agent's company, so it is sent only when you press the button, each time.
+- Passwords and keys that are recognised are taken out. Some can be missed: look at the text when there were any.
+- The first agent is stopped before the other one starts. Nothing of its conversation is deleted.
+- If the other agent does not start, or asks something first, **Back to Claude** undoes it.
+- Agents cannot read or message threads of the other agent.
+- Not there for Codex: the list of its own agents, moving a session from outside into Undercut, choosing the model before
+  a thread starts, and Undercut's "skip permissions".
+- Each open Codex thread takes about 125 MB more memory than its terminal alone.
 
 ## 7. Attach from Warp (or any terminal)
 

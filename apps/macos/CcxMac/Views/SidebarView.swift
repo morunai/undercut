@@ -593,7 +593,7 @@ private struct EmptyProjectRow: View {
         Button { model.projectLanding = projectId; model.focusedProjectId = projectId } label: {
             HStack(spacing: 8) {
                 Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).frame(width: 14)
-                Text("Start Claude or a terminal…").font(.system(size: 12))
+                Text("Start \(CodingAgent.name(model.newThreadAgent(projectId))) or a terminal…").font(.system(size: 12))
             }
             .foregroundStyle(SB.faint)
             .padding(.horizontal, 6)
@@ -604,7 +604,7 @@ private struct EmptyProjectRow: View {
     }
 }
 
-/// The three ways to start something in a project (+ menu, project header, context menus).
+/// The ways to start something in a project (+ menu, project header, context menus).
 struct NewThreadMenuItems: View {
     @Environment(AppModel.self) private var model
     var projectId: String?
@@ -617,10 +617,20 @@ struct NewThreadMenuItems: View {
             Label("New Terminal", systemImage: "terminal")
         }
         .keyboardShortcut(shortcuts ? KeyboardShortcut("t", modifiers: .command) : nil)
-        Button { model.newThread(.claude, projectId: projectId, groupId: groupId) } label: {
+        // ⌘N starts the one chosen last in the project.
+        let next = model.newThreadAgent(projectId ?? model.currentProjectId)
+        Button { model.newThread(.claude, projectId: projectId, groupId: groupId, agent: CodingAgent.claude) } label: {
             Label("New Claude Thread", systemImage: "sparkle")
         }
-        .keyboardShortcut(shortcuts ? KeyboardShortcut("n", modifiers: .command) : nil)
+        .keyboardShortcut(shortcuts && next == CodingAgent.claude ? KeyboardShortcut("n", modifiers: .command) : nil)
+        ForEach(model.otherAgents, id: \.id) { agent in
+            Button { model.newThread(.claude, projectId: projectId, groupId: groupId, agent: agent.id) } label: {
+                Label("New \(agent.name) Thread", systemImage: CodingAgent.symbol(agent.id))
+            }
+            .keyboardShortcut(shortcuts && next == agent.id ? KeyboardShortcut("n", modifiers: .command) : nil)
+            .disabled(!agent.ready)
+            .help(agent.reason ?? "")
+        }
         // Workspace projects (a folder of repositories): the session's own skills create lanes, so no branch picker.
         if !(model.store.project(projectId ?? model.currentProjectId ?? "")?.isWorkspace ?? false) {
             Button { model.newThread(.worktree, projectId: projectId, groupId: groupId) } label: {
@@ -645,7 +655,7 @@ enum SidebarStatus {
         case .failed: return "Failed"
         case .exited:
             if t.lastExit?.what == .shell || (t.kind == .terminal && t.lastExit == nil) { return "Shell exited" }
-            return t.resumable == true ? "Claude ended" : "Claude didn't start"
+            return t.resumable == true ? "\(t.agentName) ended" : "\(t.agentName) didn't start"
         case .dormant: return "Resumes when opened"
         case .done: return "Done"
         case .idle:
@@ -681,9 +691,10 @@ struct ThreadMenuItems: View {
         if t.kind == .terminal, t.claudeRunning != true, t.status != .exited {
             Button("Start Claude") { model.startClaude(t.id) }
         }
-        if !t.isUnmanaged && t.canFork != false {
+        if !t.isUnmanaged && t.canFork != false && model.supports(.fork, t) {
             Button("Fork") { model.fork(t.id) }
         }
+        HandoffMenuItems(thread: t)
         if model.selectedTab != .thread(t.id) {
             Button("Open Side by Side") {
                 model.setSplit(.thread(t.id))
@@ -703,7 +714,7 @@ struct ThreadMenuItems: View {
             switch exit {
             case .shellExited: Button("Restart Shell") { model.restartShell(t.id) }
             case .claudeEnded(let sid, _): Button("Resume Conversation") { model.startClaude(t.id, resume: sid) }
-            case .claudeFailed: Button("Retry Claude") { model.startClaude(t.id) }
+            case .claudeFailed: Button("Retry \(t.agentName)") { model.startClaude(t.id) }
             }
         }
         Divider()
@@ -711,8 +722,8 @@ struct ThreadMenuItems: View {
         if WorktreeFolder.mismatched(t) {
             Button("Rename Folder to Match Branch…") { model.sheet = .moveWorktree(t.id) }
         }
-        if let sid = t.activeSessionID {
-            Button("Copy Resume Command") { copy("claude --resume \(sid)") }
+        if let sid = t.activeSessionID, let command = CodingAgent.resumeCommand(t.agent, session: sid) {
+            Button("Copy Resume Command") { copy(command) }
         }
         let pullRequests = model.store.state.pullRequests(t.id)
         if !pullRequests.isEmpty {

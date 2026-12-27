@@ -123,7 +123,15 @@ struct AppCommands: Commands {
         }
         CommandGroup(replacing: .newItem) {
             Button("New Terminal") { here?.newThread(.terminal) }.keyboardShortcut("t")
-            Button("New Claude Thread") { here?.newThread(.claude) }.keyboardShortcut("n")
+            // ⌘N starts the agent chosen last in the project.
+            let next = model.newThreadAgent(model.currentProjectId)
+            Button("New Claude Thread") { here?.newThread(.claude, agent: CodingAgent.claude) }
+                .keyboardShortcut(next == CodingAgent.claude ? KeyboardShortcut("n") : nil)
+            ForEach(model.otherAgents, id: \.id) { agent in
+                Button("New \(agent.name) Thread") { here?.newThread(.claude, agent: agent.id) }
+                    .keyboardShortcut(next == agent.id ? KeyboardShortcut("n") : nil)
+                    .disabled(!agent.ready)
+            }
             Button("New Worktree Thread…") { here?.newThread(.worktree) }.keyboardShortcut("n", modifiers: [.command, .shift])
             Button("New Group") { here?.newGroup() }.keyboardShortcut("n", modifiers: [.command, .option])
                 .disabled(model.currentProjectId == nil)
@@ -159,7 +167,8 @@ struct AppCommands: Commands {
                 .disabled(t == nil)
             Button("Fork into New Tab") { if let t { here?.fork(t.id) } }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
-                .disabled(t == nil || t?.isUnmanaged == true || t?.canFork == false)
+                .disabled(t.map { $0.isUnmanaged || $0.canFork == false || !model.supports(.fork, $0) } ?? true)
+            if let t { HandoffMenuItems(thread: t).environment(model) }
             if let t, t.kind == .terminal, t.claudeRunning != true {
                 Button("Start Claude") { model.startClaude(t.id) }
             }

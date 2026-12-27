@@ -2,7 +2,7 @@
  * Statusline relay ingest (SPEC §4.4, ADR 0001 D35): every field is optional; the last known
  * `rate_limits` are kept when a sample omits them. `raw` is the unmodified stdin JSON (clients: statuslineForClients).
  */
-import type { Statusline } from "@ccx/protocol";
+import type { AgentLimit, Statusline } from "@ccx/protocol";
 import { num, obj, type Payload, str } from "./payload";
 
 function pct(v: number | undefined): number | undefined {
@@ -39,6 +39,14 @@ export function modelInUse(raw: Payload): { modelId?: string; effort?: string } 
   const modelId = str(obj(raw, "model") ?? {}, "id", 200);
   const effort = str(obj(raw, "effort") ?? {}, "level", 40);
   return { ...(modelId !== undefined ? { modelId } : {}), ...(effort !== undefined ? { effort } : {}) };
+}
+
+/**
+ * The usage windows of an agent other than Claude: what reports them puts them into `raw` under the same name, for the
+ * same reason. Claude Code's own statusline has no such key.
+ */
+export function agentLimits(raw: Payload): { agentLimits?: AgentLimit[] } {
+  return Array.isArray(raw.agentLimits) ? { agentLimits: raw.agentLimits as AgentLimit[] } : {};
 }
 
 /**

@@ -20,6 +20,7 @@ import type {
   Thread,
   ThreadGroup,
   ThreadGroupColor,
+  ThreadHandoff,
   ThreadIcon,
   ThreadKind,
   ThreadStatus,
@@ -27,7 +28,8 @@ import type {
   TitleSource,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
-import { limitResets, modelInUse } from "../hooks/statusline";
+import { agentLimits, limitResets, modelInUse } from "../hooks/statusline";
+import type { SessionHandoff } from "../interfaces";
 
 export interface ProjectRow {
   id: string;
@@ -80,6 +82,8 @@ export interface ThreadRow {
   pending_input: string | null;
   icon: string | null;
   unread: string | null;
+  agent: string;
+  handoff: string | null;
 }
 
 export interface TerminalRow {
@@ -165,6 +169,8 @@ export interface SessionRow {
   ended_at: number | null;
   end_reason: string | null;
   has_messages: number;
+  agent: string;
+  handoff: string | null;
 }
 
 export interface AgentRow {
@@ -242,6 +248,9 @@ export function toDevice(r: DeviceRow): Device {
   return d;
 }
 
+/** Agent of a thread or session that names none (Thread.agent). */
+export const DEFAULT_AGENT = "claude";
+
 /** The one row of Project.home: a fixed id, so nothing else has to be stored about it. */
 export const HOME_PROJECT_ID = "prj_home";
 
@@ -273,6 +282,15 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
+  // Absent = Claude, as it always was.
+  if (r.agent !== DEFAULT_AGENT) t.agent = r.agent;
+  if (r.handoff) {
+    try {
+      t.handoff = JSON.parse(r.handoff) as ThreadHandoff;
+    } catch {
+      // A corrupt value is dropped: no handoff to show or undo.
+    }
+  }
   // ADR 0003: '' = absent (workspace threads have no ccx worktree or branch).
   if (r.worktree_path) t.worktreePath = r.worktree_path;
   if (r.branch) t.branch = r.branch;
@@ -340,6 +358,15 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
   return t;
 }
 
+export function toSessionHandoff(raw: string | null): SessionHandoff | undefined {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw) as SessionHandoff;
+  } catch {
+    return undefined; // A corrupt value is dropped.
+  }
+}
+
 export function toSession(r: SessionRow): Session {
   const s: Session = {
     id: r.id,
@@ -349,6 +376,8 @@ export function toSession(r: SessionRow): Session {
     startedAt: r.started_at,
     source: r.source as SessionSource,
   };
+  if (r.agent !== DEFAULT_AGENT) s.agent = r.agent;
+  opt(s, "handoffFrom", toSessionHandoff(r.handoff)?.fromSessionId);
   opt(s, "parentSessionId", r.parent_session_id);
   opt(s, "parentVia", r.parent_via as SessionLineageVia | null);
   if (r.parent_candidates !== null) s.parentCandidates = JSON.parse(r.parent_candidates) as string[];
@@ -415,7 +444,7 @@ export function toStatusline(r: StatuslineRow): Statusline {
   opt(s, "contextTokens", r.context_tokens);
   opt(s, "limit5hPct", r.limit_5h_pct);
   opt(s, "limit7dPct", r.limit_7d_pct);
-  Object.assign(s, limitResets(s.raw), modelInUse(s.raw));
+  Object.assign(s, limitResets(s.raw), modelInUse(s.raw), agentLimits(s.raw));
   return s;
 }
 

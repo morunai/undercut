@@ -110,6 +110,7 @@ export const PERSISTED_SETTINGS = [
   "CCX_WORKTREE_ROOT",
   "CCX_BRANCH_PREFIX",
   "CCX_CLAUDE_BIN",
+  "CCX_CODEX_BIN",
   "CCX_CLAUDE_PROJECTS_DIR",
 ] as const;
 
@@ -236,7 +237,7 @@ function xml(s: string): string {
 }
 
 /**
- * Directories for the daemon's PATH: where claude/tmux/git are found now, the usual install dirs, then every other
+ * Directories for the daemon's PATH: where claude/tmux/git/codex are found now, the usual install dirs, then every other
  * directory of the given PATH (a tool installed there later is found, and node from nvm and the like reaches
  * Claude's hooks and MCP servers). A ccx claude shim (setup run from a ccx terminal tab, whose PATH starts with
  * `$CCX_HOME/shim`) is never one of them.
@@ -245,7 +246,7 @@ export function daemonPath(home: string, path: string | undefined): string {
   const known = [join(home, ".local", "bin"), join(home, ".claude", "local"), join(home, ".bun", "bin")];
   const fromEnv = (path ?? "").split(":").filter((d) => isAbsolute(d) && !isShimFile(join(d, "claude")));
   const dirs: string[] = [];
-  for (const tool of ["claude", "tmux", "git"]) {
+  for (const tool of ["claude", "tmux", "git", "codex"]) {
     for (const d of [...fromEnv, ...known, ...BASE_PATH]) {
       if (existsSync(join(d, tool))) {
         dirs.push(d);

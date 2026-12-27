@@ -386,8 +386,8 @@ extension StateSnapshot {
     static func make(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest],
                      projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline],
                      threads: [Thread], terminals: [AuxTerminal]? = nil, groups: [ThreadGroup]? = nil,
-                     pullRequests: [ThreadPullRequests]? = nil) -> StateSnapshot {
-        StateSnapshot(activities: activities, agents: agents, groups: groups, lanes: lanes, permissions: permissions,
+                     pullRequests: [ThreadPullRequests]? = nil, availableAgents: [AgentInfo]? = nil) -> StateSnapshot {
+        StateSnapshot(activities: activities, agents: agents, availableAgents: availableAgents, groups: groups, lanes: lanes, permissions: permissions,
                       projects: projects, pullRequests: pullRequests, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
                       terminals: terminals, threads: threads, worktrees: nil)
     }
@@ -455,9 +455,17 @@ extension Thread {
 
 extension PendingInput {
     /// "Claude is asking in the terminal: Bash: pnpm db:migrate --env stg".
-    var sentence: String {
+    var sentence: String { sentence(agent: CodingAgent.name(nil)) }
+
+    func sentence(agent: String) -> String {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "Claude is asking in the terminal." : "Claude is asking in the terminal: \(t)"
+        return t.isEmpty ? "\(agent) is asking in the terminal." : "\(agent) is asking in the terminal: \(t)"
+    }
+
+    /// The same for an agent that was given a thread and asks before it takes the work.
+    func beforeHandoff(to agent: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: ["."])
+        return (t.isEmpty ? "" : t + ". ") + "Once it is answered, \(agent) takes over."
     }
 
     /// Short form for a list row: the first line of `text`, or the tool.

@@ -112,6 +112,19 @@ describe("the line format", () => {
 });
 
 describe("ccx → Claude", () => {
+  test("bug 20: a thread of another agent: nothing is typed or written, also not what was waiting", async () => {
+    delivery = "busy";
+    await sync.request("thr_a", "for Claude");
+    store.updateThread("thr_a", { agent: "codex" });
+    delivery = "absent";
+    delivered = [];
+    await sync.flush("thr_a");
+    await sync.request("thr_a", "for Codex");
+    expect(delivered).toEqual([]);
+    expect(sync.pendingTitle("thr_a")).toBeUndefined();
+    expect(readFileSync(transcript, "utf8")).toBe(BASE_LINE);
+  });
+
   test("idle claude: /rename is delivered once; the same value again is not re-sent", async () => {
     await sync.request("thr_a", "fix cart");
     expect(delivered).toEqual(["fix cart"]);

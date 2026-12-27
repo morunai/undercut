@@ -35,6 +35,14 @@
     "kind": {
       "$ref": "#/$defs/ThreadKind"
     },
+    "agent": {
+      "type": "string",
+      "description": "The coding agent in this thread's terminal: an AgentInfo.id (`claude`, `codex`). Absent = `claude`. A plain string, not an enum: an app must open a state with an agent it does not know. Wire values that say `claude` for the process in the tab (`lastExit.what`, `claudeRunning`, …) mean this agent."
+    },
+    "handoff": {
+      "$ref": "#/$defs/ThreadHandoff",
+      "description": "The last handoff of this thread from one agent to another. Absent: never handed over."
+    },
     "parentThreadId": {
       "type": "string",
       "description": "Thread this one is nested under in the tree. Forks start nested under the thread they were forked from; the user can move a thread to the top level or under another thread of the same project (PATCH /v1/threads/:id `parentThreadId`)."
@@ -191,6 +199,39 @@
     }
   },
   "$defs": {
+    "ThreadHandoff": {
+      "title": "ThreadHandoff",
+      "description": "A thread's work given to another agent, in the same tab and folder (POST /v1/threads/:id/handoff).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "at", "state", "sessionId"],
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "AgentInfo.id of the agent that had the thread."
+        },
+        "to": {
+          "type": "string",
+          "description": "AgentInfo.id of the agent that takes over."
+        },
+        "at": {
+          "type": "integer",
+          "description": "When the first agent was stopped for it (epoch ms)."
+        },
+        "state": {
+          "type": "string",
+          "description": "`starting`: the new agent starts and has not taken the text yet (it may ask something in its terminal first). `done`: it has. `failed`: it ended before that, or the handoff was undone after a restart; see `error`. Show a value you do not know as `done`."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "The session of `from` that was handed over: what undo resumes, and the earlier conversation (GET …/transcript?sessionId=)."
+        },
+        "error": {
+          "type": "string",
+          "description": "`failed`: one sentence to show."
+        }
+      }
+    },
     "ThreadIcon": {
       "title": "ThreadIcon",
       "description": "A chosen thread icon: a kind of work by name, never a symbol or file name.",

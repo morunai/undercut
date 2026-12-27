@@ -10,21 +10,21 @@ struct ChatComposer: View {
     @StateObject private var editor = ChatEditor()
 
     var body: some View {
-        let working = draft.canStop(in: model)
+        let working = draft.canStop(in: model), agent = model.store.thread(draft.threadId)?.agentName ?? CodingAgent.name(nil)
         VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 10 * k) {
                 if !draft.pictures.isEmpty || draft.attaching > 0 { DraftPictures(draft: draft) }
-                PromptField(editor: editor, text: draft.text, fontSize: 14 * k, edit: { [draft] in draft.text = $0 },
+                PromptField(editor: editor, label: "Message \(agent)", text: draft.text, fontSize: 14 * k, edit: { [draft] in draft.text = $0 },
                             send: { [model, draft] now in draft.send(in: model, interrupting: now) },
                             escape: { [model, draft] in draft.escape(in: model) })
                     .overlay(alignment: .topLeading) {
                         if draft.text.isEmpty {
-                            Text(working ? "Queue a message · ⌘↩ sends it now" : "Message Claude").lineLimit(1)
+                            Text(working ? "Queue a message · ⌘↩ sends it now" : "Message \(agent)").lineLimit(1)
                                 .foregroundStyle(Chrome.textTertiary).allowsHitTesting(false)
                         }
                     }
                     .padding(.horizontal, 4)
-                bar(working: working)
+                bar(working: working, agent: agent)
             }
             .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 8)
             // Behind the text and the buttons, so only the space around them gets here.
@@ -57,7 +57,7 @@ struct ChatComposer: View {
         .onChange(of: draft.blockReason(in: model), initial: true) { _, reason in draft.blockChanged(to: reason) }
     }
 
-    private func bar(working: Bool) -> some View {
+    private func bar(working: Bool, agent: String) -> some View {
         HStack(spacing: 8) {
             Button(action: pickFiles) {
                 Image(systemName: "plus").font(.system(size: 14 * k, weight: .medium)).foregroundStyle(Chrome.textSecondary)
@@ -75,7 +75,7 @@ struct ChatComposer: View {
                 RoundButton(symbol: "stop.fill", size: 11, prominent: draft.isEmpty, enabled: !draft.stopping, stops: true) { draft.stop(in: model) }
                     .accessibilityLabel("Stop")
                     .accessibilityIdentifier("chat.stop")
-                    .help("Stop Claude (Esc)")
+                    .help("Stop \(agent) (Esc)")
             }
             if !working || !draft.isEmpty {
                 RoundButton(symbol: draft.sending ? "ellipsis" : "arrow.up", size: 14, prominent: true, enabled: draft.canSend(in: model)) { editor.submit() }
@@ -371,6 +371,7 @@ final class ChatEditor: NSTextView, ObservableObject {
 
 private struct PromptField: NSViewRepresentable {
     let editor: ChatEditor
+    let label: String
     let text: String
     let fontSize: CGFloat
     let edit: (String) -> Void
@@ -394,7 +395,6 @@ private struct PromptField: NSViewRepresentable {
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.lineFragmentPadding = 0
         editor.registerForDraggedTypes(ChatEditor.fileTypes + [.string])
-        editor.setAccessibilityLabel("Message Claude")
         scroll.documentView = editor
         return scroll
     }
@@ -403,6 +403,7 @@ private struct PromptField: NSViewRepresentable {
         editor.edit = edit
         editor.send = send
         editor.escape = escape
+        editor.setAccessibilityLabel(label)
         editor.show(text)
         if editor.font?.pointSize != fontSize { editor.font = .systemFont(ofSize: fontSize) }
     }

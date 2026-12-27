@@ -76,6 +76,9 @@ export interface ServerOptions {
   changes?: HttpDeps["changes"];
   messages?: HttpDeps["messages"];
   models?: HttpDeps["models"];
+  agents?: HttpDeps["agents"];
+  handoffs?: HttpDeps["handoffs"];
+  wall?: HttpDeps["wall"];
   /** C15: Tailscale whois check for the remote listener (see config/whois.ts). */
   peerCheck?: (ip: string) => Promise<PeerVerdict>;
   /** Startup gate: 503 on every route but /v1/health until it returns true. */
@@ -143,6 +146,7 @@ export function startServer(opts: ServerOptions): RunningServer {
     bus: opts.bus,
     threads: opts.threads,
     ...(opts.hooks?.liveReplies ? { liveReplies: () => opts.hooks?.liveReplies?.() ?? [] } : {}),
+    ...(opts.wall ? { hides: (agent, event) => opts.wall?.hides(agent, event) !== false } : {}),
     clock,
     heartbeatMs: opts.heartbeatMs,
     onError: (err) => log("event stream failed", err),
@@ -164,6 +168,9 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.changes ? { changes: opts.changes } : {}),
       ...(opts.messages ? { messages: opts.messages } : {}),
       ...(opts.models ? { models: opts.models } : {}),
+      ...(opts.agents ? { agents: opts.agents } : {}),
+      ...(opts.handoffs ? { handoffs: opts.handoffs } : {}),
+      ...(opts.wall ? { wall: opts.wall } : {}),
       ...(opts.folderAccess ? { folderAccess: opts.folderAccess } : {}),
       ...(opts.fullDiskAccess ? { fullDiskAccess: opts.fullDiskAccess } : {}),
       ...(opts.pairing ? { pairing: opts.pairing } : {}),

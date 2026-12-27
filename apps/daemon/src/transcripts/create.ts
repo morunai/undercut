@@ -34,12 +34,14 @@ export interface CreateTranscriptsOptions {
   log?: (message: string, err?: unknown) => void;
   /** Default resolveClaudeProjectsDir(env). */
   projectsDir?: string;
+  /** TailerOptions.ownDirs. */
+  ownDirs?: readonly string[];
   env?: Readonly<Record<string, string | undefined>>;
   forkSink?: ForkThreadSink;
   unmanaged?: UnmanagedSessions;
   /** Session names read from transcripts (threads/session-title.ts). */
   titles?: SessionTitleSink;
-  tailer?: Partial<Omit<TailerOptions, "projectsDir" | "store" | "clock" | "normalizer" | "log">>;
+  tailer?: Partial<Omit<TailerOptions, "projectsDir" | "ownDirs" | "store" | "clock" | "normalizer" | "log">>;
   sweepIntervalMs?: number;
   lineageDebounceMs?: number;
   /** D5.2 birth time source (tests inject one; default APFS birthtime). */
@@ -66,6 +68,7 @@ export function createTranscripts(opts: CreateTranscriptsOptions): Transcripts {
   const tailer = new DefaultTranscriptTailer({
     ...opts.tailer,
     projectsDir,
+    ...(opts.ownDirs ? { ownDirs: opts.ownDirs } : {}),
     store: opts.store,
     clock,
     normalizer,
