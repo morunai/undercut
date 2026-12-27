@@ -10,8 +10,8 @@ import {
   fullQueue,
   mockDaemon,
   must,
-  rawDaemon,
   RELAYS,
+  rawDaemon,
   run,
   runners,
   slowReader,
@@ -329,14 +329,17 @@ test("ccx-hook runs directly via its shebang", async () => {
   expect(daemon.requests.length).toBe(n + 1);
 });
 
-test.skipIf(!RELAYS)("ccx-relay takes neither perl options nor layers from the environment, and says nothing about an unknown locale", async () => {
-  const e = env({ PERL5OPT: "-MNo::Such::Module", PERL_UNICODE: "SDA", LC_ALL: "xx_XX.UTF-8" });
-  const body = `{"text":"${"héllo ".repeat(200)}"}`;
-  const n = daemon.requests.length;
-  expectSilent(await run([HOOK, "Stop"], { stdin: body, env: e }));
-  expect(daemon.requests.length).toBe(n + 1);
-  expect(new TextDecoder().decode(daemon.requests.at(-1)?.body)).toBe(body);
-});
+test.skipIf(!RELAYS)(
+  "ccx-relay takes neither perl options nor layers from the environment, and says nothing about an unknown locale",
+  async () => {
+    const e = env({ PERL5OPT: "-MNo::Such::Module", PERL_UNICODE: "SDA", LC_ALL: "xx_XX.UTF-8" });
+    const body = `{"text":"${"héllo ".repeat(200)}"}`;
+    const n = daemon.requests.length;
+    expectSilent(await run([HOOK, "Stop"], { stdin: body, env: e }));
+    expect(daemon.requests.length).toBe(n + 1);
+    expect(new TextDecoder().decode(daemon.requests.at(-1)?.body)).toBe(body);
+  },
+);
 
 test("ccx-relay holds up under `use strict`, which it does not load itself", async () => {
   const r = await run(["/usr/bin/perl", "-t", "-Mstrict", "-c", join(BIN, "ccx-relay")], {});
