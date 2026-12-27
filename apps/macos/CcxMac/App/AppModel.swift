@@ -553,7 +553,7 @@ final class AppModel {
     }
 
     /// One for each thread somebody asked about: selecting another tab tells the rows of two threads, not the whole list.
-    @ObservationIgnored private var sidebarMarks: [String: SidebarMark] = [:]
+    @ObservationIgnored private(set) var sidebarMarks: [String: SidebarMark] = [:]
 
     func isSidebarSelection(_ threadId: String) -> Bool {
         if let mark = sidebarMarks[threadId] { return mark.on }
@@ -1167,6 +1167,7 @@ final class AppModel {
         }
         let threads = Set(store.state.threads.map(\.id))
         chatDrafts.retain(only: threads)
+        sidebarMarks = sidebarMarks.filter { threads.contains($0.key) }
         if dismissedExits.contains(where: { !threads.contains($0.key) }) {
             dismissedExits = dismissedExits.filter { threads.contains($0.key) }
         }
