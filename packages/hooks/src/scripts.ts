@@ -9,12 +9,15 @@ import { join } from "node:path";
 import ccxHook from "../bin/ccx-hook" with { type: "text" };
 // @ts-expect-error -- text import of a shell script
 import ccxPermissionHook from "../bin/ccx-permission-hook" with { type: "text" };
+// @ts-expect-error -- text import of a perl script
+import ccxRelay from "../bin/ccx-relay" with { type: "text" };
 // @ts-expect-error -- text import of a shell script
 import ccxStatusline from "../bin/ccx-statusline" with { type: "text" };
 
 export const HOOK_SCRIPTS: Readonly<Record<string, string>> = {
   "ccx-hook": ccxHook as string,
   "ccx-permission-hook": ccxPermissionHook as string,
+  "ccx-relay": ccxRelay as string,
   "ccx-statusline": ccxStatusline as string,
 };
 

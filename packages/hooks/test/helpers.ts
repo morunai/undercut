@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -160,6 +160,22 @@ export async function run(
 }
 
 export const SHELLS = ["/bin/sh", "/bin/dash"].filter((s) => Bun.file(s).size > 0);
+
+const RELAY = join(BIN, "ccx-relay");
+/** The sh scripts alone, as they run where there is no perl. */
+const ALONE = mkdtempSync(join(tmpdir(), "ccx-hooks-alone-"));
+for (const name of ["ccx-hook", "ccx-statusline"]) copyFileSync(join(BIN, name), join(ALONE, name));
+process.on("exit", () => rmSync(ALONE, { recursive: true, force: true }));
+
+/** Every way `ccx-hook` / `ccx-statusline` is run: with sh and curl, through ccx-relay, and ccx-relay directly. */
+export function runners(name: "ccx-hook" | "ccx-statusline"): { what: string; curl: boolean; argv: string[] }[] {
+  const out = SHELLS.flatMap((sh) => [
+    { what: `${name} under ${sh}, curl`, curl: true, argv: [sh, join(ALONE, name)] },
+    { what: `${name} under ${sh}`, curl: false, argv: [sh, join(BIN, name)] },
+  ]);
+  const direct = ["/usr/bin/perl", "-t", RELAY, ...(name === "ccx-statusline" ? ["--statusline"] : [])];
+  return [...out, { what: "ccx-relay", curl: false, argv: direct }];
+}
 
 export const basePath = process.env.PATH ?? "/usr/bin:/bin";
 

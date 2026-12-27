@@ -128,13 +128,31 @@ describe("renderLaunchSettings", () => {
     expect(launchSettingsPath("/h")).toBe(`/h/${LAUNCH_SETTINGS_FILE}`);
   });
 
+  test("with perl the hooks and the statusline start ccx-relay at once; the permission hook stays a script", async () => {
+    const perl = { ...opts, perl: "/usr/bin/perl" };
+    const relay = `[ ! -r ${BIN}/ccx-relay ] || PERL_BADLANG=0 exec /usr/bin/perl -t ${BIN}/ccx-relay`;
+    expect(launchHookCommand(perl, "Stop")).toBe(`${relay} Stop ${LAUNCH_HOOK_ARG}`);
+    expect(launchStatuslineCommand(perl)).toBe(`${relay} --statusline ${LAUNCH_HOOK_ARG}`);
+    expect(launchHookCommand(perl, "PermissionRequest")).toBe(launchHookCommand(opts, "PermissionRequest"));
+    for (const [command, path] of [
+      [launchHookCommand(perl, "Stop"), "/v1/hooks/Stop"],
+      [launchStatuslineCommand(perl), "/v1/statusline"],
+    ] as const) {
+      const n = daemon.requests.length;
+      const r = await run(["/bin/sh", "-c", command], { stdin: payload, env: env({ [LAUNCH_HOOKS_ENV]: "1" }) });
+      expect([r.code, r.stdout.length, r.stderr.length]).toEqual([0, 0, 0]);
+      expect(await daemon.waitFor(n + 1)).toBe(true);
+      expect(daemon.requests.at(-1)?.path).toBe(path);
+      expect(daemon.requests.at(-1)?.headers["x-ccx-claude-pid"]).toBe(String(process.pid));
+    }
+  });
+
   test("with the scripts gone (an uninstall, a deleted checkout) every command exits 0 and prints nothing", async () => {
     const gone = { binDir: "/nonexistent/ccx dir/bin", shell: "/bin/dash" };
-    const parsed = JSON.parse(renderLaunchSettings(gone, undefined, true)) as Settings;
-    const commands = [
-      ...Object.keys(parsed.hooks).flatMap((event) => commandsOf(parsed, event)),
-      launchStatuslineCommand(gone),
-    ];
+    const commands = [gone, { ...gone, perl: "/usr/bin/perl" }].flatMap((o) => {
+      const parsed = JSON.parse(renderLaunchSettings(o, undefined, true)) as Settings;
+      return [...Object.keys(parsed.hooks).flatMap((event) => commandsOf(parsed, event)), launchStatuslineCommand(o)];
+    });
     for (const command of commands) {
       const r = await run(["/bin/sh", "-c", command], { stdin: payload, env: env({ [LAUNCH_HOOKS_ENV]: "1" }) });
       expect({ command, code: r.code, out: r.stdout.length + r.stderr.length }).toEqual({ command, code: 0, out: 0 });

@@ -164,6 +164,11 @@ export function defaultShell(): string | null {
   return existsSync("/bin/dash") ? "/bin/dash" : null;
 }
 
+/** What runs `ccx-relay`, where macOS still has it. */
+export function defaultPerl(): string | null {
+  return existsSync("/usr/bin/perl") ? "/usr/bin/perl" : null;
+}
+
 export function resolveOptions(partial: Partial<Options> & { settingsPath?: string }): Options {
   return {
     settingsPath: resolve(partial.settingsPath ?? defaultSettingsPath()),
@@ -216,14 +221,23 @@ export function statuslineCommand(opts: Options): string {
   return `${scriptRun(opts, "ccx-statusline", envPrefix(opts))} ${MANAGED_MARKER}`;
 }
 
+/** For `launch*`: `perl` runs ccx-relay without the shell script in front of it (which would start it anyway). */
+type LaunchOptions = Pick<Options, "binDir" | "shell"> & { perl?: string | null };
+
+function relayRun(opts: LaunchOptions, args: string): string {
+  const relay = shq(join(opts.binDir, "ccx-relay"));
+  return `[ ! -r ${relay} ] || PERL_BADLANG=0 exec ${shq(opts.perl as string)} -t ${relay} ${args}`;
+}
+
 /**
  * Hook command of the `--settings` file the daemon passes to every claude it launches: the same scripts as
  * `ccx install`, plus LAUNCH_HOOK_ARG so a globally installed copy can stand down (LAUNCH_HOOKS_ENV, see
  * @ccx/protocol). No env prefix: the hooks inherit CCX_HOME / CCX_DAEMON_URL / CCX_THREAD_ID from claude.
  */
-export function launchHookCommand(opts: Pick<Options, "binDir" | "shell">, event: string): string {
+export function launchHookCommand(opts: LaunchOptions, event: string): string {
   const spec = [LIVE_TEXT_EVENT, TURN_FAILED_EVENT, ...HOOK_EVENTS].find((s) => s.event === event);
   if (!spec) throw new InstallerError(`unknown hook event ${event}`);
+  if (opts.perl && spec.script === "ccx-hook") return relayRun(opts, `${event} ${LAUNCH_HOOK_ARG}`);
   const run = scriptRun(opts, spec.script);
   return spec.script === "ccx-permission-hook" ? `${run} ${LAUNCH_HOOK_ARG}` : `${run} ${event} ${LAUNCH_HOOK_ARG}`;
 }
@@ -232,7 +246,8 @@ export function launchHookCommand(opts: Pick<Options, "binDir" | "shell">, event
 export const LAUNCH_STATUSLINE_CMD = "launch-statusline.cmd";
 
 /** statusLine command of the `--settings` file: the relay, which then runs LAUNCH_STATUSLINE_CMD. */
-export function launchStatuslineCommand(opts: Pick<Options, "binDir" | "shell">): string {
+export function launchStatuslineCommand(opts: LaunchOptions): string {
+  if (opts.perl) return relayRun(opts, `--statusline ${LAUNCH_HOOK_ARG}`);
   return `${scriptRun(opts, "ccx-statusline")} ${LAUNCH_HOOK_ARG}`;
 }
 
@@ -246,7 +261,7 @@ export function launchStatuslineCommand(opts: Pick<Options, "binDir" | "shell">)
  * - No statusLine: relay only (prints nothing, as `ccx install` does).
  */
 export function launchStatusline(
-  opts: Pick<Options, "binDir" | "shell">,
+  opts: LaunchOptions,
   userSettings: unknown,
 ): { statusLine?: Obj; originalCommand: string | null; managed?: true } {
   const cur = isObj(userSettings) ? userSettings.statusLine : undefined;
@@ -263,11 +278,7 @@ export function launchStatusline(
  * `{"hooks": …, "statusLine"?: …}` for `claude --settings` (HOOK_REGISTRATIONS; launchStatusline). `liveText`: also
  * LIVE_TEXT_HOOK and TURN_FAILED_HOOK, for a claude known to be new enough.
  */
-export function renderLaunchSettings(
-  opts: Pick<Options, "binDir" | "shell">,
-  statusLine?: Obj,
-  liveText = false,
-): string {
+export function renderLaunchSettings(opts: LaunchOptions, statusLine?: Obj, liveText = false): string {
   const hooks: Record<string, unknown[]> = {};
   for (const spec of liveText ? [...HOOK_EVENTS, LIVE_TEXT_EVENT, TURN_FAILED_EVENT] : HOOK_EVENTS) {
     const hook = { type: "command", command: launchHookCommand(opts, spec.event), timeout: spec.timeout };
