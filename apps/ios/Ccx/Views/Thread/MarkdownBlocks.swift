@@ -412,55 +412,108 @@ struct MarkdownTable: Sendable {
     }
 }
 
+/// As wide as its text, up to the width there is: then long cells wrap. Only a table whose columns would get too
+/// narrow to read scrolls sideways.
 struct MarkdownTableView: View {
     let table: MarkdownTable
 
     var body: some View {
-        ScrollView(.horizontal) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                ForEach(table.rows.indices, id: \.self) { row in
-                    GridRow(alignment: .top) {
-                        ForEach(table.rows[row].indices, id: \.self) { col in
-                            CappedWidth(cap: 320) {
-                                Text(table.rows[row][col])
-                                    .fontWeight(row == 0 ? .semibold : .regular)
-                                    .frame(maxWidth: .infinity, alignment: Alignment(horizontal: table.columns[col], vertical: .top))
-                            }
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            // A row's background and rule are drawn per cell: each cell takes the row's full
-                            // height, so a short cell's rule lines up with a wrapped neighbour's.
-                            .frame(maxHeight: .infinity, alignment: .top)
-                        }
-                    }
-                    .background(row == 0 ? Color.ccxSurfaceRaised : Color.clear)
-                    .overlay(alignment: .bottom) { Divider() }
+        ViewThatFits(in: .horizontal) {
+            grid(scrolls: false)
+            ScrollView(.horizontal) { grid(scrolls: true) }
+        }
+    }
+
+    private func grid(scrolls: Bool) -> some View {
+        TableLayout(columns: table.columns.count, scrolls: scrolls) {
+            ForEach(table.rows.indices, id: \.self) { row in
+                ForEach(table.columns.indices, id: \.self) { col in
+                    // A row may have fewer cells than the header.
+                    Text(col < table.rows[row].count ? table.rows[row][col] : AttributedString())
+                        .fontWeight(row == 0 ? .semibold : .regular)
+                        .multilineTextAlignment(table.columns[col] == .trailing ? .trailing : table.columns[col] == .center ? .center : .leading)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        // The background and the rule are drawn per cell: each takes the full height of its row.
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Alignment(horizontal: table.columns[col], vertical: .top))
+                        .background(row == 0 ? Color.ccxSurfaceRaised : Color.clear)
+                        .overlay(alignment: .bottom) { Divider() }
                 }
             }
-            .foregroundStyle(Color.ccxTextPrimary)
-            .clipShape(.rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.ccxBorderDefault))
-            .textSelection(.enabled)
         }
+        .foregroundStyle(Color.ccxTextPrimary)
+        .clipShape(.rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.ccxBorderDefault))
+        .textSelection(.enabled)
     }
 }
 
-/// Measures its content at a width of at most `cap`, so a cell that wraps reports the height of all its lines.
-/// The table sits in a horizontal scroll view, which offers no width: `.frame(maxWidth:)` would cap the width
-/// but keep the one-line height, and the wrapped text would spill over the next row.
-private struct CappedWidth: Layout {
-    let cap: CGFloat
+/// Lays out cells, given row by row. Each row is as tall as its tallest cell at the width its column really gets.
+struct TableLayout: Layout {
+    let columns: Int
+    /// In a horizontal scroll view: no width to fit, so columns are as wide as their text, up to `cap`.
+    let scrolls: Bool
+    static let cap: CGFloat = 320
+    /// Below this a column that has more to say is too narrow to read.
+    static let narrowest: CGFloat = 96
 
-    private func width(_ proposal: ProposedViewSize, _ view: LayoutSubview) -> CGFloat {
-        min(proposal.width ?? view.sizeThatFits(.unspecified).width, cap)
+    struct Cache {
+        /// The width of each column with no cell wrapped.
+        var natural: [CGFloat]
+        var widths: [CGFloat] = []
+        var heights: [CGFloat] = []
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let view = subviews.first else { return .zero }
-        let w = width(proposal, view)
-        return CGSize(width: w, height: view.sizeThatFits(ProposedViewSize(width: w, height: nil)).height)
+    /// Columns that need less than an equal share keep their width; the others share what is left.
+    static func widths(natural: [CGFloat], fitting width: CGFloat) -> [CGFloat] {
+        guard natural.reduce(0, +) > width else { return natural }
+        var result = natural, left = width, count = natural.count
+        for i in natural.indices.sorted(by: { natural[$0] < natural[$1] }) {
+            result[i] = min(natural[i], max(0, left) / CGFloat(count))
+            left -= result[i]
+            count -= 1
+        }
+        return result
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    func makeCache(subviews: Subviews) -> Cache {
+        var natural = [CGFloat](repeating: 0, count: columns)
+        for (i, cell) in subviews.enumerated() {
+            natural[i % columns] = max(natural[i % columns], cell.sizeThatFits(.unspecified).width.rounded(.up))
+        }
+        return Cache(natural: natural)
+    }
+
+    private func measure(_ width: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) {
+        let widths = if scrolls {
+            cache.natural.map { min($0, Self.cap) }
+        } else {
+            // Asked for its own size, it says the least it can do with: that is what `ViewThatFits` compares.
+            Self.widths(natural: cache.natural, fitting: max(width ?? 0, cache.natural.reduce(0) { $0 + min($1, Self.narrowest) }))
+        }
+        guard widths != cache.widths else { return }
+        cache.widths = widths
+        cache.heights = [CGFloat](repeating: 0, count: (subviews.count + columns - 1) / columns)
+        for (i, cell) in subviews.enumerated() {
+            let height = cell.sizeThatFits(ProposedViewSize(width: widths[i % columns], height: nil)).height
+            cache.heights[i / columns] = max(cache.heights[i / columns], height)
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        measure(proposal.width, subviews, &cache)
+        return CGSize(width: cache.widths.reduce(0, +), height: cache.heights.reduce(0, +))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        measure(bounds.width, subviews, &cache)
+        var y = bounds.minY
+        for row in cache.heights.indices {
+            var x = bounds.minX
+            for col in 0..<columns where row * columns + col < subviews.count {
+                subviews[row * columns + col].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: cache.widths[col], height: cache.heights[row]))
+                x += cache.widths[col]
+            }
+            y += cache.heights[row]
+        }
     }
 }

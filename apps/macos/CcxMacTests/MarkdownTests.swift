@@ -85,8 +85,26 @@ final class MarkdownTests: XCTestCase {
             return view.fittingSize.height
         }
         let short = height("one line")
-        let long = height(String(repeating: "a long cell that wraps ", count: 8))
-        XCTAssertGreaterThan(long, short + 30, "short \(short), long \(long)")
+        let long = height(String(repeating: "a long cell that wraps ", count: 24))
+        XCTAssertGreaterThan(long, short + 60, "short \(short), long \(long)")
+    }
+
+    /// Long cells wrap where the chat is too narrow for them; only too many columns make a table scroll.
+    @MainActor func testTableFitsTheWidthThereIs() {
+        XCTAssertEqual(TableLayout.widths(natural: [100, 200], fitting: 700), [100, 200])
+        XCTAssertEqual(TableLayout.widths(natural: [900, 100, 600], fitting: 700), [300, 100, 300])
+        func scrolls(_ columns: Int) -> Bool {
+            let row = Array(repeating: "a long cell that says what was changed in there", count: columns).joined(separator: " | ")
+            guard case .table(let table) = MarkdownParser.parse("\(row)|\n\(String(repeating: "---|", count: columns))\n\(row)|\nshort|").first?.kind
+            else { XCTFail("Not a table"); return false }
+            let view = NSHostingView(rootView: MarkdownTableView(table: table).frame(width: 700))
+            view.frame.size = CGSize(width: 700, height: 400)
+            view.layoutSubtreeIfNeeded()
+            func hasScroll(_ view: NSView) -> Bool { view is NSScrollView || view.subviews.contains(where: hasScroll) }
+            return hasScroll(view)
+        }
+        XCTAssertFalse(scrolls(4))
+        XCTAssertTrue(scrolls(9))
     }
 
     func testInvalidTablesRemainProse() {
