@@ -70,12 +70,26 @@ struct ComposerArea: View {
                 .padding(.top, -CCXSpace.s24)
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
+            if let ember {
+                EmberGlow(state: ember, edge: .bottom)
+                    .padding(.top, -120)
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
         .sensoryFeedback(trigger: answer) { _, new in new?.feedback }
         .animation(.smooth, value: permission?.id)
         .animation(.smooth, value: next?.id)
+        .animation(.smooth(duration: 0.8), value: ember)
         .animation(.smooth, value: thread.awaitingTrust)
         .animation(.smooth, value: thread.claudeRunning)
+    }
+
+    /// The light behind the composer: Claude works, or waits for your answer.
+    private var ember: EmberState? {
+        guard selection == .main, !store.isOffline else { return nil }
+        return store.isWaiting(thread) ? .waiting : store.isWorking(thread.id) ? .working : nil
     }
 
     /// A terminal tab with no claude in it.
@@ -238,6 +252,7 @@ private struct Composer: View {
                 shape.fill(Color.ccxChatComposer).onTapGesture { focused = !readOnly }
             }
             .overlay(shape.stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline).allowsHitTesting(false))
+            .overlay { if working { EmberEdge(radius: ChatStyle.composerHeight / 2).allowsHitTesting(false).transition(.opacity) } }
         }
         .animation(.snappy, value: draft.problem)
         .animation(.snappy, value: blocked)
@@ -586,8 +601,14 @@ struct SlotCard<Content: View>: View {
         }
         .tint(Color.ccxTextPrimary)
         .padding(CCXSpace.s16)
-        .background(Color.ccxSurfaceRaised, in: .rect(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous).strokeBorder(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
+        .background {
+            let shape = RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous)
+            if status == .needsInput {
+                WaitingCard(radius: ChatStyle.composerHeight / 2, fill: .ccxSurfaceRaised)
+            } else {
+                shape.fill(Color.ccxSurfaceRaised).overlay(shape.strokeBorder(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
+            }
+        }
     }
 }
 

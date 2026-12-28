@@ -21,7 +21,7 @@ final class ChatRowsUITests: XCTestCase {
         let app = launch("rows")
         let more = app.buttons["Show Full Message"]
         let fold = app.buttons["Worked for 4m 12s"]
-        for _ in 0..<8 where !(fold.exists && fold.isHittable && more.exists) { app.swipeDown(velocity: .slow) }
+        for _ in 0..<12 where !(fold.exists && fold.isHittable && more.exists) { app.swipeDown(velocity: .slow) }
         XCTAssertTrue(more.exists)
         screenshot(app, "rows-1-top")
         fold.tap()

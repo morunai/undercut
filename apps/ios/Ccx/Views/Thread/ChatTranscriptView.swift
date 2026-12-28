@@ -162,11 +162,14 @@ struct ChatTranscriptView: View {
                 let program = agentId == nil ? store.state.thread(threadId).flatMap(ShellState.program) : nil
                 let ended = agentId == nil && [.exited, .failed].contains(store.state.thread(threadId)?.status)
                 let shell = agentId == nil && store.state.thread(threadId).map { $0.kind == .terminal && $0.claudeRunning != true } == true
-                ContentUnavailableView(program ?? (shell ? "Just a shell so far" : "No messages yet"),
+                if agentId == nil, !shell, !ended, program == nil {
+                    // Not over a first turn whose words are still to come.
+                    if !store.isWorking(threadId) { NewChat(agent: store.state.thread(threadId)?.otherAgent) }
+                } else { ContentUnavailableView(program ?? (shell ? "Just a shell so far" : "No messages yet"),
                                        systemImage: shell ? "apple.terminal" : "text.bubble",
                                        description: Text(ended ? "" : program != nil ? "Running in this terminal."
                                                          : shell ? "Start Claude below to chat with it here."
-                                                         : agentId == nil ? "Send a prompt to start." : "This subagent has not written anything yet."))
+                                                         : agentId == nil ? "Send a prompt to start." : "This subagent has not written anything yet.")) }
             }
         }
         // Reload after every reconnect: transcript events may have been missed while offline.
@@ -345,6 +348,21 @@ final class EndFollower {
         settle = nil
         isMoving = false
         follows = false
+    }
+}
+
+/// A chat nobody wrote in yet.
+private struct NewChat: View {
+    let agent: String?
+
+    var body: some View {
+        VStack(spacing: CCXSpace.s16) {
+            WorkingMark(agent: agent, size: 44, relativeTo: .largeTitle)
+            Text("What’s next?").font(.display).foregroundStyle(Color.ccxTextPrimary)
+            Text("Send a prompt to start.").font(ChatStyle.activity).foregroundStyle(ChatStyle.muted)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.new")
     }
 }
 
@@ -558,8 +576,10 @@ private struct UserBubble: View {
                     }
                     .padding(.horizontal, CCXSpace.s16)
                     .padding(.vertical, CCXSpace.s12)
-                    .background(Color.ccxChatUserBubble,
+                    .background(LinearGradient(colors: [CCXStatus.working.dot.opacity(0.20), CCXStatus.working.dot.opacity(0.07)],
+                                               startPoint: .topTrailing, endPoint: .bottomLeading),
                                 in: .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
+                    .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
                     .contentShape(.contextMenuPreview, .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
                     // Not .textSelection: it takes the long press for itself.
                     .contextMenu {
@@ -1161,6 +1181,7 @@ private struct TranscriptTail: View {
                     .accessibilityIdentifier("chat.tasksRunning")
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .animation(.smooth, value: working)
         .onChange(of: stopping) { if stopping { stopped = true } }
         .onChange(of: status, initial: true) { old, new in

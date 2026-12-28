@@ -206,7 +206,7 @@ private struct RowTime: View {
     }
 }
 
-/// A thread's icon: quiet at rest, amber when something is wanted of you, on a tile whose outline fills as the turn runs while
+/// A thread's icon on a tile: tinted at rest, solid amber when something is wanted of you, and one whose outline fills as the turn runs while
 /// Claude works (as in the Mac's sidebar). VoiceOver says the status, and the icon only when the user picked it.
 struct ThreadMark: View {
     @Environment(AppStore.self) private var store
@@ -219,8 +219,12 @@ struct ThreadMark: View {
                 TimelineView(.aligned(every: 15)) { ctx in
                     ThreadIconTile(icon: icon, state: .working(progress: progress(at: ctx.date)), palette: .phone, size: Metrics.threadIcon)
                 }
+                .shadow(color: CCXStatus.working.dot.opacity(0.45), radius: 9)
             } else {
-                ThreadIconView(icon: icon, size: 17, box: Metrics.threadIcon, color: color)
+                let shape = RoundedRectangle(cornerRadius: Metrics.threadIcon * 0.3, style: .continuous)
+                ThreadIconView(icon: icon, size: 17, box: Metrics.threadIcon, color: solid == nil ? icon.tint : Color.ccxSurfaceBase)
+                    .background { if let solid { shape.fill(solid.gradient) } else { shape.fill(icon.tint.opacity(0.15)) } }
+                    .opacity(rests ? 0.6 : 1)
             }
         }
         .opacity(store.isOffline ? 0.55 : 1)
@@ -236,14 +240,13 @@ struct ThreadMark: View {
         return elapsed / (elapsed + 120)
     }
 
-    private var color: Color {
-        switch thread.status {
-        case .needsInput: CCXStatus.needsInput.dot
-        case .failed: CCXStatus.failed.dot
-        case .working, .idle: .ccxTextSecondary
-        case .done, .exited, .dormant: .ccxTextTertiary
-        }
+    /// Filled when it wants something of you; else the tile has the icon's own quiet tint.
+    private var solid: Color? {
+        if ThreadSections.needsYou(thread) { return CCXStatus.needsInput.dot }
+        return thread.status == .failed ? CCXStatus.failed.dot : nil
     }
+
+    private var rests: Bool { [.done, .exited, .dormant].contains(thread.status) && !ThreadSections.needsYou(thread) }
 }
 
 private extension ThreadIconPalette {

@@ -64,7 +64,7 @@ extension MockFixture {
         chat += [
             m(.system, 1470, text: "API Error: 529 the service is overloaded. Try again in a moment.", ["subtype": .string("api_error")]),
             m(.user, 700, text: "and now?"),
-            m(.assistantText, 690, text: "Working on the endpoint."),
+            m(.assistantText, 690, text: "Working on the endpoint. Where each page stands:\n\n| Page | Sum today | After the change | Risk |\n| --- | --- | --- | --- |\n| Cart | In the browser | From the server, with the old sum as a fallback | Low |\n| Checkout | In the browser | From the server | Medium, it takes the payment |\n| Receipt | From the server | Unchanged | None |"),
             m(.system, 680, text: "You've reached your usage limit. It resets at 04:00.", ["subtype": .string("api_error")]),
         ]
         state.transcripts[TranscriptKey(threadId: id, agentId: nil)] = chat
