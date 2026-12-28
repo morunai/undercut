@@ -430,23 +430,59 @@ struct MarkdownTable: Sendable {
 /// narrow to read scrolls sideways.
 struct MarkdownTableView: View {
     let table: MarkdownTable
+    #if os(iOS)
+    // A phone has room for about four columns: smaller text, and no column narrower than its longest word.
+    private static let font = Font.subheadline
+    private static let inset: CGFloat = 10
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var hidden = HiddenSides()
+    #else
+    private static let font: Font? = nil
+    private static let inset: CGFloat = 12
+    #endif
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             grid(scrolls: false)
+            #if os(iOS)
+            // The side with more to see fades out: cut off sharply, the table looks broken instead of scrollable.
             ScrollView(.horizontal) { grid(scrolls: true) }
+                .scrollIndicators(.hidden)
+                .onScrollGeometryChange(for: HiddenSides.self) { HiddenSides($0) } action: { hidden = $1 }
+                .mask {
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.black.opacity(hidden.left ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: 32)
+                        Color.black
+                        LinearGradient(colors: [.black, .black.opacity(hidden.right ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 32)
+                    }
+                }
+            #else
+            ScrollView(.horizontal) { grid(scrolls: true) }
+            #endif
         }
     }
 
+    /// The least width of each column.
+    private var least: [CGFloat] {
+        #if os(iOS)
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+        let size = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).pointSize
+        return table.leastWidths(font: .systemFont(ofSize: size, weight: .semibold), inset: Self.inset)
+        #else
+        return [CGFloat](repeating: TableLayout.narrowest, count: table.columns.count)
+        #endif
+    }
+
     private func grid(scrolls: Bool) -> some View {
-        TableLayout(columns: table.columns.count, scrolls: scrolls) {
+        TableLayout(least: least, scrolls: scrolls) {
             ForEach(table.rows.indices, id: \.self) { row in
                 ForEach(table.columns.indices, id: \.self) { col in
                     // A row may have fewer cells than the header.
                     Text(col < table.rows[row].count ? table.rows[row][col] : AttributedString())
+                        .font(Self.font)
                         .fontWeight(row == 0 ? .semibold : .regular)
                         .multilineTextAlignment(table.columns[col] == .trailing ? .trailing : table.columns[col] == .center ? .center : .leading)
-                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .padding(.horizontal, Self.inset).padding(.vertical, 7)
                         // The background and the rule are drawn per cell: each takes the full height of its row.
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Alignment(horizontal: table.columns[col], vertical: .top))
                         .background(row == 0 ? Color.ccxSurfaceRaised : Color.clear)
@@ -461,14 +497,41 @@ struct MarkdownTableView: View {
     }
 }
 
+#if os(iOS)
+/// The sides of a sideways scroller with more behind them.
+private struct HiddenSides: Equatable {
+    var left = false
+    var right = true
+
+    init() {}
+    init(_ g: ScrollGeometry) {
+        left = g.contentOffset.x > 1
+        right = g.contentOffset.x + g.containerSize.width < g.contentSize.width - 1
+    }
+}
+
+extension MarkdownTable {
+    /// Each column as wide as its longest word, so that none breaks in the middle. Paths and addresses still do.
+    func leastWidths(font: UIFont, inset: CGFloat) -> [CGFloat] {
+        columns.indices.map { col in
+            let words = rows.lazy.filter { col < $0.count }.flatMap { String($0[col].characters).split(whereSeparator: \.isWhitespace) }
+            let widest = words.reduce(0) { max($0, (String($1) as NSString).size(withAttributes: [.font: font]).width) }
+            return min(max(widest.rounded(.up) + 1, 32), 120) + 2 * inset
+        }
+    }
+}
+#endif
+
 /// Lays out cells, given row by row. Each row is as tall as its tallest cell at the width its column really gets.
 struct TableLayout: Layout {
-    let columns: Int
+    /// Below this a column that has more to say is too narrow to read.
+    let least: [CGFloat]
     /// In a horizontal scroll view: no width to fit, so columns are as wide as their text, up to `cap`.
     let scrolls: Bool
     static let cap: CGFloat = 320
-    /// Below this a column that has more to say is too narrow to read.
     static let narrowest: CGFloat = 96
+
+    private var columns: Int { least.count }
 
     struct Cache {
         /// The width of each column with no cell wrapped.
@@ -477,16 +540,26 @@ struct TableLayout: Layout {
         var heights: [CGFloat] = []
     }
 
-    /// Columns that need less than an equal share keep their width; the others share what is left.
-    static func widths(natural: [CGFloat], fitting width: CGFloat) -> [CGFloat] {
+    /// Columns that need less than an equal share keep their width; the others share what is left. None gets less than its
+    /// `least` while there is room for all of them.
+    static func widths(natural: [CGFloat], least: [CGFloat] = [], fitting width: CGFloat) -> [CGFloat] {
         guard natural.reduce(0, +) > width else { return natural }
-        var result = natural, left = width, count = natural.count
-        for i in natural.indices.sorted(by: { natural[$0] < natural[$1] }) {
-            result[i] = min(natural[i], max(0, left) / CGFloat(count))
-            left -= result[i]
-            count -= 1
+        var result = natural, open = Array(natural.indices), room = width
+        while true {
+            var left = room, count = open.count
+            for i in open.sorted(by: { natural[$0] < natural[$1] }) {
+                result[i] = min(natural[i], max(0, left) / CGFloat(count))
+                left -= result[i]
+                count -= 1
+            }
+            let short = open.filter { $0 < least.count && result[$0] < min(natural[$0], least[$0]) - 0.01 }
+            guard !short.isEmpty, short.count < open.count else { return result }
+            for i in short {
+                result[i] = min(natural[i], least[i])
+                room -= result[i]
+            }
+            open.removeAll(where: short.contains)
         }
-        return result
     }
 
     func makeCache(subviews: Subviews) -> Cache {
@@ -502,7 +575,7 @@ struct TableLayout: Layout {
             cache.natural.map { min($0, Self.cap) }
         } else {
             // Asked for its own size, it says the least it can do with: that is what `ViewThatFits` compares.
-            Self.widths(natural: cache.natural, fitting: max(width ?? 0, cache.natural.reduce(0) { $0 + min($1, Self.narrowest) }))
+            Self.widths(natural: cache.natural, least: least, fitting: max(width ?? 0, zip(cache.natural, least).reduce(0) { $0 + min($1.0, $1.1) }))
         }
         guard widths != cache.widths else { return }
         cache.widths = widths
