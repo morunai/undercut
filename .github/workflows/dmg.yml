@@ -8,7 +8,21 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths-ignore: ["**.md", "docs/**", "apps/ios/**"]
+    # Not for texts or the iPhone app alone, but for what the Mac app shares with it (apps/macos/project.yml;
+    # scripts/release-paths.test.ts checks this list). The last pattern that matches a file decides.
+    paths:
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      - "!apps/ios/**"
+      - "apps/ios/Ccx/App/PairingFlow.swift"
+      - "apps/ios/Ccx/Data/**"
+      - "apps/ios/Ccx/Design/**"
+      - "apps/ios/Ccx/Model/**"
+      - "apps/ios/Ccx/Protocol/**"
+      - "apps/ios/Ccx/Support/NetworkWatcher.swift"
+      - "apps/ios/Ccx/Views/Components/**"
+      - "apps/ios/Ccx/Views/Thread/MarkdownBlocks.swift"
   pull_request:
     paths: [".github/workflows/dmg.yml"]
   workflow_dispatch:

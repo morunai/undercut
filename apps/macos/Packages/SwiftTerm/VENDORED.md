@@ -83,5 +83,6 @@
    (`wantsUpdateLayer`). A row without a picture (images, double-size lines, right-to-left text) puts the whole terminal
    back to `drawTerminalContents` until it is gone. The caret takes the rows' alignment to pixels (`offset`).
    Tests: `CcxMacTests/TerminalRedrawTests.swift`, which compare the layers with a full redraw.
+24. `Terminal.swift` (`ghosttyImplicitLinkRegex`): `ccx://` addresses are links too.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 1–23, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 1–24, rebuild.

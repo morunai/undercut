@@ -13,6 +13,7 @@ extension View {
 
 private struct OpensLinks: ViewModifier {
     @Environment(AppStore.self) private var store
+    @Environment(Router.self) private var router: Router?
     let threadId: String
     /// A link to something that is not made to be looked at: open it, or take its path?
     @State private var file: FileLink?
@@ -30,6 +31,14 @@ private struct OpensLinks: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.openURL, OpenURLAction { url in
+                if let id = ThreadLink.id(url) {
+                    if let thread = store.state.thread(id) {
+                        router?.openThread(id, projectId: thread.projectID)
+                    } else {
+                        store.lastError = AppError(message: "That thread isn't there any more")
+                    }
+                    return .handled
+                }
                 guard let link = FileLink(url) else { return .systemAction }
                 if MacFile.isMedia(link.name) { open(link.path) } else { file = link }
                 return .handled

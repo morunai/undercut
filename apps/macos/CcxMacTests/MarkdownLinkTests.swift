@@ -76,6 +76,33 @@ final class MarkdownLinkTests: XCTestCase {
         XCTAssertEqual(terminal.link(at: .screen(Position(col: 25, row: 1)), mode: .explicitAndImplicit), "~/notes/todo.md")
     }
 
+    /// An agent names another thread as [title](ccx://thread/<id>); a click goes there, from the chat and a terminal.
+    func testThreadLinksGoToTheThread() throws {
+        let model = AppModel(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47996"]), api: FakeAPI(), defaults: scratchDefaults())
+        model.store.load(try WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON(threads: [
+            Fixtures.threadJSON(), Fixtures.threadJSON(extra: ["id": "thr_2"]),
+        ]))))
+        let text = MarkdownParser.inline("Approve [1431 login](ccx://thread/thr_2) first")
+        let link = try XCTUnwrap(text.runs.compactMap(\.link).first)
+        XCTAssertEqual(String(text.characters), "Approve 1431 login first")
+        model.open(.thread("thr_1"))
+        _ = model.openChatLink(link, threadId: "thr_1")
+        XCTAssertEqual(model.selectedTab, .thread("thr_2"))
+        XCTAssertTrue(model.openTerminalLink("ccx://thread/thr_1", from: .thread("thr_2")))
+        XCTAssertEqual(model.selectedTab, .thread("thr_1"))
+        XCTAssertNil(model.store.toast)
+        _ = model.openChatLink(try XCTUnwrap(URL(string: "ccx://thread/thr_gone")), threadId: "thr_1")
+        XCTAssertEqual(model.selectedTab, .thread("thr_1"))
+        XCTAssertNotNil(model.store.toast)
+        for other in ["ccx://pair/x", "https://thread/thr_2", "ccx://thread/", "ccx://thread/a/b"] {
+            XCTAssertNil(ThreadLink.id(try XCTUnwrap(URL(string: other))), other)
+        }
+
+        let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 600, height: 120))
+        view.feed(text: "Approve 1431 (ccx://thread/thr_2).\r\n")
+        XCTAssertEqual(view.getTerminal().link(at: .screen(Position(col: 20, row: 0)), mode: .explicitAndImplicit), "ccx://thread/thr_2")
+    }
+
     func testTerminalLinksPeekAndOpenATab() throws {
         let defaults = scratchDefaults()
         let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47996"])

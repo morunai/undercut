@@ -269,6 +269,9 @@ question that is still open. It only reads; nothing is sent to the other threads
 any project, call it "Overview" and pin it) saves explaining it again. Sessions that were already running before an
 update get the tool when they are started again.
 
+When Claude names another thread it writes a link to it (`[any words](ccx://thread/<id>)`). Click it in the chat, or
+⌘-click it in the terminal, to go to that thread.
+
 ### Let one thread run the others
 
 Ask Claude in one thread to hand work to another ("give the totals to the invoice thread"), or to start new ones. When

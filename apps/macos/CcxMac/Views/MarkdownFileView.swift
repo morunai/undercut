@@ -98,6 +98,7 @@ struct MarkdownFileView: View {
     /// tab; web and mail links open; another app's address is shown first; other files go to their app, or to Finder
     /// when opening one would run it.
     private func open(_ link: URL) -> OpenURLAction.Result {
+        if model.openThreadLink(link) { return .handled }
         guard link.scheme == nil || link.isFileURL else {
             if LinkRule.opens(link) { return .systemAction }
             model.store.toast = LinkRule.asks(link)

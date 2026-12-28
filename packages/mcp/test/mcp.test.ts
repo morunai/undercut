@@ -123,6 +123,7 @@ describe("tool listing", () => {
   test("advertises server instructions mentioning rename_thread", async () => {
     const s = await connect(ccxEnv());
     expect(s.client.getInstructions()).toContain("rename_thread");
+    expect(s.client.getInstructions()).toContain("(ccx://thread/<id>)");
   });
 });
 

@@ -1355,12 +1355,24 @@ final class AppModel {
 
     func groupColor(forThread id: String) -> GroupColor? { store.threadColors[id] }
 
+    /// `ccx://thread/<id>`, as agents write it: goes to that thread. false: another kind of link.
+    func openThreadLink(_ link: URL) -> Bool {
+        guard let id = ThreadLink.id(link) else { return false }
+        if store.thread(id) != nil {
+            open(.thread(id))
+        } else {
+            store.toast = Toast(message: "That thread isn't there any more", kind: .info)
+        }
+        return true
+    }
+
     // MARK: Markdown files
 
     /// A ⌘-clicked link in a terminal: a Markdown file peeks over the right of the terminal, and gets its own tab next
     /// to the current one (not selected: the keyboard stays in the terminal). Relative paths are taken from the
     /// terminal's folder, then its thread's. Anything else is left to the terminal (false).
     func openTerminalLink(_ link: String, from target: PtyTarget) -> Bool {
+        if let url = URL(string: link), openThreadLink(url) { return true }
         guard let folders = folders(of: target), let file = MarkdownLink.file(for: link, in: folders) else { return false }
         peek(file.path)
         return true
