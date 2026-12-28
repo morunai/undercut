@@ -14,6 +14,7 @@ import type {
   StateSnapshot,
   Thread,
   ThreadChangesResponse,
+  ThreadFolderResponse,
   TranscriptPage,
 } from "@ccx/protocol";
 import { runCli } from "../src/cli/run";
@@ -204,6 +205,11 @@ test("M2: create/list/fork/delete via the CLI, status in `ccx watch` < 1s, recov
   expect(await screen(t1.id)).toContain("--resume sess-t1");
   expect(await screen(t2.id)).not.toContain("fake-claude");
   await until(async () => (await ccxJson<Thread[]>("thread", "list")).find((t) => t.id === t1.id)?.status === "idle");
+
+  // Where its terminal is, for the paths it prints.
+  const where = await api<ThreadFolderResponse>("GET", `/v1/threads/${t1.id}/folder`);
+  expect(where.body.folder).toBe(realpathSync(t1.worktreePath as string));
+  expect((await api("GET", "/v1/threads/thr_none/folder")).status).toBe(404);
 });
 
 test("permission long-poll: hook waits, any authenticated client decides once, the hook prints the decision", async () => {

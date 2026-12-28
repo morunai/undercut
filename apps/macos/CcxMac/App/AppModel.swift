@@ -1368,15 +1368,33 @@ final class AppModel {
 
     // MARK: Markdown files
 
-    /// A ⌘-clicked link in a terminal: a Markdown file peeks over the right of the terminal, and gets its own tab next
+    /// A clicked link in a terminal: a Markdown file peeks over the right of the terminal, and gets its own tab next
     /// to the current one (not selected: the keyboard stays in the terminal). Relative paths are taken from the
-    /// terminal's folder, then its thread's. Anything else is left to the terminal (false).
+    /// terminal's folder, then its thread's, then where Claude is now. Other text opens in VS Code. Anything else is left to
+    /// the terminal (false).
     func openTerminalLink(_ link: String, from target: PtyTarget) -> Bool {
         if let url = URL(string: link), openThreadLink(url) { return true }
-        guard let folders = folders(of: target), let file = MarkdownLink.file(for: link, in: folders) else { return false }
-        peek(file.path)
+        guard let folders = folders(of: target) else { return false }
+        if let file = MarkdownLink.file(for: link, in: folders) {
+            peek(file.path)
+            return true
+        }
+        if let file = TerminalPath.file(linked: link, folders: folders) { return showFile(file, line: CodeEditor.line(in: link)) }
+        // A web address is the terminal's to open.
+        guard !TerminalPath.addressForms(link).isEmpty else { return false }
+        let thread: String? = switch target {
+        case .thread(let id): id
+        case .terminal(let id): store.state.terminals.first { $0.id == id }?.threadID
+        case .lane: nil
+        }
+        openPath(link, ofThread: thread)
         return true
     }
+
+    /// Where Claude works in a thread now, up to the top of its checkout (`findFolders`).
+    @ObservationIgnored var workingFolders: [String: [String]] = [:]
+    @ObservationIgnored var openText: (URL, Int?) -> Bool = { CodeEditor.open($0, line: $1) }
+    @ObservationIgnored var showInFinder: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
     /// Where a terminal's relative paths may start: its folder, then its thread's. nil: no such terminal, or another
     /// Mac's, whose paths are not files here (reading them over its daemon comes later).
@@ -1386,6 +1404,7 @@ final class AppModel {
         switch target {
         case .thread(let id):
             if let dir = store.thread(id)?.workingDirectory { folders.append(dir) }
+            folders += workingFolders[id] ?? []
         case .terminal(let id):
             guard let term = store.state.terminals.first(where: { $0.id == id }) else { return nil }
             folders.append(term.cwd)

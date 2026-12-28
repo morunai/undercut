@@ -171,6 +171,67 @@ final class TerminalInputTests: XCTestCase {
         XCTAssertEqual(sink.text, "\u{1b}[1;4C", "with another modifier: the key itself")
     }
 
+    private func arrow(_ left: Bool) -> NSEvent {
+        let c = String(UnicodeScalar(left ? NSLeftArrowFunctionKey : NSRightArrowFunctionKey)!)
+        return key(c, c, code: left ? 123 : 124, [.option, .shift, .function, .numericPad])
+    }
+
+    func testOptionShiftArrowsSelectWordsAndDeleteTakesThemAll() {
+        for (prompt, typed) in [("❯\u{a0}", "sửa lỗi thế giới"), ("me@mac shop % ", "git commit --amend"), ("› ", "fix the 🙂 tests")] {
+            let (view, sink) = makeView()
+            view.feed(text: prompt + typed)
+            view.keyDown(with: arrow(true))
+            view.keyDown(with: arrow(true))
+            XCTAssertEqual(sink.text, "", "the program hears nothing yet")
+            let chosen = view.typedSelection?.text ?? ""
+            XCTAssertTrue(typed.hasSuffix(chosen) && chosen.count > 4, chosen)
+            XCTAssertEqual(view.selection.getSelectedText(), chosen)
+            view.keyDown(with: key("\u{7f}", "\u{7f}", code: 51, []))
+            XCTAssertEqual(sink.sent, Array(repeating: 0x7f, count: chosen.count))
+            XCTAssertFalse(view.selection.active)
+            // Never into the prompt.
+            for _ in 0..<9 { view.keyDown(with: arrow(true)) }
+            XCTAssertEqual(view.typedSelection?.text, typed)
+        }
+    }
+
+    func testTypingReplacesTheSelectedWordsAndOtherKeysLeaveThem() {
+        let (view, sink) = makeView()
+        view.feed(text: "❯ one two\u{1b}[3D")
+        view.keyDown(with: arrow(false))
+        XCTAssertEqual(view.typedSelection, TypedSelection(count: 3, text: "two"))
+        view.keyDown(with: key("x", "x", code: 7, []))
+        XCTAssertEqual(sink.text, "\u{1b}[3~\u{1b}[3~\u{1b}[3~x")
+        sink.sent = []
+        view.keyDown(with: arrow(true))
+        view.keyDown(with: arrow(false))
+        XCTAssertEqual(view.typedSelection?.text, " ", "to the end of the word before, as in a text field")
+        view.keyDown(with: arrow(true))
+        let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        view.keyDown(with: key(left, left, code: 123, [.function, .numericPad]))
+        XCTAssertNil(view.typedSelection)
+        XCTAssertEqual(sink.text, "\u{1b}[D")
+        // The program drew something else there meanwhile: one character goes, as without a selection.
+        sink.sent = []
+        view.keyDown(with: arrow(true))
+        view.feed(text: "\r❯ other ")
+        view.keyDown(with: key("\u{7f}", "\u{7f}", code: 51, []))
+        XCTAssertEqual(sink.sent, [0x7f])
+    }
+
+    func testTheSecondRowOfAnAgentsInputIsTypedTextToo() {
+        let (view, _) = makeView()
+        view.feed(text: "❯ a long prompt that goes\r\n  on here")
+        view.keyDown(with: arrow(true))
+        XCTAssertEqual(view.typedSelection?.text, "here")
+        // An editor, a pager: the key is the program's.
+        let (other, sink) = makeView()
+        other.feed(text: "plain text")
+        other.keyDown(with: arrow(true))
+        XCTAssertNil(other.typedSelection)
+        XCTAssertEqual(sink.text, "\u{1b}[1;4D")
+    }
+
     func testCaretRectIsOnScreenForTheCandidateWindow() {
         let (view, _) = makeView()
         let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)

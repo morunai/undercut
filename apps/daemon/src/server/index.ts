@@ -74,6 +74,8 @@ export interface ServerOptions {
   terminals?: HttpDeps["terminals"];
   /** GET /v1/threads/:id/changes. Absent → 501. */
   changes?: HttpDeps["changes"];
+  /** GET /v1/threads/:id/folder. Absent → 501. */
+  threadFolder?: HttpDeps["threadFolder"];
   messages?: HttpDeps["messages"];
   models?: HttpDeps["models"];
   agents?: HttpDeps["agents"];
@@ -166,6 +168,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.takeover ? { takeover: opts.takeover } : {}),
       ...(opts.terminals ? { terminals: opts.terminals } : {}),
       ...(opts.changes ? { changes: opts.changes } : {}),
+      ...(opts.threadFolder ? { threadFolder: opts.threadFolder } : {}),
       ...(opts.messages ? { messages: opts.messages } : {}),
       ...(opts.models ? { models: opts.models } : {}),
       ...(opts.agents ? { agents: opts.agents } : {}),

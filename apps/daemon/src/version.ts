@@ -65,6 +65,7 @@ export const DAEMON_CAPABILITIES = [
   "pullRequests",
   "thread.unread",
   "thread.changes",
+  "thread.folder",
   "thread.model",
   "permission.answers",
   "settings.claude",

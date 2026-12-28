@@ -4134,6 +4134,18 @@ export type SetModelResponse = {
 }
 
 /**
+ * GET /v1/threads/:id/folder (capability `thread.folder`).
+ */
+export type ThreadFolderResponse = {
+    /**
+     * Where the program in the thread's terminal works now: Claude can have moved on from the
+     * folder it was started in. Absent: nothing runs.
+     */
+    folder?:  string;
+    threadId: string;
+}
+
+/**
  * GET /v1/threads/:id/changes (capability `thread.changes`).
  */
 export type ThreadChangesResponse = {

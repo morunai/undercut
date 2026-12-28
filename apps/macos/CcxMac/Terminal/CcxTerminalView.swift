@@ -43,6 +43,9 @@ final class CcxTerminalView: TerminalView {
 
     private var inHistory: Bool { isScrolledBack() || showsTmuxHistory }
 
+    /// Words selected with ⌥⇧← and ⌥⇧→ (`TypedSelection`).
+    var typedSelection: TypedSelection?
+
     /// Asked with every step of the wheel, where `inHistory` reads the screen.
     private var hasProgramSelection: Bool { programSelection != nil || selectingGestureEnded > -.infinity }
 
@@ -483,13 +486,37 @@ final class CcxTerminalView: TerminalView {
     override func mouseDown(with event: NSEvent) {
         if !event.modifierFlags.contains(.command) { onClick?() }
         forgetProgramSelection()
+        typedSelection = nil
         if window?.firstResponder !== self, InputCapture.shared.allowsInput(to: self) { window?.makeFirstResponder(self) }
         super.mouseDown(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
         if reportedDrag || event.clickCount > 1 { selectingGestureEnded = ProcessInfo.processInfo.systemUptime }
+        // Before the program hears of the click and draws something else there.
+        let isClick = event.clickCount == 1 && !reportedDrag && !selection.active
+            && event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control])
+        let link = isClick ? programLink(at: convert(event.locationInWindow, from: nil)) : nil
         super.mouseUp(with: event)
+        if let link { terminalDelegate?.requestOpenLink(source: self, link: link, params: [:]) }
+    }
+
+    /// What the program itself shows as a link: a text with an address behind it, or an underlined path. A plain click opens
+    /// those; other addresses and paths take ⌘.
+    func programLink(at point: CGPoint) -> String? {
+        guard let cell = cell(at: point) else { return nil }
+        let t = getTerminal()
+        if let address = t.link(at: .screen(cell), mode: .explicitOnly) { return address }
+        guard let line = t.getLine(row: cell.row), let folders = fileFolders?() else { return nil }
+        func underlined(_ col: Int) -> Bool { col < line.count && line[col].attribute.style.contains(.underline) }
+        guard underlined(cell.col) else { return nil }
+        if let file = file(at: point, folders: folders) { return file.path }
+        var from = cell.col, to = cell.col
+        while from > 0, underlined(from - 1) { from -= 1 }
+        while underlined(to + 1) { to += 1 }
+        let text = line.translateToString(startCol: from, endCol: to + 1).trimmingCharacters(in: .whitespaces)
+        // Underlined words are emphasis; a path has no spaces, and a slash or an extension.
+        return text.wholeMatch(of: /[^\s]*(\/[^\s]+|\.[A-Za-z0-9]{1,8}(:\d+)*)/) == nil ? nil : text
     }
 
     // MARK: Input gate (InputCapture): while an overlay owns the keyboard nothing typed reaches the PTY.
@@ -512,6 +539,7 @@ final class CcxTerminalView: TerminalView {
             forgetProgramSelection()
             onKey?()
         }
+        if handleTypedSelection(event) { return }
         // ⌃V is Claude Code's "paste image": on another Mac it would read that Mac's clipboard.
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control,
            event.charactersIgnoringModifiers == "v", pasteUploadsIfRemote() { return }
@@ -540,6 +568,7 @@ final class CcxTerminalView: TerminalView {
             return
         }
         if pasteUploadsIfRemote(pasteboard) { return }
+        deleteTypedSelection()
         paste(text: Self.pasteable(pasteboard.string(forType: .string) ?? ""))
     }
 }

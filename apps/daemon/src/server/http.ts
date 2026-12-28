@@ -38,6 +38,7 @@ import {
   type ShellCount,
   type TakeoverResponse,
   type Thread,
+  type ThreadFolderResponse,
   type ThreadIconSetBy,
   UPLOAD_PARAMS,
   type UpdateThreadResponse,
@@ -116,6 +117,8 @@ export interface HttpDeps {
   terminals?: TerminalRoutes;
   /** GET /v1/threads/:id/changes (threads/changes.ts). Absent → 501. */
   changes?: Pick<ThreadChangesReader, "read">;
+  /** GET /v1/threads/:id/folder: where the thread's terminal is now. Absent → 501. */
+  threadFolder?: (threadId: string) => Promise<string | undefined>;
   /** Prompts of another thread's Claude, and the reports they ask for (threads/messages.ts). Absent → 501. */
   messages?: Pick<ThreadMessages, "send" | "expect">;
   /** GET /v1/models (threads/models.ts). Absent → 501. */
@@ -723,6 +726,11 @@ export function createFetchHandler(deps: HttpDeps) {
     .add("GET", ROUTES.threadChanges.path, async (_ctx, { id }) => {
       if (!deps.changes) throw notImplemented("changed files");
       return json(await deps.changes.read(id as string));
+    })
+    .add("GET", ROUTES.threadFolder.path, async (_ctx, { id }) => {
+      if (!deps.threadFolder) throw notImplemented("the terminal's folder");
+      const folder = await deps.threadFolder(id as string);
+      return json({ threadId: id as string, ...(folder ? { folder } : {}) } satisfies ThreadFolderResponse);
     })
     .add("GET", ROUTES.media.path, async ({ url }, { id }) => {
       if (!deps.transcripts) throw notImplemented("transcripts");

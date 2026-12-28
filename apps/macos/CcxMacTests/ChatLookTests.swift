@@ -333,7 +333,7 @@ final class ChatLookTests: XCTestCase {
         try picture(chat, "images")
     }
 
-    func testLinksToFilesOpenThem() throws {
+    func testLinksToFilesOpenThem() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder.appending(path: "docs"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -349,7 +349,13 @@ final class ChatLookTests: XCTestCase {
         }
         XCTAssertNil(model.store.toast)
         _ = model.openChatLink(try XCTUnwrap(URL(string: "src/gone.swift")), threadId: "thr_1")
+        for _ in 0..<100 where model.store.toast == nil { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(model.store.toast?.message, "File not found: src/gone.swift")
+        try "let a = 1".write(to: folder.appending(path: "docs/a.swift"), atomically: true, encoding: .utf8)
+        var opened: [String] = []
+        model.openText = { file, line in opened.append("\(file.lastPathComponent):\(line ?? 0)"); return true }
+        _ = model.openChatLink(try XCTUnwrap(URL(string: "docs/a.swift#L6")), threadId: "thr_1")
+        XCTAssertEqual(opened, ["a.swift:6"])
     }
 
     func testALinkToAnotherAppSaysItsAddressFirst() throws {

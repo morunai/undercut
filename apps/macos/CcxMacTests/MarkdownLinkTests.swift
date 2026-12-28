@@ -115,7 +115,12 @@ final class MarkdownLinkTests: XCTestCase {
         model.store.load(try WireCompat.decodeSnapshot(Fixtures.data(state)))
         model.open(.thread("thr_1"))
 
-        XCTAssertFalse(model.openTerminalLink("main.ts", from: .thread("thr_1")))
+        var opened: [String] = []
+        model.openText = { file, _ in opened.append(file.lastPathComponent); return true }
+        XCTAssertTrue(model.openTerminalLink("main.ts", from: .thread("thr_1")))
+        XCTAssertEqual(opened, ["main.ts"])
+        model.openText = { _, _ in false }
+        XCTAssertFalse(model.openTerminalLink("main.ts", from: .thread("thr_1")), "no editor: the terminal shows it in Finder")
         XCTAssertFalse(model.openTerminalLink("https://example.com", from: .thread("thr_1")))
         XCTAssertEqual(model.tabs.tabs, [.thread("thr_1")])
 

@@ -177,6 +177,8 @@ protocol DaemonAPI: Sendable {
 
     /// `GET /v1/threads/:id/changes` (capability `thread.changes`); `nil`: its folder is not in a git repository.
     func threadChanges(id: String) async throws -> ThreadChanges?
+    /// `GET /v1/threads/:id/folder` (capability `thread.folder`): where the program in its terminal works now.
+    func threadFolder(id: String) async throws -> String?
 }
 
 /// What the "+" menu creates.
@@ -313,5 +315,6 @@ extension DaemonAPI {
     func events(since seq: Int) async -> AsyncStream<MacEvent> { await events() }
     func renewConnections() {}
     func statFile(_ path: String) async throws -> PathStatResponse { throw MacFile.Failure.missing }
+    func threadFolder(id: String) async throws -> String? { nil }
     func fetchFile(_ path: String) async throws -> URL { throw MacFile.Failure.missing }
 }

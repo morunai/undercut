@@ -155,7 +155,11 @@ ccx thread handoff <thread> --to codex # another agent continues; shows the text
 - **Right-click** in a terminal for Copy and Paste; on a file path also Open, Show in Finder and Copy Path (relative
   paths are taken from the terminal's folder, then the thread's), on a link Open Link and Copy Link. A link Claude
   writes behind words (`[the plan](docs/PLAN.md)`) works like the path or address itself.
-- **⌘-click** a web link to open it, or a file to show it in Finder (Markdown opens in Undercut, see below).
+- **Click** what Claude shows as a link; any other address or path takes **⌘-click**. Markdown opens in Undercut (see below),
+  other text in VS Code when it is installed, at the line the path names; the rest is shown in Finder. Paths are looked for
+  in the thread's folder and in the one Claude works in now.
+- **⌥⇧←** and **⌥⇧→** select words of the line you are typing. Delete removes them all, and typing replaces them.
+- **`</>`** above a thread opens its folder in VS Code.
 - **Meters** in a thread's header: `ctx` (this session's context window), `5h` and `7d` (your account's rate limits,
   the highest figure any session reported for the current window; hover for when they reset). Claude Code sends them
   through its statusline; Undercut relays them and still runs your own statusline, so nothing changes in the terminal.
@@ -187,7 +191,7 @@ ccx thread handoff <thread> --to codex # another agent continues; shows the text
   - **Servers**: the ports its terminals listen on, with the command when it runs in a drawer terminal. Click one to open
     it in the browser, right-click for **Copy URL**;
   - **Agents**: the running ones with their time, the finished ones under **Previous agents**.
-- **Markdown files:** click a `.md` path in a chat, or ⌘-click it in a terminal (`docs/PLAN.md`, `~/notes/todo.md:12`) to read it in a card
+- **Markdown files:** click a `.md` path in a chat or a terminal (`docs/PLAN.md`, `~/notes/todo.md:12`) to read it in a card
   over the right of the terminal; the terminal keeps its size and the keyboard. Click the terminal and it comes to the
   front, leaving a handle at the edge that brings the card back. The file also gets its own tab:
   **Open as Tab** (or its tab) shows it full size. It follows the file as it changes, so a plan Claude is writing

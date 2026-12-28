@@ -83,6 +83,7 @@
 //   let viewAgentRequest = try? JSONDecoder().decode(ViewAgentRequest.self, from: jsonData)
 //   let setModelRequest = try? JSONDecoder().decode(SetModelRequest.self, from: jsonData)
 //   let setModelResponse = try? JSONDecoder().decode(SetModelResponse.self, from: jsonData)
+//   let threadFolderResponse = try? JSONDecoder().decode(ThreadFolderResponse.self, from: jsonData)
 //   let threadChangesResponse = try? JSONDecoder().decode(ThreadChangesResponse.self, from: jsonData)
 //   let threadChanges = try? JSONDecoder().decode(ThreadChanges.self, from: jsonData)
 //   let changeCount = try? JSONDecoder().decode(ChangeCount.self, from: jsonData)
@@ -4488,6 +4489,25 @@ public struct SetModelResponse: Codable {
     public init(applied: Bool, confirm: String?) {
         self.applied = applied
         self.confirm = confirm
+    }
+}
+
+/// GET /v1/threads/:id/folder (capability `thread.folder`).
+// MARK: - ThreadFolderResponse
+public struct ThreadFolderResponse: Codable {
+    /// Where the program in the thread's terminal works now: Claude can have moved on from the
+    /// folder it was started in. Absent: nothing runs.
+    public let folder: String?
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case folder = "folder"
+        case threadID = "threadId"
+    }
+
+    public init(folder: String?, threadID: String) {
+        self.folder = folder
+        self.threadID = threadID
     }
 }
 

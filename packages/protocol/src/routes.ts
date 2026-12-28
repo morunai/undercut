@@ -69,6 +69,7 @@ import type {
   TerminalResponse,
   ThreadChangesResponse,
   ThreadDeletePreview,
+  ThreadFolderResponse,
   TranscriptPage,
   UpdateGroupRequest,
   UpdateProjectRequest,
@@ -408,6 +409,8 @@ export const ROUTES = {
   threadDeletePreview: { method: "GET", path: "/v1/threads/:id/delete-preview" },
   /** Files the work in the thread's folder changed, against the default branch and uncommitted (read-only git). */
   threadChanges: { method: "GET", path: "/v1/threads/:id/changes" },
+  /** The folder the program in the thread's terminal works in now. */
+  threadFolder: { method: "GET", path: "/v1/threads/:id/folder" },
   /** Query: TRANSCRIPT_PARAMS. */
   transcript: { method: "GET", path: "/v1/threads/:id/transcript" },
   media: { method: "GET", path: "/v1/threads/:id/media" },
@@ -521,6 +524,7 @@ export interface RouteBodies {
   moveWorktree: { request: MoveWorktreeRequest | undefined; response: MoveWorktreeResponse };
   threadDeletePreview: { request: undefined; response: ThreadDeletePreview };
   threadChanges: { request: undefined; response: ThreadChangesResponse };
+  threadFolder: { request: undefined; response: ThreadFolderResponse };
   transcript: { request: undefined; response: TranscriptPage };
   media: { request: undefined; response: undefined };
   history: { request: undefined; response: HistorySearchResponse };
