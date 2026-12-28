@@ -150,6 +150,8 @@ final class GroupsUITests: XCTestCase {
         screenshot(app, "groups-7-move-to-group")
         target.tap()
         let auth = app.element("group.toggle.Auth renew")
+        // The row was near the bottom: holding it can have scrolled the first group away.
+        if !auth.waitForExistence(timeout: 2) { app.swipeDown() }
         wait(for: auth, "label == %@", "Auth renew, 5 threads", timeout: 5)
         wait(for: app.element("group.toggle.Sprint 47"), "label == %@", "Sprint 47, 2 threads", timeout: 5)
     }

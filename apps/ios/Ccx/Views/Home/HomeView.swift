@@ -57,6 +57,12 @@ struct HomeView: View {
             .listSectionSpacing(0)
             .environment(\.defaultMinListRowHeight, 0)
             .scrollContentBackground(.hidden)
+            .background(alignment: .top) {
+                let c = counts
+                EmberGlow(state: store.isOffline ? .calm : c.input > 0 ? .waiting : c.working > 0 ? .working : .calm, edge: .top)
+                    .frame(height: 460)
+                    .ignoresSafeArea()
+            }
             .background(Color.ccxSurfaceBase)
             .overlay { empty }
             .safeAreaBar(edge: .top, spacing: 0) {
@@ -69,7 +75,8 @@ struct HomeView: View {
             }
             // With several Macs: whose threads these are.
             .navigationTitle(model.macs.count > 1 ? model.endpoint?.name ?? Brand.name : Brand.name)
-            .toolbarTitleDisplayMode(.inlineLarge)
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
             .searchable(text: $query, prompt: project.map { "Search \($0.name)" } ?? "Search threads")
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -91,6 +98,11 @@ struct HomeView: View {
 
     // MARK: The list
 
+    /// Of what is shown: all projects, or the picked one.
+    private var counts: ThreadSections.Counts {
+        ThreadSections.counts(project.map { store.state.threads(inProject: $0.id) } ?? store.state.threads)
+    }
+
     private var list: some View {
         let project = project
         let names = project == nil ? Dictionary(store.state.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a }) : [:]
@@ -100,6 +112,9 @@ struct HomeView: View {
         let places = project == nil ? HomeFeed.sections(threads, filter: filter).map { [$0.id] + $0.threads.map(\.id) } : []
         return List {
             RecoveryBanner()
+            if !narrowed, !threads.isEmpty {
+                HomeHeadline(counts: counts, isShort: project != nil).homeRow(top: CCXSpace.s12)
+            }
             if let project {
                 projectSections(project, threads)
             } else {
@@ -115,16 +130,18 @@ struct HomeView: View {
         ForEach(sections) { section in
             let collapsed = !narrowed && section.kind != .waiting && router.folded.contains(section.id)
             Section {
-                FoldHeader(title: section.title, count: section.threads.count, collapsed: collapsed,
+                FoldHeader(title: section.title, count: section.threads.count,
+                           // The headline has just said how many.
+                           showsCount: narrowed || section.kind != .waiting, collapsed: collapsed,
                            color: section.kind == .waiting ? .ccxTextPrimary : .ccxTextSecondary,
                            countColor: section.kind == .waiting ? CCXStatus.needsInput.dot : .ccxTextTertiary,
                            identifier: "section.\(section.id)",
                            toggle: section.kind == .waiting || narrowed ? nil : { toggleFold(section.id) })
-                    .homeRow(top: CCXSpace.s8)
+                    .homeRow(top: CCXSpace.s10)
                 if !collapsed {
                     ForEach(section.threads) { t in
                         if section.kind == .waiting {
-                            threadRow(t, showsProject: true, panel: PanelEdge(first: t.id == section.threads.first?.id, last: t.id == section.threads.last?.id))
+                            threadRow(t, showsProject: true, card: true)
                         } else {
                             threadRow(t, showsProject: true)
                         }
@@ -217,11 +234,11 @@ struct HomeView: View {
         }
     }
 
-    private func threadRow(_ thread: CcxThread, depth: Int = 0, preview: Bool = false, showsProject: Bool = false, panel: PanelEdge? = nil) -> some View {
+    private func threadRow(_ thread: CcxThread, depth: Int = 0, preview: Bool = false, showsProject: Bool = false, card: Bool = false) -> some View {
         NavigationLink(value: Route.thread(thread.id)) {
             ThreadRow(id: thread.id, isFork: depth > 0, showsProject: showsProject)
         }
-        .homeRow(leading: CGFloat(depth) * Metrics.treeIndent, panel: panel)
+        .homeRow(leading: CGFloat(depth) * Metrics.treeIndent, card: card)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("Delete", systemImage: "trash") { deleting = .thread(id: thread.id, title: thread.title) }
                 .tint(Color.ccxActionDestructiveBg)
@@ -294,6 +311,15 @@ struct HomeView: View {
     }
 
     @ToolbarContentBuilder private var bars: some ToolbarContent {
+        // Small: the headline is what the screen says.
+        ToolbarItem(placement: .topBarLeading) {
+            Text(model.macs.count > 1 ? model.endpoint?.name ?? Brand.name : Brand.name)
+                .font(.headline.width(.expanded))
+                .foregroundStyle(Color.ccxTextPrimary)
+                .fixedSize()
+                .padding(.leading, CCXSpace.s4)
+        }
+        .sharedBackgroundVisibility(.hidden)
         ToolbarItem(placement: .topBarTrailing) { UsageButton { showsUsage = true } }
         ToolbarItem(placement: .topBarTrailing) { ConnectionPill() }
         ToolbarItem(placement: .bottomBar) {
@@ -455,38 +481,16 @@ private struct NewThreadFlow: View {
 
 private extension View {
     /// A row on the page itself: no card, no separator.
-    func homeRow(top: CGFloat = 0, leading: CGFloat = 0, panel: PanelEdge? = nil) -> some View {
-        let side = panel == nil ? CCXSpace.s16 : CCXSpace.s24
-        return listRowBackground(PanelBackground(edge: panel))
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: top, leading: side + leading, bottom: 0, trailing: side))
-    }
-}
-
-/// Where a row is on the raised panel of the threads that wait.
-private struct PanelEdge {
-    var first: Bool
-    var last: Bool
-}
-
-private struct PanelBackground: View {
-    let edge: PanelEdge?
-
-    var body: some View {
-        if let edge {
-            let top: CGFloat = edge.first ? 20 : 0, bottom: CGFloat = edge.last ? 20 : 0
-            UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top,
-                                   style: .continuous)
-                .fill(Color.ccxSurfacePanel)
-                .overlay(alignment: .bottom) {
-                    if !edge.last {
-                        Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
-                            .padding(.leading, CCXSpace.s12 + Metrics.threadIcon + CCXSpace.s12)
-                    }
+    func homeRow(top: CGFloat = 0, leading: CGFloat = 0, card: Bool = false) -> some View {
+        let side = card ? CCXSpace.s12 + CCXSpace.s16 : CCXSpace.s16, room = card ? CCXSpace.s4 : 0
+        return listRowBackground(Group {
+                if card {
+                    WaitingCard(radius: 24, fill: .ccxSurfacePanel).padding(.horizontal, CCXSpace.s12).padding(.vertical, CCXSpace.s4)
+                } else {
+                    Color.clear
                 }
-                .padding(.horizontal, CCXSpace.s12)
-        } else {
-            Color.clear
-        }
+            })
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: top + room, leading: side + leading, bottom: room, trailing: side))
     }
 }

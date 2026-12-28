@@ -97,7 +97,10 @@ final class HomeUITests: XCTestCase {
         XCTAssertTrue(edit.label.contains("acme-ws · wants Edit"), edit.label)
         XCTAssertTrue(trust.label.contains("storefront · trust this folder"), trust.label)
         XCTAssertLessThan(waiting.frame.minY, edit.frame.minY)
-        XCTAssertLessThan(edit.frame.minY, working.frame.minY)
+        // The cards of what waits can fill the screen.
+        for _ in 0..<3 where !working.exists { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(working.exists)
+        if edit.exists { XCTAssertLessThan(edit.frame.minY, working.frame.minY) }
         app.swipeUp()
         screenshot(app, "home-2-scrolled")
         let done = app.element("section.done")

@@ -53,7 +53,7 @@ struct GroupHeader: View {
         HStack(spacing: CCXSpace.s8) {
             Circle().fill(group.color.swatch).frame(width: 8, height: 8)
             Text(group.name)
-                .font(.subheadline.weight(.semibold))
+                .font(.footnote.weight(.semibold).width(.expanded))
                 .foregroundStyle(Color.ccxTextSecondary)
                 .lineLimit(1)
             Text("\(section.count)")
@@ -162,6 +162,7 @@ struct UngroupedHeader: View {
 struct FoldHeader: View {
     let title: String
     let count: Int
+    var showsCount = true
     let collapsed: Bool
     var color: Color = .ccxTextSecondary
     var countColor: Color = .ccxTextTertiary
@@ -189,11 +190,13 @@ struct FoldHeader: View {
     private var label: some View {
         HStack(spacing: CCXSpace.s8) {
             Text(title)
-                .font(.subheadline.weight(.semibold))
+                .font(.footnote.weight(.semibold).width(.expanded))
                 .foregroundStyle(color)
-            Text("\(count)")
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(countColor)
+            if showsCount {
+                Text("\(count)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(countColor)
+            }
             if toggle != nil { FoldChevron(collapsed: collapsed) }
             Spacer(minLength: 0)
         }
