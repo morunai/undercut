@@ -159,6 +159,7 @@ extension AppModel {
 
     /// A link in the chat: Claude often names files by their path in the project.
     func openChatLink(_ link: URL, threadId: String) -> OpenURLAction.Result {
+        if openThreadLink(link) { return .handled }
         if LinkRule.opens(link) {
             guard let there = addressOnItsMac(link) else { return .systemAction }
             NSWorkspace.shared.open(there)

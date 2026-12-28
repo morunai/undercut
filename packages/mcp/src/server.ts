@@ -45,7 +45,8 @@ const INSTRUCTIONS = [
   "list_threads to see what else is running; use send_to_thread to give a thread that exists more work or an answer. When the user asks how their threads are doing, what is",
   "finished or what is stuck, call list_threads, then read_threads on the ones that matter, and answer",
   "from what they say. Threads of another agent (Claude, Codex) are listed, but only the user can read them",
-  "or hand one over.",
+  "or hand one over. When you name another thread to the user, write it as a Markdown link with its id,",
+  "[title](ccx://thread/<id>): a click goes there.",
 ].join(" ");
 
 const NOT_IN_CCX =
@@ -433,7 +434,8 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
         "List ccx threads with their status as a compact tree: Project → Thread, forks nested with ↳. Each line " +
         "shows title, [status] (working, needs input, idle, exited, dormant, done, failed), id, and status note if any; your own " +
         'thread is marked "← you". A thread of another agent than you shows only that it is there. Use it to find project names for spawn_thread or to check on forks you spawned. ' +
-        "Pass `project` (name or id) to show just one project.",
+        "Pass `project` (name or id) to show just one project. " +
+        "To the user, write a thread as [title](ccx://thread/<id>): a click goes there.",
       inputSchema: {
         project: z.string().min(1).max(200).optional().describe("Optional project name or id to filter by."),
       },

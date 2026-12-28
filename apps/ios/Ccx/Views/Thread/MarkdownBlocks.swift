@@ -366,10 +366,24 @@ enum MarkdownParser {
     }
 
     private static func showLinks(in s: inout AttributedString) {
-        for run in s.runs where run.link != nil {
+        for run in s.runs {
+            guard let link = run.link else { continue }
             s[run.range].foregroundColor = Color.ccxTextLink
-            s[run.range].underlineStyle = .single
+            if ThreadLink.id(link) != nil {
+                s[run.range].backgroundColor = Color.ccxTextLink.opacity(0.14)
+            } else {
+                s[run.range].underlineStyle = .single
+            }
         }
+    }
+}
+
+/// `ccx://thread/<id>`: how an agent names another thread, so that a click goes there.
+enum ThreadLink {
+    static func id(_ link: URL) -> String? {
+        guard link.scheme?.lowercased() == "ccx", link.host() == "thread" else { return nil }
+        let parts = link.pathComponents.filter { $0 != "/" }
+        return parts.count == 1 ? parts[0] : nil
     }
 }
 
