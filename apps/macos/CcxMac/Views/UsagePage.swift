@@ -16,9 +16,16 @@ struct UsagePage: View {
     @State private var stats = UsageStats()
     @State private var refreshes = 0
 
+    /// Most of the window it is over, as large as that is.
+    static func size(in window: CGSize?) -> CGSize {
+        let window = window ?? CGSize(width: 1280, height: 820)
+        return CGSize(width: max(780, (window.width * 0.88).rounded()), height: max(460, (window.height * 0.9).rounded()))
+    }
+
     private struct Asked: Equatable { var range: UsageStats.Range, agent: String?, refreshes: Int }
 
     var body: some View {
+        let size = Self.size(in: model.window?.frame.size)
         VStack(spacing: 0) {
             header
             Divider()
@@ -38,7 +45,7 @@ struct UsagePage: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .frame(minWidth: 780, idealWidth: 1040, maxWidth: 1040, minHeight: 460, idealHeight: 740, maxHeight: 820)
+        .frame(width: size.width, height: size.height)
         .background(Color.ccxSurfaceBase)
         .preferredColorScheme(.dark)
         .task(id: Asked(range: range, agent: agent, refreshes: refreshes)) {
@@ -52,7 +59,7 @@ struct UsagePage: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Text("Usage").font(.system(size: 14, weight: .semibold)).foregroundStyle(Chrome.textPrimary).accessibilityAddTraits(.isHeader)
+            Text("Usage").font(.system(size: 14, weight: .semibold)).foregroundStyle(Chrome.textPrimary).fixedSize().accessibilityAddTraits(.isHeader)
             Picker("Agent", selection: $agent) {
                 Text("All agents").tag(String?.none)
                 ForEach([CodingAgent.claude, CodingAgent.codex], id: \.self) { Text(CodingAgent.product($0)).tag(String?.some($0)) }
@@ -60,11 +67,9 @@ struct UsagePage: View {
             .labelsHidden().fixedSize()
             Spacer(minLength: 8)
             if tab != .limits {
-                Picker("Range", selection: $range) { ForEach(UsageStats.Range.allCases) { Text($0.label).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                UsageSegments(name: "Range", choices: UsageStats.Range.allCases, selection: $range) { $0.label }
             }
-            Picker("Show", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            UsageSegments(name: "Show", choices: Tab.allCases, selection: $tab) { $0.rawValue }
             BarButton(symbol: "arrow.clockwise", help: "Refresh") { refreshes += 1 }
                 .disabled(tab == .limits ? stats.isAskingLimits : stats.isLoading)
             BarButton(symbol: "xmark", help: "Close") { model.usageOpen = false }.keyboardShortcut(.cancelAction)
@@ -78,6 +83,35 @@ private enum UsageLook {
 
     static func heading(_ text: String) -> some View {
         Text(text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary).accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A segmented control in grey: the system's fills the chosen one with the accent colour, three times on one page.
+private struct UsageSegments<Choice: Hashable>: View {
+    let name: String
+    let choices: [Choice]
+    @Binding var selection: Choice
+    let label: (Choice) -> String
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(choices, id: \.self) { choice in
+                let isOn = choice == selection
+                Button { selection = choice } label: {
+                    Text(label(choice)).font(.system(size: 12, weight: isOn ? .medium : .regular))
+                        .foregroundStyle(isOn ? Chrome.textPrimary : Chrome.textSecondary)
+                        .padding(.horizontal, 10).frame(height: 22)
+                        .background(isOn ? Color.white.opacity(0.18) : .clear, in: .rect(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(Color.white.opacity(0.08), in: .rect(cornerRadius: 7))
+        .fixedSize()
+        .accessibilityElement(children: .contain).accessibilityLabel(name)
     }
 }
 
@@ -324,10 +358,7 @@ private struct UsageBreakdown: View {
             HStack {
                 UsageLook.heading("Breakdown")
                 Spacer()
-                Picker("Breakdown by", selection: $by) {
-                    ForEach(By.allCases) { Text($0 == .day && summary.bucket == "hour" ? "Hour" : $0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                UsageSegments(name: "Breakdown by", choices: By.allCases, selection: $by) { $0 == .day && summary.bucket == "hour" ? "Hour" : $0.rawValue }
             }
             VStack(spacing: 0) {
                 line(Text("#"), Text(by.rawValue), "Cost", "Share", "Tokens").foregroundStyle(Chrome.textSecondary).padding(.vertical, 7)

@@ -31,6 +31,11 @@ final class UsagePageTests: XCTestCase {
             total: UsageAmount(cost: 2_188.2, tokens: 4_160_000_000), unpriced: unpriced)
     }
 
+    private func makeModel(defaults: UserDefaults? = nil, api: FakeAPI = FakeAPI()) -> AppModel {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        return AppModel(config: config, api: api, defaults: defaults ?? scratchDefaults())
+    }
+
     private func accounts(_ now: Date) -> [UsageAccount] {
         let at = { (hours: Double) in Int((now.timeIntervalSince1970 + hours * 3600) * 1000) }
         return [
@@ -60,6 +65,11 @@ final class UsagePageTests: XCTestCase {
         XCTAssertEqual(spots.count, 20, "every day for every agent")
         XCTAssertEqual(spots.filter { $0.agent == "claude" }.map(\.value)[3], 0)
         XCTAssertEqual(spots.reduce(0) { $0 + $1.value }, s.series.reduce(0) { $0 + $1.cost }, accuracy: 0.01)
+    }
+
+    func testItTakesMostOfTheWindow() {
+        XCTAssertEqual(UsagePage.size(in: CGSize(width: 1746, height: 1130)), CGSize(width: 1536, height: 1017))
+        XCTAssertEqual(UsagePage.size(in: CGSize(width: 700, height: 400)), CGSize(width: 780, height: 460))
     }
 
     func testTheEvenPaceOfALimit() throws {
@@ -92,6 +102,9 @@ final class UsagePageTests: XCTestCase {
         try await picture("usage-cost", UsageFigures(stats: stats, cost: true), height: 1000)
         try await picture("usage-tokens", UsageFigures(stats: stats, cost: false), height: 1000)
         try await picture("usage-limits", UsageLimitsList(stats: stats, place: "This Mac", now: now), height: 720)
+        api.healthResult = HealthInfo(version: "1", capabilities: ["usage"])
+        let model = makeModel(api: api)
+        try await picture("usage-page", UsagePage().environment(model), width: 1126, height: 738, pad: 0)
         try await picture("usage-details", UsageLimitDetails(account: accounts(now)[0], window: accounts(now)[0].windows[0], place: "This Mac", now: now), width: 300, height: 290, pad: 0)
     }
 
