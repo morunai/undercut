@@ -1,43 +1,57 @@
 import SwiftUI
 
-/// The focused thread at a glance: its folder and branch, what it changed, its servers, its agents. Each section shows
+/// The focused thread at a glance: its folder and branch, what it changed, its servers, its lineage. Each section shows
 /// only when it has something to say. An agent's transcript opens in Chat.
 struct InspectorView: View {
     @Environment(AppModel.self) private var model
+    @State private var height: CGFloat = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text("Info")
-                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16).frame(height: 40)
-            Divider().opacity(0.4)
-            if let t = model.activeThread {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        FolderSection(thread: t)
-                        ChangesSection(thread: t).id(t.id)
-                        PullRequestSection(pullRequests: model.store.state.pullRequests(t.id))
-                        ServersSection(thread: t).id(t.id)
-                        AgentsSection(thread: t)
-                    }
-                    .padding(.bottom, 8)
+        if let t = model.activeThread {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    FolderSection(thread: t)
+                    ChangesSection(thread: t).id(t.id)
+                    PullRequestSection(pullRequests: model.store.state.pullRequests(t.id))
+                    ServersSection(thread: t).id(t.id)
+                    LineageSection(thread: t).id(t.id)
                 }
-                .modifier(ChangesReader(thread: t))
-            } else {
-                Text("Open a thread to see its details.")
-                    .font(.system(size: 12)).foregroundStyle(Chrome.textTertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             }
+            .scrollBounceBehavior(.basedOnSize)
+            // As high as what it says, and no higher than the room it is given.
+            .frame(maxHeight: height)
+            .modifier(ChangesReader(thread: t))
+        } else {
+            Text("Open a thread to see its details.")
+                .font(.system(size: 12)).foregroundStyle(Chrome.textTertiary)
+                .frame(maxWidth: .infinity).padding(20)
         }
-        .background(Color.ccxSurfacePanel.opacity(0.6))
+    }
+}
+
+/// The panel as a card over the right of the selected tab: the terminal under it keeps its size.
+struct InfoCard: View {
+    static let width: CGFloat = 320
+
+    var body: some View {
+        InspectorView()
+            .background(Color.ccxSurfacePanel)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
+            .shadow(color: .black.opacity(0.4), radius: 20, x: -4, y: 8)
+            .frame(width: Self.width)
+            .padding(12)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Info Panel")
     }
 }
 
 // MARK: Parts
 
 /// A group of rows with a hairline above it.
-private struct InfoSection<Content: View>: View {
+struct InfoSection<Content: View>: View {
     var title: String?
     var note: String?
     var first = false
@@ -106,7 +120,7 @@ private struct PullRequestSection: View {
 }
 
 /// The hover (and selected) fill of a clickable row.
-private struct RowHighlight: ViewModifier {
+struct RowHighlight: ViewModifier {
     var selected = false
     @State private var hover = false
     @Environment(\.isEnabled) private var isEnabled
@@ -166,7 +180,7 @@ private struct FoldRow: View {
     }
 }
 
-private struct FoldChevron: View {
+struct FoldChevron: View {
     var open: Bool
 
     var body: some View {
@@ -401,95 +415,5 @@ private struct ServerRow: View {
             Button("Open in Browser") { model.openPort(server.port) }
             Button("Copy URL") { copy("http://\(address)") }
         }
-    }
-}
-
-// MARK: Agents
-
-private struct AgentsSection: View {
-    @Environment(AppModel.self) private var model
-    var thread: CcxThread
-    @State private var showsPrevious = false
-
-    var body: some View {
-        let selected = model.chatAgent(for: thread)
-        let agents = model.store.state.agents(forThread: thread.id).sorted { $0.startedAt > $1.startedAt }
-        let live = agents.filter(\.isLive), previous = agents.filter { !$0.isLive }
-        InfoSection(title: "Agents", note: live.isEmpty ? nil : "\(live.count) running") {
-            AgentRow(title: "Main", subtitle: thread.status.label, symbol: "sparkle",
-                     status: nil, threadStatus: thread.status, selected: model.showsChat(thread) && selected == nil) {
-                model.showChat(thread)
-            }
-            .disabled(!thread.canShowChat)
-            ForEach(live, id: \.id) { a in
-                // Seconds count only while someone can see them.
-                if model.agentsPanelOpen {
-                    TimelineView(.aligned(every: 1)) { ctx in row(a, selected: selected?.id == a.id, now: ctx.date) }
-                } else {
-                    row(a, selected: selected?.id == a.id, now: .now)
-                }
-            }
-            if !previous.isEmpty {
-                let failed = previous.count { $0.status == .failed }
-                FoldRow(title: "Previous agents", note: "\(previous.count)" + (failed > 0 ? " · \(failed) failed" : ""),
-                        open: showsPrevious) { showsPrevious.toggle() }
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    // Folded, the one shown in Chat stays in sight.
-                    ForEach(showsPrevious ? previous : previous.filter { $0.id == selected?.id }, id: \.id) { a in
-                        row(a, selected: selected?.id == a.id, now: .now)
-                    }
-                }
-            }
-        }
-    }
-
-    private func row(_ a: Agent, selected: Bool, now: Date) -> some View {
-        AgentRow(title: a.label, subtitle: subtitle(a, now: now), symbol: a.kind == .shell ? "apple.terminal" : "diamond",
-                 status: a.status, threadStatus: nil, selected: selected) {
-            model.showChat(thread, agent: a)
-        }
-        .disabled(!thread.canShowChat || a.kind != .subagent)
-    }
-
-    private func subtitle(_ a: Agent, now: Date) -> String {
-        let start = a.startedDate
-        if a.isLive { return "\(a.status.label) · \(Format.elapsed(now.timeIntervalSince(start)))" }
-        let end = a.endedDate ?? start
-        return "\(a.status.label) · took \(Format.duration(end.timeIntervalSince(start)))"
-    }
-}
-
-private struct AgentRow: View {
-    var title: String
-    var subtitle: String
-    var symbol: String
-    var status: AgentStatus?
-    var threadStatus: ThreadStatus?
-    var selected: Bool
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(Chrome.textSecondary).frame(width: 16)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Chrome.textPrimary).lineLimit(1)
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).lineLimit(1).monospacedDigit()
-                }
-                Spacer(minLength: 4)
-                if let status {
-                    Circle().fill(status.ccxStatus.dot).frame(width: 6, height: 6)
-                } else if let threadStatus {
-                    StatusDot(status: threadStatus, size: 6)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .modifier(RowHighlight(selected: selected))
-        }
-        .buttonStyle(.plain)
-        .help(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

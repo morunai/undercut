@@ -54,10 +54,11 @@ enum Make {
         endedAt: Int? = nil, agentId: String? = nil, agentType: String? = nil, exitCode: Int? = nil
     ) -> Agent {
         Agent(
-            agentID: agentId, agentType: agentType, backgroundTaskID: kind == .shell ? "b\(id.suffix(8))" : nil,
+            agentID: agentId, agentType: agentType, backgroundTaskID: kind == .shell ? "b\(id.suffix(8))" : nil, doing: nil,
             endedAt: endedAt, exitCode: exitCode, id: id, kind: kind, label: label, outputPath: nil, parentAgentID: nil,
             sessionID: "ses_\(thread)", startedAt: startedAt, status: status, summary: nil, threadID: thread,
-            transcriptPath: agentId.map { "~/.claude/projects/undercut/subagents/agent-\($0).jsonl" }, turnEndedAt: nil
+            transcriptPath: agentId.map { "~/.claude/projects/undercut/subagents/agent-\($0).jsonl" }, turnEndedAt: nil,
+            workflow: nil
         )
     }
 

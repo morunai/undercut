@@ -494,10 +494,10 @@ final class ChromeTests: XCTestCase {
         let m = busyModel()
         for (id, thread, kind, label) in [("a1", "w2", "subagent", "Read the old importer"), ("a2", "w2", "subagent", "Write fixtures"),
                                           ("s1", "w2", "shell", "pnpm dev"), ("s2", "w1", "shell", "pnpm dev --port 5174")] {
-            m.store.apply(.agentUpserted(Agent(agentID: id, agentType: nil, backgroundTaskID: nil, endedAt: nil, exitCode: nil,
+            m.store.apply(.agentUpserted(Agent(agentID: id, agentType: nil, backgroundTaskID: nil, doing: nil, endedAt: nil, exitCode: nil,
                                                id: id, kind: kind == "shell" ? .shell : .subagent, label: label, outputPath: nil,
                                                parentAgentID: nil, sessionID: "ses_\(thread)", startedAt: Date().epochMs - 60_000, status: .running,
-                                               summary: nil, threadID: thread, transcriptPath: nil, turnEndedAt: nil)))
+                                               summary: nil, threadID: thread, transcriptPath: nil, turnEndedAt: nil, workflow: nil)))
         }
         try await render("sidebar-284", SidebarView(), m, 284, 560)
         XCTAssertFalse(m.compactBackground, "a line of its own out of the box")

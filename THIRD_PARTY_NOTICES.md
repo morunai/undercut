@@ -4,7 +4,8 @@
 
 The terminal colours of the iPhone app (`color.terminal.ansi` in `packages/design/tokens.json`) come from
 [T3 Code](https://github.com/pingdotgg/t3code). The usage page (`apps/macos/CcxMac/Views/UsagePage.swift`) is laid out after its
-usage page, and `apps/daemon/src/usage/records.ts` follows its rules for counting tokens. Used under this license:
+usage page, and `apps/daemon/src/usage/records.ts` follows its rules for counting tokens. The Info Panel's list of agents
+(`apps/macos/CcxMac/Views/LineageViews.swift`) is laid out after its Lineage list. Used under this license:
 
 ```
 MIT License

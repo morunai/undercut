@@ -182,7 +182,8 @@ ccx thread handoff <thread> --to codex # another agent continues; shows the text
   Questions and permissions are answered above the chat, or in the terminal. Each thread remembers its view. In the **Info Panel** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).
-- **Info Panel** (⌘B, or the button at the right of the tab bar) shows the thread in front at a glance. A part with
+- **Info Panel** (⌘B, or the button at the right of the tab bar) shows the thread in front at a glance, in a card
+  over the right of it: the terminal keeps its size. A part with
   nothing to say is not shown:
   - its folder (**Copy Path**, **Reveal in Finder**) and branch;
   - **Changes**: how many files and lines its work changed since the branch left the default branch, committed or not, and
@@ -190,7 +191,9 @@ ccx thread handoff <thread> --to codex # another agent continues; shows the text
     numbers are read again when a turn ends and when you open the list, not while Claude works;
   - **Servers**: the ports its terminals listen on, with the command when it runs in a drawer terminal. Click one to open
     it in the browser, right-click for **Copy URL**;
-  - **Agents**: the running ones with their time, the finished ones under **Previous agents**.
+  - **Lineage**: what works under the thread, and for how long. Agents with what they are doing, a workflow as one row with
+    its phases (`Check 1/2`), and the threads below this one. What has ended is under **Previous**. Click an agent for its
+    chat, a thread to go there.
 - **Markdown files:** click a `.md` path in a chat or a terminal (`docs/PLAN.md`, `~/notes/todo.md:12`) to read it in a card
   over the right of the terminal; the terminal keeps its size and the keyboard. Click the terminal and it comes to the
   front, leaving a handle at the edge that brings the card back. The file also gets its own tab:
@@ -286,7 +289,9 @@ When Claude names another thread it writes a link to it (`[any words](ccx://thre
 
 ### Let one thread run the others
 
-Ask Claude in one thread to hand work to another ("give the totals to the invoice thread"), or to start new ones. When
+Claude splits up work with its own agents and workflows; you see them under its thread. For work in threads, ask for it:
+"give the totals to the invoice thread", "start a new thread for this". A thread that Claude starts is shown under the one that
+asked, unless you want it on its own or it is in another project. When
 the threads it asked have stopped, their last messages arrive in the asking one by themselves, so Claude can check them,
 answer or ask you.
 
@@ -294,6 +299,10 @@ answer or ask you.
 - A permission or a question on screen stays yours: a message is refused until you have answered.
 - However many threads were asked, one message comes, when none of them works any more. Ten minutes after the first one
   stopped it comes without the rest: it names the threads that still work, and their reports follow later.
+- The message is short: how each thread ended. Claude reads the rest itself when it needs it. What it has read already is not
+  reported again.
+- While there is unsent text in the asking thread's terminal, the message waits, so it never lands in what you type. Send or
+  clear the text and it comes.
 - A thread that waits for you does not hold up the others. The message names it, and its own report comes when it stops.
 - Ask "how are my threads doing?" at any time: Claude reads the threads and answers, and sends them nothing.
 - A report comes once per request, also after the daemon restarted. It waits while the asking thread is not running, for

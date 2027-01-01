@@ -1,7 +1,7 @@
 import QuickLook
 import SwiftUI
 
-/// The main window: translucent sidebar, tab bar in the title-bar row, the selected tab, optional inspector.
+/// The main window: translucent sidebar, tab bar in the title-bar row, the selected tab, and the Info Panel over it.
 struct MainView: View {
     @Environment(AppModel.self) private var model
     @State private var sidebarWidth: CGFloat = 284
@@ -27,13 +27,13 @@ struct MainView: View {
                     TabBarView()
                     WindowNotices()
                     DetailBody()
+                        .overlay(alignment: .topTrailing) {
+                            if model.agentsPanelOpen { InfoCard().transition(.move(edge: .trailing).combined(with: .opacity)) }
+                        }
+                        .animation(.snappy(duration: 0.22), value: model.agentsPanelOpen)
+                        .clipped()
                 }
                 .background(Color.ccxSurfaceBase)
-                .ignoresSafeArea(.container, edges: .top)
-                .inspector(isPresented: $model.agentsPanelOpen) {
-                    InspectorView()
-                        .inspectorColumnWidth(min: 260, ideal: 320, max: 480)
-                }
                 .ignoresSafeArea(.container, edges: .top)
             }
             .ignoresSafeArea(.container, edges: .top)

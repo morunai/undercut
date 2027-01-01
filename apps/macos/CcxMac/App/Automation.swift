@@ -169,10 +169,10 @@ enum Automation {
             let session = thread.activeSessionID ?? "demo"
             let agentId = parts.count > 2 ? parts[2] : nil
             if let agentId {
-                let agent = Agent(agentID: agentId, agentType: nil, backgroundTaskID: nil, endedAt: nil, exitCode: nil,
+                let agent = Agent(agentID: agentId, agentType: nil, backgroundTaskID: nil, doing: nil, endedAt: nil, exitCode: nil,
                                   id: "tool-\(agentId)", kind: .subagent, label: "Review payment retries", outputPath: nil,
                                   parentAgentID: nil, sessionID: session, startedAt: Date().epochMs, status: .running,
-                                  summary: nil, threadID: thread.id, transcriptPath: nil, turnEndedAt: nil)
+                                  summary: nil, threadID: thread.id, transcriptPath: nil, turnEndedAt: nil, workflow: nil)
                 model.store.apply(.agentUpserted(agent))
             }
             let turn = UUID().uuidString
@@ -316,10 +316,10 @@ enum Automation {
             guard model.config.isIsolated, parts.count > 2, let thread = model.store.thread(parts[1]) else { return }
             for (i, label) in parts[2].split(separator: "|").enumerated() {
                 model.store.apply(.agentUpserted(Agent(
-                    agentID: "demo\(i)", agentType: nil, backgroundTaskID: nil, endedAt: nil, exitCode: nil, id: "tool-demo\(i)",
+                    agentID: "demo\(i)", agentType: nil, backgroundTaskID: nil, doing: nil, endedAt: nil, exitCode: nil, id: "tool-demo\(i)",
                     kind: .subagent, label: String(label), outputPath: nil, parentAgentID: nil,
                     sessionID: thread.activeSessionID ?? "demo", startedAt: Date().epochMs - (240 - i * 25) * 1000, status: .running,
-                    summary: nil, threadID: thread.id, transcriptPath: nil, turnEndedAt: nil)))
+                    summary: nil, threadID: thread.id, transcriptPath: nil, turnEndedAt: nil, workflow: nil)))
             }
         case "toggle-lanes": if parts.count > 1 { model.toggleLanes(parts[1]) }
         case "show-worktree":

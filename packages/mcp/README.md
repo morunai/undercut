@@ -14,7 +14,7 @@ It is spawned by `claude` and talks to the ccx daemon over HTTP. It holds no sta
 | `set_status_note` | `note` (≤ 80 chars, `""` clears)                                               | `PATCH /v1/threads/$CCX_THREAD_ID {statusNote}`                                                  |
 | `set_icon`        | `icon` (a kind of work, `THREAD_ICON_KINDS`)                                   | `PATCH /v1/threads/$CCX_THREAD_ID {icon}`; an icon the user picked stays                         |
 | `spawn_fork`      | `name` (1–80), `prompt?`                                                       | `POST /v1/threads/$CCX_THREAD_ID/fork {title, prompt?}`                                          |
-| `spawn_thread`    | `project?` (name, id or repo dir name; defaults to current), `title`, `prompt` | `GET /v1/state` → `POST /v1/threads` (`worktree: true` unless the project is a workspace)        |
+| `spawn_thread`    | `project?` (name, id or repo dir name; defaults to current), `title`, `prompt`, `top_level?` | `GET /v1/state` → `POST /v1/threads` (`worktree: true` unless the project is a workspace)        |
 | `send_to_thread`  | `thread` (id), `message`, `report_back?` (default true)                        | `GET /v1/state` → `POST /v1/threads/:id/prompt {text, reportBack?}`                              |
 | `list_threads`    | `project?`                                                                     | `GET /v1/state` → compact text tree                                                              |
 | `read_threads`    | `threads` (1–10 ids or titles), `messages?` (1–20, default 3)                  | `GET /v1/state` → `GET /v1/threads/:id/transcript` for each → the end of each conversation       |
@@ -23,7 +23,8 @@ It is spawned by `claude` and talks to the ccx daemon over HTTP. It holds no sta
 
 `spawn_thread`, `spawn_fork` with a prompt and `send_to_thread` take `report_back` (default true): its last
 message arrives in the calling thread, once. The reports of all threads it asked come together, in one message, when none
-of them works any more.
+of them works any more. A thread started with `spawn_thread` is nested under the calling one, unless `top_level` is true or it
+is in another project. The tools for threads are for when the user asks for a thread; Claude's own subagents do the rest.
 
 Request/response shapes: [API_CONTRACT.md](API_CONTRACT.md).
 
