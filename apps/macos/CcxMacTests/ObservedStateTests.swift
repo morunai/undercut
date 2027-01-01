@@ -186,6 +186,22 @@ final class ObservedStateTests: XCTestCase {
     }
 
     /// The working line's clock and token count move every second; the sidebar shows neither.
+    func testWhatAnAgentDoesDoesNotRebuildTheSidebar() {
+        let s = store()
+        func agent(_ doing: String?, _ status: String = "running") -> DaemonEvent {
+            .agentUpserted(Fixtures.decode(Agent.self, ["id": "g", "threadId": "a", "sessionId": "s", "kind": "subagent", "label": "Look",
+                                                        "startedAt": 1, "status": status, "doing": doing as Any?].compactMapValues { $0 }))
+        }
+        s.apply(agent(nil))
+        let builds = s.sidebarBuilds
+        s.apply(agent("Read a.swift"))
+        s.apply(agent("Edit a.swift"))
+        XCTAssertEqual(s.sidebarBuilds, builds)
+        XCTAssertEqual(s.state.agents(forThread: "a").first?.doing, "Edit a.swift")
+        s.apply(agent("Edit b.swift", "done"))
+        XCTAssertEqual(s.sidebarBuilds, builds + 1)
+    }
+
     func testActivityTicksDoNotRebuildTheSidebar() {
         let s = store()
         s.apply(.threadActivity(threadId: "a", activity: Fixtures.activity("a", elapsed: 1, tokens: 10)))

@@ -537,6 +537,13 @@ final class MacStore {
             // Its clock and token count move every second; the sidebar shows neither.
             let held = state.current.activities[id]
             refreshes = held?.state != next?.state || held?.verb != next?.verb || held?.startedAt != next?.startedAt
+        case .agentUpserted(let next):
+            // What a running agent does moves every other second, for each of them; neither the sidebar nor the inbox shows it.
+            if let held = state.current.agents.first(where: { $0.id == next.id }), held.doing != next.doing {
+                refreshes = held.status != next.status || held.label != next.label || held.startedAt != next.startedAt
+                    || held.endedAt != next.endedAt || held.turnEndedAt != next.turnEndedAt || held.threadID != next.threadID
+                    || held.agentID != next.agentID || held.parentAgentID != next.parentAgentID
+            }
         case .jobUpdated(let job):
             // Only removals this app follows (it started them); the follower polls as well.
             if let pid = job.projectID, let current = projectJobs[pid], current.id == job.id, job.updatedAt >= current.updatedAt {

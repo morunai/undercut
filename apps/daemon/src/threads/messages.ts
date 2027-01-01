@@ -45,7 +45,10 @@ export const START_MS = 90_000;
 export const REPORT_BY_MS = 10 * 60_000;
 /** An asker in the middle of a turn that asked just now is probably about to ask the next one. */
 export const ASKING_MS = 30_000;
+/** A report that cannot be handed over is tried again this soon, and after HELD_LONG_MS (a draft left there) less often. */
 const RETRY_MS = 3_000;
+export const HELD_LONG_MS = 60_000;
+export const RETRY_SLOW_MS = 20_000;
 const TICK_MS = 2_000;
 /** Characters of a last message: how it ended. The whole is a read_threads away. */
 const LAST_MAX = 600;
@@ -101,8 +104,8 @@ export class ThreadMessages {
   /** What the apps were told, by the thread that waits. */
   private readonly waits = new Map<string, Omit<ThreadWaits, "threadId">>();
   private readonly retryAt = new Map<string, number>();
-  /** Threads whose report could not be handed over yet. */
-  private readonly held = new Set<string>();
+  /** Threads whose report could not be handed over yet, and since when. */
+  private readonly held = new Map<string, number>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private unsubscribe: (() => void)[] = [];
   private ticking = false;
@@ -366,9 +369,10 @@ export class ThreadMessages {
       await this.deps.threads.sendPrompt(to, { text, whileWorking: "queue" }, { keepBox: true });
     } catch (err) {
       // The user is typing there, a dialog is open, or its claude is not in front: later.
-      this.retryAt.set(to, now + RETRY_MS);
-      if (this.held.has(to)) return;
-      this.held.add(to);
+      const since = this.held.get(to);
+      this.retryAt.set(to, now + (now - (since ?? now) < HELD_LONG_MS ? RETRY_MS : RETRY_SLOW_MS));
+      if (since !== undefined) return;
+      this.held.set(to, now);
       this.look();
       this.deps.log?.(`report to ${to} waits`, err);
       return;

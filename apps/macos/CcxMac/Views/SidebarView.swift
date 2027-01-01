@@ -31,8 +31,6 @@ struct SidebarView: View {
             SidebarFooter()
         }
         .background {
-            // The translucent sidebar of Finder, Notes or Xcode, darkened so the colours tuned for SB.background
-            // still read. AppKit makes it opaque by itself in an inactive window and with Reduce Transparency on.
             ZStack {
                 let settings = TerminalSettings.shared
                 if settings.look != .graphite {
@@ -41,6 +39,8 @@ struct SidebarView: View {
                     if settings.sidebarOpacity < 0.995 { DesktopBlur(radius: settings.blurRadius) }
                     Color(sbHex: settings.look.page(opacity: settings.sidebarOpacity) ?? 0).opacity(settings.sidebarOpacity)
                 } else {
+                    // The translucent sidebar of Finder, Notes or Xcode, darkened so the colours tuned for SB.background
+                    // still read. AppKit makes it opaque by itself in an inactive window and with Reduce Transparency on.
                     SidebarMaterial()
                     SB.background.opacity(SB.materialTint)
                 }

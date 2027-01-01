@@ -9,8 +9,10 @@ import { InMemoryEventBus } from "../events/bus";
 import { MemoryAuditLog } from "../permissions/audit";
 import {
   ASKING_MS,
+  HELD_LONG_MS,
   REPORT_BY_MS,
   REPORT_KEPT_MS,
+  RETRY_SLOW_MS,
   SETTLE_MS,
   START_MS,
   ThreadMessages,
@@ -48,6 +50,7 @@ function setup(limits: ThreadMessagesDeps["limits"] = {}) {
   const agents = new Set<string>();
   const sent: { to: string; req: PromptRequest; opts?: { keepBox?: boolean } }[] = [];
   const refuse = new Set<string>();
+  const tries: string[] = [];
   const bus = new InMemoryEventBus({ clock });
   const waits: ThreadWaits[] = [];
   bus.on("thread.waits", (e) => waits.push(e.payload));
@@ -60,6 +63,7 @@ function setup(limits: ThreadMessagesDeps["limits"] = {}) {
       bus,
       threads: {
         sendPrompt: async (to, req, opts) => {
+          tries.push(to);
           if (refuse.has(to)) throw new CcxError("conflict", "a dialog is open");
           sent.push({ to, req, ...(opts ? { opts } : {}) });
           return { ok: true, delivery: "submitted" };
@@ -92,7 +96,7 @@ function setup(limits: ThreadMessagesDeps["limits"] = {}) {
     clock.advance(SETTLE_MS);
     await m.tick();
   };
-  return { rows, clock, audit, bus, waits, agents, sent, refuse, make, status, remove, say, settle };
+  return { rows, clock, audit, bus, waits, agents, sent, refuse, tries, make, status, remove, say, settle };
 }
 
 const refusal = (p: Promise<unknown>) =>
@@ -420,6 +424,30 @@ describe("ThreadMessages", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.opts).toEqual({ keepBox: true });
     expect(m.list()).toEqual([]);
+    m.stop();
+  });
+
+  test("a report held for long is tried less often", async () => {
+    const { make, status, settle, say, refuse, clock, tries } = setup();
+    const m = make();
+    m.expect("lead", "a");
+    status("a", "working");
+    clock.advance(1);
+    say("a", "Done.");
+    status("a", "idle");
+    refuse.add("lead");
+    await settle(m);
+    const during = async (ms: number) => {
+      const before = tries.length;
+      for (let t = 0; t < ms; t += 1_000) {
+        clock.advance(1_000);
+        await m.tick();
+      }
+      return tries.length - before;
+    };
+    expect(await during(HELD_LONG_MS)).toBeGreaterThan(15);
+    await during(RETRY_SLOW_MS);
+    expect(await during(10 * RETRY_SLOW_MS)).toBe(10);
     m.stop();
   });
 
