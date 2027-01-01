@@ -2384,6 +2384,322 @@
         }
       }
     },
+    "UsageSummary": {
+      "title": "UsageSummary",
+      "description": "GET /v1/usage?range=24h|7d|30d|90d (capability `usage`; `refresh=true` also looks for new history now): what the agents on this Mac used, from the history they keep (`~/.claude/projects`, `~/.codex`), whatever app started them. Answers at once with what is counted so far; while `scanning`, ask again.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "range",
+        "from",
+        "to",
+        "bucket",
+        "scanning",
+        "sessions",
+        "total",
+        "tokens",
+        "costs",
+        "cacheSavings",
+        "agents",
+        "models",
+        "threads",
+        "series",
+        "unpriced"
+      ],
+      "properties": {
+        "range": {
+          "type": "string",
+          "description": "`24h`, `7d`, `30d`, `90d`."
+        },
+        "from": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "to": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "bucket": {
+          "type": "string",
+          "description": "`hour` or `day`, of `series`: hours for 24h, else days in the Mac's time zone."
+        },
+        "scanning": {
+          "type": "boolean",
+          "description": "History is being read; the figures still grow."
+        },
+        "progress": {
+          "type": "number",
+          "description": "0 to 1 while `scanning`, once it is known."
+        },
+        "scannedAt": {
+          "type": "integer",
+          "description": "When all history was last read. Absent: never yet."
+        },
+        "sessions": {
+          "type": "integer",
+          "description": "Conversations with usage in the range."
+        },
+        "total": {
+          "$ref": "#/$defs/UsageAmount"
+        },
+        "tokens": {
+          "$ref": "#/$defs/UsageKinds"
+        },
+        "costs": {
+          "$ref": "#/$defs/UsageKinds"
+        },
+        "cacheSavings": {
+          "type": "number",
+          "description": "What the cached input would have cost more as plain input, in US dollars."
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UsageAgent"
+          }
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UsageModel"
+          }
+        },
+        "threads": {
+          "type": "array",
+          "description": "Most used first. The sessions of no thread together, without `threadId`.",
+          "items": {
+            "$ref": "#/$defs/UsageThread"
+          }
+        },
+        "series": {
+          "type": "array",
+          "description": "Oldest first; only buckets with usage.",
+          "items": {
+            "$ref": "#/$defs/UsagePoint"
+          }
+        },
+        "unpriced": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Models without a known price: their tokens count, their cost is missing."
+        }
+      }
+    },
+    "UsageAmount": {
+      "title": "UsageAmount",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cost", "tokens"],
+      "properties": {
+        "cost": {
+          "type": "number",
+          "description": "US dollars at the API's list prices: an estimate, not what a plan costs. Without the models in `unpriced`."
+        },
+        "tokens": {
+          "type": "integer",
+          "description": "Input, cached input, cache writes and output together."
+        }
+      }
+    },
+    "UsageKinds": {
+      "title": "UsageKinds",
+      "description": "Tokens, or US dollars, by kind.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "cacheRead", "cacheWrite", "output"],
+      "properties": {
+        "input": {
+          "type": "number",
+          "description": "Not cached."
+        },
+        "cacheRead": {
+          "type": "number"
+        },
+        "cacheWrite": {
+          "type": "number"
+        },
+        "output": {
+          "type": "number"
+        }
+      }
+    },
+    "UsageAgent": {
+      "title": "UsageAgent",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent", "sessions", "cost", "tokens"],
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "`claude`, `codex`."
+        },
+        "sessions": {
+          "type": "integer"
+        },
+        "cost": {
+          "type": "number",
+          "description": "US dollars at the API's list prices: an estimate, not what a plan costs. Without the models in `unpriced`."
+        },
+        "tokens": {
+          "type": "integer",
+          "description": "Input, cached input, cache writes and output together."
+        }
+      }
+    },
+    "UsageModel": {
+      "title": "UsageModel",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent", "model", "cost", "tokens"],
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "`claude`, `codex`."
+        },
+        "model": {
+          "type": "string"
+        },
+        "cost": {
+          "type": "number",
+          "description": "US dollars at the API's list prices: an estimate, not what a plan costs. Without the models in `unpriced`."
+        },
+        "tokens": {
+          "type": "integer",
+          "description": "Input, cached input, cache writes and output together."
+        }
+      }
+    },
+    "UsageThread": {
+      "title": "UsageThread",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessions", "cost", "tokens"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "sessions": {
+          "type": "integer"
+        },
+        "cost": {
+          "type": "number",
+          "description": "US dollars at the API's list prices: an estimate, not what a plan costs. Without the models in `unpriced`."
+        },
+        "tokens": {
+          "type": "integer",
+          "description": "Input, cached input, cache writes and output together."
+        }
+      }
+    },
+    "UsagePoint": {
+      "title": "UsagePoint",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "agent", "cost", "tokens"],
+      "properties": {
+        "at": {
+          "type": "integer",
+          "description": "Start of the bucket, Unix epoch milliseconds."
+        },
+        "agent": {
+          "type": "string",
+          "description": "`claude`, `codex`."
+        },
+        "cost": {
+          "type": "number",
+          "description": "US dollars at the API's list prices: an estimate, not what a plan costs. Without the models in `unpriced`."
+        },
+        "tokens": {
+          "type": "integer",
+          "description": "Input, cached input, cache writes and output together."
+        }
+      }
+    },
+    "UsageLimits": {
+      "title": "UsageLimits",
+      "description": "GET /v1/usage/limits (capability `usage`; `refresh=true` asks the agents now instead of within the last minute): the limits of the accounts the agents on this Mac are signed in to, as the agents say themselves.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accounts"],
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UsageAccount"
+          }
+        }
+      }
+    },
+    "UsageAccount": {
+      "title": "UsageAccount",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent", "checkedAt", "windows"],
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "`claude`, `codex`."
+        },
+        "name": {
+          "type": "string",
+          "description": "Of another home of the agent beside its usual one (`~/.codex-work`: `work`)."
+        },
+        "checkedAt": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "plan": {
+          "type": "string",
+          "description": "As the agent names it, e.g. `max`, `plus`."
+        },
+        "email": {
+          "type": "string",
+          "description": "Only for apps on the Mac itself. Show it only when the user asks."
+        },
+        "problem": {
+          "type": "string",
+          "description": "Why there are no windows, in a sentence for the user."
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UsageWindow"
+          }
+        }
+      }
+    },
+    "UsageWindow": {
+      "title": "UsageWindow",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "usedPct"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string",
+          "description": "`Session`, `Weekly`, or the model it is for."
+        },
+        "usedPct": {
+          "type": "number",
+          "description": "0 to 100."
+        },
+        "resetsAt": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "lengthMs": {
+          "type": "integer",
+          "description": "How long the window is, for the even pace."
+        }
+      }
+    },
     "ClaudeLaunchSettings": {
       "title": "ClaudeLaunchSettings",
       "description": "GET/PUT /v1/settings/claude (capability `settings.claude`): how ccx starts Claude Code in its threads. `skipPermissions` and `skipLastChecks` are off by default, `offerBypass` is on. Changed on the Mac itself only, and used from the next start of a thread's claude on.",

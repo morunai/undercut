@@ -40,9 +40,10 @@ import { Handoffs, handoffArrived } from "./handoff/service";
 import { createHookIngestService, createStopExporter, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
 import { claudeConfigDir, ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
-import { defaultExec } from "./install/doctor";
+import { defaultExec, whichIn } from "./install/doctor";
 import { OutsideSessions } from "./install/outside";
 import { checkCodex, checkPrerequisites, MANAGED_SETTINGS, PrerequisiteCache } from "./install/prereqs";
+import { currentSource } from "./install/setup";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { JobService } from "./jobs/service";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
@@ -74,8 +75,10 @@ import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
 import { TitleMonitor } from "./threads/titles";
 import { WorktreeTracker } from "./threads/worktree-tracker";
 import { createTmuxServer } from "./tmux";
+import { CODEX_MARKERS, SESSION_MARKERS } from "./tmux/env";
 import { TmuxFeed } from "./tmux/feed";
 import { createTranscripts, type Transcripts } from "./transcripts";
+import { agentHomes, UsageService } from "./usage/service";
 import { DAEMON_BUILD, DAEMON_CAPABILITIES, DAEMON_VERSION } from "./version";
 
 export { DAEMON_BUILD, DAEMON_VERSION } from "./version";
@@ -692,6 +695,35 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const uploadSweep = setInterval(sweepUploads, 6 * 60 * 60 * 1000);
     uploadSweep.unref?.();
     cleanups.push(() => clearInterval(uploadSweep));
+    // It reads gigabytes the first time: a process of its own, behind what the user works with.
+    let usageScan: Bun.Subprocess | undefined;
+    cleanups.push(() => usageScan?.kill());
+    const claudeHome = claudeConfigDir(env.HOME ?? homedir(), env);
+    const codexHome = env.CODEX_HOME || join(env.HOME ?? homedir(), ".codex");
+    const outerNames = [...SESSION_MARKERS, ...CODEX_MARKERS];
+    const usage = new UsageService({
+      home: config.home,
+      homes: () => agentHomes(env.HOME ?? homedir(), { claude: claudeHome, codex: codexHome }),
+      program: (agent) => whichIn(agent === "claude" ? config.claudeBin : config.codexBin, env.PATH ?? ""),
+      env: () =>
+        Object.fromEntries(
+          Object.entries(env).filter(([name]) => !name.startsWith("CCX_") && !outerNames.includes(name)),
+        ),
+      scan: async (paths) => {
+        const self = currentSource();
+        const program = self.kind === "binary" ? [self.path] : [self.bun, self.entry];
+        usageScan = Bun.spawn(["/usr/bin/nice", ...program, "usage-scan", JSON.stringify(paths)], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "pipe",
+        });
+        const said = await new Response(usageScan.stderr as ReadableStream).text();
+        if ((await usageScan.exited) !== 0) throw new Error(said.trim() || "the scan failed");
+      },
+      store,
+      clock,
+      log,
+    });
     messages = new ThreadMessages({
       store,
       bus,
@@ -738,6 +770,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       ...(fullDiskAccess ? { fullDiskAccess: () => fullDiskAccess.current() } : {}),
       pairing,
       claudeSettings,
+      usage,
       outsideSessions: new OutsideSessions({ home: env.HOME || homedir(), ccxHome: config.home, env }),
       files: remoteFiles,
       history: new HistoryService({ store, tmux }),
