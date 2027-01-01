@@ -34,12 +34,8 @@ struct SidebarView: View {
             // The translucent sidebar of Finder, Notes or Xcode, darkened so the colours tuned for SB.background
             // still read. AppKit makes it opaque by itself in an inactive window and with Reduce Transparency on.
             ZStack {
-                if TerminalSettings.shared.black {
-                    Surface.card
-                } else {
-                    SidebarMaterial()
-                    SB.background.opacity(SB.materialTint)
-                }
+                SidebarMaterial()
+                Surface.sidebarTint
             }
             .ignoresSafeArea()
         }
