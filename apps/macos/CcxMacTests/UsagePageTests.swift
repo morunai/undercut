@@ -102,6 +102,9 @@ final class UsagePageTests: XCTestCase {
         try await picture("usage-cost", UsageFigures(stats: stats, cost: true), height: 1000)
         try await picture("usage-tokens", UsageFigures(stats: stats, cost: false), height: 1000)
         try await picture("usage-limits", UsageLimitsList(stats: stats, place: "This Mac", now: now), height: 720)
+        let spots = summary(days: 90).spots(cost: true)
+        try await picture("usage-pointer", UsagePointer(spots: spots, cost: true, hourly: false, from: 0, to: 500, index: 88).frame(width: 500, height: 230),
+                          width: 560, height: 290, pad: 30)
         api.healthResult = HealthInfo(version: "1", capabilities: ["usage"])
         let model = makeModel(api: api)
         try await picture("usage-page", UsagePage().environment(model), width: 1126, height: 738, pad: 0)

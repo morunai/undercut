@@ -219,51 +219,94 @@ private struct UsageHeadline: View {
 private struct UsageChart: View {
     let summary: UsageSummary
     let cost: Bool
-    @State private var hovered: Date?
 
     var body: some View {
-        let spots = summary.spots(cost: cost)
         let hourly = summary.bucket == "hour"
-        let at = hovered.flatMap { d in spots.min { abs($0.date.timeIntervalSince(d)) < abs($1.date.timeIntervalSince(d)) }?.date }
         VStack(alignment: .leading, spacing: 10) {
             UsageLook.heading((hourly ? "Hourly " : "Daily ") + (cost ? "cost" : "tokens"))
-            Chart {
-                ForEach(spots) { s in
-                    AreaMark(x: .value("Time", s.date), y: .value("Used", s.value), series: .value("Agent", s.agent), stacking: .unstacked)
-                        .foregroundStyle(UsageLook.color(s.agent).opacity(0.12)).interpolationMethod(.monotone)
-                    LineMark(x: .value("Time", s.date), y: .value("Used", s.value), series: .value("Agent", s.agent))
-                        .foregroundStyle(UsageLook.color(s.agent)).interpolationMethod(.monotone).lineStyle(.init(lineWidth: 1.6))
-                }
-                if let at {
-                    RuleMark(x: .value("Time", at)).foregroundStyle(Color.white.opacity(0.25))
-                        .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) { tip(at, spots, hourly) }
+            UsagePlot(spots: summary.spots(cost: cost), cost: cost, hourly: hourly).equatable()
+                .frame(height: 230)
+                .accessibilityLabel(hourly ? "Use by hour" : "Use by day")
+        }
+    }
+}
+
+/// Drawn once: what follows the pointer lies over it (`UsagePointer`). With the pointer's place in the chart itself all of it was
+/// laid out again for every step, also of a scroll that only moves the page under the pointer.
+private struct UsagePlot: View, Equatable {
+    let spots: [UsageSpot]
+    let cost: Bool
+    let hourly: Bool
+
+    var body: some View {
+        Chart(spots) { s in
+            AreaMark(x: .value("Time", s.date), y: .value("Used", s.value), series: .value("Agent", s.agent), stacking: .unstacked)
+                .foregroundStyle(UsageLook.color(s.agent).opacity(0.12)).interpolationMethod(.monotone)
+            LineMark(x: .value("Time", s.date), y: .value("Used", s.value), series: .value("Agent", s.agent))
+                .foregroundStyle(UsageLook.color(s.agent)).interpolationMethod(.monotone).lineStyle(.init(lineWidth: 1.6))
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
+                AxisGridLine().foregroundStyle(Color.white.opacity(0.1))
+                AxisValueLabel {
+                    if let n = v.as(Double.self) { Text(cost ? "$\(UsageFormat.tokens(n))" : UsageFormat.tokens(n)) }
                 }
             }
-            .chartXSelection(value: $hovered)
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { v in
-                    AxisGridLine().foregroundStyle(Color.white.opacity(0.1))
-                    AxisValueLabel {
-                        if let n = v.as(Double.self) { Text(cost ? "$\(UsageFormat.tokens(n))" : UsageFormat.tokens(n)) }
-                    }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                AxisValueLabel(format: hourly ? .dateTime.hour() : .dateTime.month(.abbreviated).day())
+            }
+        }
+        .chartOverlay { chart in
+            GeometryReader { g in
+                if let plot = chart.plotFrame.map({ g[$0] }), let first = spots.first?.date, let last = spots.last?.date,
+                   let from = chart.position(forX: first), let to = chart.position(forX: last) {
+                    UsagePointer(spots: spots, cost: cost, hourly: hourly, from: from, to: to)
+                        .frame(width: plot.width, height: plot.height).offset(x: plot.minX, y: plot.minY)
                 }
             }
-            .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                    AxisValueLabel(format: hourly ? .dateTime.hour() : .dateTime.month(.abbreviated).day())
+        }
+    }
+}
+
+/// A line at the bucket under the pointer, and its figures. `from`, `to`: where the first and the last one are.
+struct UsagePointer: View {
+    let spots: [UsageSpot]
+    let cost: Bool
+    let hourly: Bool
+    let from: CGFloat
+    let to: CGFloat
+    @State var index: Int?
+
+    /// Of each agent; they come one agent after the other.
+    private var buckets: Int { spots.prefix { $0.agent == spots.first?.agent }.count }
+
+    var body: some View {
+        let last = buckets - 1
+        GeometryReader { g in
+            ZStack(alignment: .topLeading) {
+                Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
+                    guard case .active(let p) = phase, last > 0, to > from else { return show(nil) }
+                    show(min(last, max(0, Int(((p.x - from) / (to - from) * CGFloat(last)).rounded()))))
+                }
+                if let index, index <= last, last > 0 {
+                    let x = from + (to - from) * CGFloat(index) / CGFloat(last)
+                    Rectangle().fill(Color.white.opacity(0.25)).frame(width: 1, height: g.size.height).offset(x: x).allowsHitTesting(false)
+                    tip(index).frame(width: 168).offset(x: min(max(0, x - 84), g.size.width - 168), y: 2).allowsHitTesting(false)
                 }
             }
-            .frame(height: 230)
-            .onContinuousHoverOfChart { hovered = $0 }
-            .accessibilityLabel(hourly ? "Use by hour" : "Use by day")
         }
     }
 
-    private func tip(_ at: Date, _ spots: [UsageSpot], _ hourly: Bool) -> some View {
+    private func show(_ new: Int?) { if index != new { index = new } }
+
+    private func tip(_ i: Int) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(at, format: hourly ? .dateTime.weekday(.abbreviated).hour() : .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+            Text(spots[i].date, format: hourly ? .dateTime.weekday(.abbreviated).hour() : .dateTime.weekday(.abbreviated).month(.abbreviated).day())
                 .foregroundStyle(Chrome.textSecondary)
-            ForEach(spots.filter { $0.date == at }) { s in
+            ForEach(Array(stride(from: i, to: spots.count, by: buckets)), id: \.self) { k in
+                let s = spots[k]
                 HStack(spacing: 6) {
                     Circle().fill(UsageLook.color(s.agent)).frame(width: 6, height: 6)
                     Text(CodingAgent.name(s.agent))
@@ -273,24 +316,10 @@ private struct UsageChart: View {
                 .foregroundStyle(Chrome.textPrimary)
             }
         }
-        .font(.system(size: 11)).fixedSize()
+        .font(.system(size: 11)).lineLimit(1)
         .padding(8)
         .background(Color(white: 0.13), in: .rect(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.12)))
-    }
-}
-
-private extension View {
-    /// The time under the pointer, without a click.
-    func onContinuousHoverOfChart(_ at: @escaping (Date?) -> Void) -> some View {
-        chartOverlay { chart in
-            GeometryReader { g in
-                Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
-                    guard case .active(let p) = phase, let plot = chart.plotFrame.map({ g[$0] }), plot.contains(p) else { return at(nil) }
-                    at(chart.value(atX: p.x - plot.minX, as: Date.self))
-                }
-            }
-        }
     }
 }
 
@@ -497,15 +526,16 @@ private struct UsageLimitCard: View {
     let place: String
     let now: Date
     @State private var shows = false
-    @State private var leaving: Task<Void, Never>?
+    @State private var waiting: Task<Void, Never>?
 
-    /// The pointer may go over to the details, where the email is.
+    /// Opens when the pointer rests on it, not when a scroll moves it past; stays while the pointer goes over to the
+    /// details, where the email is.
     private func point(_ over: Bool) {
-        leaving?.cancel()
-        guard !over else { return shows = true }
-        leaving = Task {
+        waiting?.cancel()
+        guard over != shows else { return }
+        waiting = Task {
             try? await Task.sleep(for: .milliseconds(250))
-            if !Task.isCancelled { shows = false }
+            if !Task.isCancelled { shows = over }
         }
     }
 
