@@ -160,14 +160,16 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertTrue(model().showsChat(b))
     }
 
-    func testTerminalThreadsStayInTerminal() {
+    func testATerminalHasAChatWhileClaudeRunsInIt() {
         let model = makeModel()
-        for running in [true, false] {
-            let shell = Fixtures.thread(Fixtures.threadJSON(kind: "terminal", extra: ["claudeRunning": running]))
-            XCTAssertFalse(shell.canShowChat)
-            model.toggleChat(shell)
-            XCTAssertFalse(model.showsChat(shell))
-        }
+        func tab(claude: Bool) -> CcxThread { Fixtures.thread(Fixtures.threadJSON(kind: "terminal", extra: ["claudeRunning": claude])) }
+        let shell = tab(claude: false), claude = tab(claude: true)
+        XCTAssertFalse(shell.canShowChat)
+        model.toggleChat(shell)
+        XCTAssertFalse(model.showsChat(claude), "nothing to remember from a plain shell")
+        model.toggleChat(claude)
+        XCTAssertTrue(model.showsChat(claude))
+        XCTAssertFalse(model.showsChat(shell), "Claude ended: back to the shell")
     }
 
     func testReviewReturnsToTerminal() {
