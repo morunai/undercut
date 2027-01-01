@@ -59,7 +59,7 @@ final class LineageTests: XCTestCase {
         model.open(.thread("thr_1"))
         model.toggleAgentsPanel()
         let host = NSHostingView(rootView: InfoCard().frame(height: 700, alignment: .top).background(Color.black).environment(model).environment(\.colorScheme, .dark))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 344, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 374, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.close() }

@@ -84,7 +84,7 @@ struct LineageSection: View {
                 let key = "phase:\(run.id):\(phase.title)"
                 let open = folds[key] ?? phase.isLive
                 PhaseRow(phase: phase, open: open) { folds[key] = !open }
-                if open { ForEach(phase.agents, id: \.id) { agentRow($0, indent: 30, shown: shown, now: now) } }
+                if open { ForEach(phase.agents, id: \.id) { agentRow($0, indent: 26, shown: shown, now: now) } }
             }
         }
     }
@@ -102,7 +102,7 @@ struct LineageSection: View {
 private struct HeldReport: View {
     var body: some View {
         Text("A report is ready. It waits until you send or clear what you typed in the terminal.")
-            .font(.system(size: 11.5)).foregroundStyle(CCXStatus.needsInput.fg)
+            .font(.system(size: 13.5)).foregroundStyle(CCXStatus.needsInput.fg)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 8).padding(.bottom, 4)
             .accessibilityIdentifier("lineage.held")
@@ -125,26 +125,26 @@ private struct LineageRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(Chrome.textSecondary)
-                    .frame(width: 16, height: 16)
-                    .overlay(alignment: .topTrailing) { Circle().fill(dot).frame(width: 5, height: 5).offset(x: 2, y: -1) }
+            HStack(spacing: 11) {
+                Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(Chrome.textSecondary)
+                    .frame(width: 20, height: 20)
+                    .overlay(alignment: .topTrailing) { Circle().fill(dot).frame(width: 6, height: 6).offset(x: 1, y: -1) }
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 12.5)).foregroundStyle(Chrome.textPrimary).lineLimit(1)
+                    Text(title).font(.system(size: 15)).foregroundStyle(Chrome.textPrimary).lineLimit(1)
                     if let detail, !detail.isEmpty {
-                        Text(detail).font(.system(size: 11)).lineLimit(1)
+                        Text(detail).font(.system(size: 12.5)).lineLimit(1)
                             .foregroundStyle(attention ? CCXStatus.needsInput.fg : Chrome.textTertiary)
                     }
                 }
                 Spacer(minLength: 4)
-                Text(trailing).font(.system(size: 11)).monospacedDigit().fixedSize()
+                Text(trailing).font(.system(size: 12.5)).monospacedDigit().fixedSize()
                     .foregroundStyle(failed ? Color.ccxStatusFailedDot : Chrome.textTertiary)
                 if let open { FoldChevron(open: open) }
             }
             .padding(.leading, 8 + indent).padding(.trailing, 8)
-            .padding(.vertical, 5)
-            .frame(minHeight: 28)
+            .padding(.vertical, 6)
+            .frame(minHeight: 37)
             .modifier(RowHighlight(selected: selected))
         }
         .buttonStyle(.plain)
@@ -166,10 +166,10 @@ private struct PhaseRow: View {
                 Spacer(minLength: 4)
                 Text("\(phase.ended)/\(phase.agents.count)").monospacedDigit().fixedSize()
             }
-            .font(.system(size: 11, weight: .medium))
+            .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(phase.isLive ? Chrome.textSecondary : Chrome.textTertiary)
-            .padding(.leading, 33).padding(.trailing, 8)
-            .frame(height: 24)
+            .padding(.leading, 39).padding(.trailing, 8)
+            .frame(height: 30)
             .modifier(RowHighlight())
         }
         .buttonStyle(.plain)
@@ -185,17 +185,17 @@ private struct PreviousRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: "clock.arrow.circlepath").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).frame(width: 16)
+            HStack(spacing: 11) {
+                Image(systemName: "clock.arrow.circlepath").font(.system(size: 14)).foregroundStyle(Chrome.textTertiary).frame(width: 20)
                     .accessibilityHidden(true)
                 Text("Previous").foregroundStyle(Chrome.textSecondary)
                 Spacer(minLength: 4)
-                if failed > 0 { Text("\(failed) failed").font(.system(size: 11)).foregroundStyle(Color.ccxStatusFailedDot) }
+                if failed > 0 { Text("\(failed) failed").font(.system(size: 12.5)).foregroundStyle(Color.ccxStatusFailedDot) }
                 Text("\(count)").foregroundStyle(Chrome.textTertiary).monospacedDigit()
                 FoldChevron(open: open)
             }
-            .font(.system(size: 12.5)).lineLimit(1)
-            .padding(.horizontal, 8).frame(height: 28)
+            .font(.system(size: 15)).lineLimit(1)
+            .padding(.horizontal, 8).frame(height: 37)
             .modifier(RowHighlight())
         }
         .buttonStyle(.plain)
