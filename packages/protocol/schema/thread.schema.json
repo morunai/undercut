@@ -396,6 +396,10 @@
           "items": {
             "$ref": "#/$defs/AskedThread"
           }
+        },
+        "held": {
+          "type": "boolean",
+          "description": "The report is ready and waits: there is unsent text in the input box of `threadId`, or a dialog is open there. It goes out by itself once that is gone."
         }
       }
     },

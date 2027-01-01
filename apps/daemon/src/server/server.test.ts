@@ -427,6 +427,7 @@ describe("routes", () => {
           return { ok: true, delivery: "queued" };
         },
         expect: (to, about) => void got.push([to, about]),
+        wasRead: () => {},
       },
     });
     const post = (path: string, body: unknown, headers: Record<string, string>) =>

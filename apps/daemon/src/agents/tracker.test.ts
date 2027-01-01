@@ -285,6 +285,25 @@ describe("rules", () => {
     expect(store.getAgent("agent:aw1")).toMatchObject({ status: "done", endedAt: T0 + 5 });
   });
 
+  test("what an agent did last is kept while it runs, and its workflow from the start", () => {
+    const workflow = { id: "wf_1", name: "review", phase: "Check" };
+    tracker.apply({
+      kind: "agent_meta",
+      sessionId: "ses_a",
+      agentId: "aw9",
+      meta: { description: "check:mac", workflow },
+      transcriptPath: "/p/s/subagents/workflows/wf_1/agent-aw9.jsonl",
+      at: T0,
+    });
+    const doing = (text: string) =>
+      tracker.apply({ kind: "agent_doing", sessionId: "ses_a", agentId: "aw9", doing: text, at: T0 });
+    expect(doing("Edit a.ts")).toHaveLength(1);
+    expect(doing("Edit a.ts")).toHaveLength(0);
+    expect(store.getAgent("agent:aw9")).toMatchObject({ workflow, doing: "Edit a.ts" });
+    store.updateAgent("agent:aw9", { status: "done", endedAt: T0 + 1 });
+    expect(doing("late")).toHaveLength(0);
+  });
+
   describe("a workflow's agents (Claude Code 2.1.353: `background_tasks` lists the run, not its agents)", () => {
     const path = (id: string) => `/p/s/subagents/workflows/wf_1/agent-${id}.jsonl`;
     const run = { id: "w1", type: "workflow", status: "running", description: "scout" };

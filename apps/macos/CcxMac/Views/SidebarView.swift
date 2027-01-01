@@ -31,16 +31,37 @@ struct SidebarView: View {
             SidebarFooter()
         }
         .background {
-            // The translucent sidebar of Finder, Notes or Xcode, darkened so the colours tuned for SB.background
-            // still read. AppKit makes it opaque by itself in an inactive window and with Reduce Transparency on.
             ZStack {
-                SidebarMaterial()
-                SB.background.opacity(SB.materialTint)
+                let settings = TerminalSettings.shared
+                if settings.look != .graphite {
+                    // macOS's sidebar material is a grey of its own and lets hardly any of the desktop through a dark tint:
+                    // here the terminal's blur and opacity, so both sides of the window look alike.
+                    if settings.sidebarOpacity < 0.995 { DesktopBlur(radius: settings.blurRadius) }
+                    Color(sbHex: settings.look.page(opacity: settings.sidebarOpacity) ?? 0).opacity(settings.sidebarOpacity)
+                } else {
+                    // The translucent sidebar of Finder, Notes or Xcode, darkened so the colours tuned for SB.background
+                    // still read. AppKit makes it opaque by itself in an inactive window and with Reduce Transparency on.
+                    SidebarMaterial()
+                    SB.background.opacity(SB.materialTint)
+                }
             }
             .ignoresSafeArea()
         }
         .overlay(alignment: .trailing) { Rectangle().fill(SB.edge).frame(width: 1) }
     }
+}
+
+/// The desktop behind the window, blurred as behind a translucent terminal.
+private struct DesktopBlur: NSViewRepresentable {
+    var radius: CGFloat
+
+    func makeNSView(context: Context) -> TerminalBlurView {
+        let view = TerminalBlurView.behindWindow()
+        view.radius = radius
+        return view
+    }
+
+    func updateNSView(_ view: TerminalBlurView, context: Context) { view.radius = radius }
 }
 
 /// macOS's own sidebar material, blurring what is behind the window.

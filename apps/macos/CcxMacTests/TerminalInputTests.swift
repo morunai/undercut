@@ -252,7 +252,7 @@ final class TerminalInputTests: XCTestCase {
         view.apply(settings)
         XCTAssertEqual(view.font.pointSize, 15)
         XCTAssertEqual(view.lineSpacing, 1.2, accuracy: 0.001)
-        XCTAssertEqual(view.appliedTheme, .midnight)
+        XCTAssertEqual(view.appliedTheme, settings.onLook(.midnight))
         XCTAssertEqual(TerminalSettings(defaults: defaults).fontSize, 15, "persisted")
     }
 

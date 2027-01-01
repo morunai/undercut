@@ -1956,7 +1956,20 @@ question to its answer, which is the label of the chosen option, several joined 
   is ready). The oldest request comes first.
 - `title` is the asked thread's title, or the last one it had before it was deleted or given to another agent.
 - Older clients skip the event. Older daemons send neither, and one message for each thread that stops.
+- `held: true` (here and in `StateSnapshot.waits`): the report is ready and waits for unsent text in the asking thread's terminal,
+  or a dialog there, to go away. Reports no longer stash that text.
+- A section gives the end of the last message (600 characters). A thread whose newest page the asker has read since it
+  stopped (`GET …/transcript` with its `X-Ccx-Thread-Id`) is not reported.
 - Swift: `EventType.threadWaits`; the memberwise initializers of `EventPayload` and `StateSnapshot` gained `asked:` and `waits:`.
+
+## Agents of a workflow, and threads Claude starts
+
+- `Agent.workflow` `{id, name?, phase?}`: the workflow run an agent belongs to. `Agent.doing`: its last step in a few words, at
+  most every 2 seconds, in `agent.updated`.
+- A thread that another thread's Claude starts has that thread as `parentThreadId` when both are in one project.
+  `CreateThreadRequest.topLevel: true` keeps it at the top level. `spawnedBy` is unchanged.
+- The database is at version 22; an older daemon does not open it.
+- Swift: the memberwise initializers of `Agent` and `ThreadWaits` gained `doing:`, `workflow:` and `held:`.
 
 ## Usage page (capability `usage`)
 

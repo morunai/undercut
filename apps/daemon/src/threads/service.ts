@@ -600,7 +600,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       status: "idle",
       sessionIds: [],
       pinned: false,
-      ...(spawnedBy !== undefined ? { spawnedBy } : {}),
+      ...this.spawned(spawnedBy, project.id, req),
       ...(req.groupId !== undefined ? { groupId: req.groupId } : {}),
       ...agent,
       createdAt: now,
@@ -616,6 +616,17 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       origin ? { ownedBranchOrigin: origin } : {},
     );
     return { project, thread: created };
+  }
+
+  /** A thread another thread's Claude starts: nested under that one, like the agents it runs, unless it is another project's. */
+  private spawned(
+    by: string | undefined,
+    projectId: string,
+    req: CreateThreadRequest,
+  ): Pick<Thread, "spawnedBy" | "parentThreadId"> {
+    if (by === undefined) return {};
+    const nested = req.topLevel !== true && this.deps.store.getThread(by)?.projectId === projectId;
+    return { spawnedBy: by, ...(nested ? { parentThreadId: by } : {}) };
   }
 
   /** CreateThreadRequest.agent as the thread keeps it (absent: Claude). Before anything is made: it can start now. */
@@ -725,7 +736,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       status: "idle",
       sessionIds: [],
       pinned: false,
-      ...(spawnedBy !== undefined ? { spawnedBy } : {}),
+      ...this.spawned(spawnedBy, project.id, req),
       ...(req.groupId !== undefined ? { groupId: req.groupId } : {}),
       ...agent,
       createdAt: now,
@@ -771,7 +782,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       status: "idle",
       sessionIds: [],
       pinned: false,
-      ...(spawnedBy !== undefined ? { spawnedBy } : {}),
+      ...this.spawned(spawnedBy, project.id, req),
       ...(req.groupId !== undefined ? { groupId: req.groupId } : {}),
       ...agent,
       createdAt: now,
@@ -940,7 +951,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return launched;
   }
 
-  async sendPrompt(threadId: string, req: PromptRequest): Promise<PromptResponse> {
+  async sendPrompt(threadId: string, req: PromptRequest, opts: { keepBox?: boolean } = {}): Promise<PromptResponse> {
     return this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "prompts");
       if (missed(thread)) {
@@ -958,7 +969,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       }
       const claudeOwnsPane = await this.claudeGuard(thread, win);
       if (win.kind === "running") {
-        return this.injector.inject(this.promptTarget(thread, win.paneId, claudeOwnsPane), req, { makeRoom: true });
+        return this.injector.inject(this.promptTarget(thread, win.paneId, claudeOwnsPane), req, {
+          makeRoom: opts.keepBox !== true,
+        });
       }
       if (req.submit === false) {
         throw new CcxError("conflict", `thread ${threadId} is not running; open it before pasting without submit`);

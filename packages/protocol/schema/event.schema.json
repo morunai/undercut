@@ -432,6 +432,10 @@
               "items": {
                 "$ref": "thread.schema.json#/$defs/AskedThread"
               }
+            },
+            "held": {
+              "type": "boolean",
+              "description": "See ThreadWaits."
             }
           }
         }

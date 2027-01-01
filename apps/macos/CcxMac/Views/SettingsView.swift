@@ -44,6 +44,22 @@ private struct TerminalSettingsPane: View {
         @Bindable var settings = settings
         Form {
             Section {
+                LabeledContent("App color") {
+                    HStack(spacing: 10) {
+                        ForEach(AppLook.allCases) { look in
+                            let selected = settings.look == look
+                            Button { settings.look = look } label: { LookSwatch(look: look, selected: selected) }
+                                .buttonStyle(.plain)
+                                .help(look.name)
+                                .accessibilityLabel(look.name)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                }
+                Text("The background of chats, the sidebar and the terminal; a theme below sets the colors of the terminal's text. Background opacity and Blur below apply to the sidebar too, except in Graphite.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Section {
                 Picker("Font", selection: $settings.fontFamily) {
                     ForEach(families.isEmpty ? [settings.fontFamily] : families, id: \.self) { Text($0).tag($0) }
                 }
@@ -70,7 +86,7 @@ private struct TerminalSettingsPane: View {
                 HStack(spacing: 12) {
                     ForEach(TerminalTheme.all) { theme in
                         let selected = settings.themeId == theme.id
-                        Button { settings.themeId = theme.id } label: { ThemeSwatch(theme: theme, selected: selected) }
+                        Button { settings.themeId = theme.id } label: { ThemeSwatch(theme: settings.onLook(theme), selected: selected) }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Theme \(theme.name)")
                             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -127,6 +143,25 @@ private struct TerminalSettingsPane: View {
         }
         .formStyle(.grouped)
         .onAppear { families = TerminalSettings.monospacedFamilies() }
+    }
+}
+
+/// A look as a round swatch: opaque, and with the desktop showing through.
+private struct LookSwatch: View {
+    var look: AppLook
+    var selected: Bool
+
+    var body: some View {
+        let page = look.page.map { Color(sbHex: $0) } ?? .ccxSurfaceTerminal
+        // As strong as it gets: the pages themselves are too dark to tell apart this small.
+        let card = look == .black ? .black : look.page(opacity: 0).map { Color(sbHex: $0) } ?? .ccxSurfacePanel
+        Circle().fill(LinearGradient(stops: [.init(color: page, location: 0.5), .init(color: card, location: 0.5)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.22)))
+            .frame(width: 24, height: 24)
+            .padding(3)
+            .overlay(Circle().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2))
+            .contentShape(Circle())
     }
 }
 

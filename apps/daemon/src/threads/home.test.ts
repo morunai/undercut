@@ -76,6 +76,23 @@ describe("terminals of no project", () => {
     );
   });
 
+  test("a thread Claude starts is nested under the one that asked, unless it is to stand alone or is elsewhere", async () => {
+    store.insertProject(makeProject({ id: "prj_w", repoPath: join(home, "w"), kind: "workspace" }));
+    store.insertProject(makeProject({ id: "prj_x", repoPath: join(home, "x"), kind: "workspace" }));
+    mkdirSync(join(home, "w"), { recursive: true });
+    mkdirSync(join(home, "x"), { recursive: true });
+    const make = async (projectId: string, by?: string, topLevel?: true) =>
+      (await svc.createThread({ projectId, ...(topLevel ? { topLevel } : {}) }, by ? { spawnedBy: by } : {})).thread;
+    // One spawn per 20 s and thread (mcp-caps.ts): each has a lead of its own.
+    const lead = async () => (await make("prj_w")).id;
+    const [a, b, c] = [await lead(), await lead(), await lead()];
+    expect(store.getThread(a)?.parentThreadId).toBeUndefined();
+    expect(await make("prj_w", a)).toMatchObject({ parentThreadId: a, spawnedBy: a, kind: "task" });
+    expect(await make("prj_w", b, true)).toMatchObject({ spawnedBy: b });
+    expect(store.listThreads({ parentThreadId: b })).toEqual([]);
+    expect((await make("prj_x", c)).parentThreadId).toBeUndefined();
+  });
+
   test("a home folder that is a project already takes them", async () => {
     store.insertProject(makeProject({ id: "prj_mine", repoPath: home, kind: "workspace" }));
     const { project } = await svc.createThread({ home: true, kind: "terminal" });

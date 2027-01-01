@@ -97,6 +97,57 @@ enum CursorShape: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// A dark colour for the whole app. `page` is what is read on, `card` what stands on it or beside it.
+enum AppLook: String, CaseIterable, Identifiable, Sendable {
+    case black, graphite, midnight, forest, plum, wine, coffee
+
+    var id: String { rawValue }
+    var name: String { rawValue.capitalized }
+
+    /// Graphite is the design tokens' greys with macOS's own sidebar: no colours of its own here.
+    var page: UInt32? {
+        switch self {
+        case .graphite: nil
+        case .black: 0x000000
+        case .midnight: 0x0A1022
+        case .forest: 0x08160F
+        case .plum: 0x150C22
+        case .wine: 0x1C0A10
+        case .coffee: 0x1A120A
+        }
+    }
+
+    /// The page where the desktop shows through: with more colour, which the wallpaper's would otherwise drown.
+    func page(opacity: CGFloat) -> UInt32? {
+        guard let page else { return nil }
+        let strong: UInt32 = switch self {
+        case .black, .graphite: page
+        case .midnight: 0x0F1C42
+        case .forest: 0x0A291A
+        case .plum: 0x28143F
+        case .wine: 0x3A0F1D
+        case .coffee: 0x33210E
+        }
+        let part = Double(min(max((1 - opacity) / 0.3, 0), 1))
+        return [16, 8, 0].reduce(UInt32(0)) { mixed, shift in
+            let a = Double(page >> UInt32(shift) & 0xFF), b = Double(strong >> UInt32(shift) & 0xFF)
+            return mixed | UInt32((a + (b - a) * part).rounded()) << UInt32(shift)
+        }
+    }
+
+    var card: UInt32? {
+        switch self {
+        case .graphite: nil
+        case .black: 0x111111
+        case .midnight: 0x141C33
+        case .forest: 0x12241A
+        case .plum: 0x211633
+        case .wine: 0x2B131B
+        case .coffee: 0x291D12
+        }
+    }
+}
+
 /// Terminal preferences (Settings → Terminal), persisted in UserDefaults. Open terminals follow changes live.
 @MainActor
 @Observable
@@ -131,6 +182,9 @@ final class TerminalSettings {
     var backgroundBlur: Double { didSet { save() } }
     /// "Show a thread's terminals on the right" (beside the main terminal instead of under it).
     var drawerOnRight: Bool { didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") } }
+    /// The background of the whole app: chat, sidebar, cards and terminal. A terminal theme brings the colours of the text;
+    /// only a light one keeps its own background. How much shows through stays the user's choice (backgroundOpacity); the sidebar follows it.
+    var look: AppLook { didSet { defaults.set(look.rawValue, forKey: "ccx.look") } }
     /// Running agents and shells as a small count beside a thread's title, not on a line of their own under it.
     var compactBackground: Bool { didSet { defaults.set(compactBackground, forKey: "ccx.compactBackground") } }
     /// Out of the box a little of the desktop shows through, so the blur is seen; 100% turns it off.
@@ -163,6 +217,7 @@ final class TerminalSettings {
         backgroundOpacity = defaults.object(forKey: "term.backgroundOpacity") as? Double ?? Self.defaultOpacity
         backgroundBlur = defaults.object(forKey: "term.backgroundBlur") as? Double ?? Self.defaultBlur
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        look = defaults.string(forKey: "ccx.look").flatMap(AppLook.init) ?? .black
         compactBackground = defaults.bool(forKey: "ccx.compactBackground")
     }
 
@@ -183,12 +238,25 @@ final class TerminalSettings {
 
     /// The opacity in use: clamped, so a hand-edited default cannot make text float on nothing.
     var opacity: CGFloat { CGFloat(min(max(backgroundOpacity, 0.3), 1)) }
+    /// The sidebar's on every look but graphite: the terminal's, but never so low that its small grey text gets lost.
+    var sidebarOpacity: CGFloat { max(opacity, 0.6) }
     var isTranslucent: Bool { opacity < 0.995 }
     /// The terminal wells' background: the theme's, at the chosen opacity.
-    var wellBackground: NSColor { NSColor(hex: theme.background).withAlphaComponent(opacity) }
+    var wellBackground: NSColor {
+        let theme = theme
+        return NSColor(hex: theme.isDark ? look.page(opacity: opacity) ?? theme.background : theme.background).withAlphaComponent(opacity)
+    }
     var blurRadius: CGFloat { CGFloat(min(max(backgroundBlur, Self.minBlur), Self.maxBlur)) }
 
-    var theme: TerminalTheme { TerminalTheme.named(themeId) }
+    var theme: TerminalTheme { onLook(TerminalTheme.named(themeId)) }
+
+    /// `theme` on the app's background, unless it is a light one.
+    func onLook(_ theme: TerminalTheme) -> TerminalTheme {
+        guard theme.isDark else { return theme }
+        var theme = theme
+        theme.background = look.page ?? TerminalTheme.ccxDark.background
+        return theme
+    }
 
     var font: NSFont {
         let size = CGFloat(min(max(fontSize, 8), 32))

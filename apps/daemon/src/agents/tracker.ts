@@ -124,6 +124,11 @@ export class DefaultAgentTracker implements AgentTracker {
       case "tool_result":
         this.onToolResult(signal, changed);
         return;
+      case "agent_doing":
+        for (const a of this.store.listAgents({ agentId: signal.agentId, sessionId: signal.sessionId })) {
+          if (isOpen(a)) this.patch(a, { doing: signal.doing }, changed);
+        }
+        return;
       case "subagent_start":
         this.onSubagentStart(signal, changed);
         return;
@@ -333,6 +338,7 @@ export class DefaultAgentTracker implements AgentTracker {
       if (terminal) agent.endedAt = s.at;
       if (s.meta.agentType) agent.agentType = s.meta.agentType;
       if (s.parentAgentId) agent.parentAgentId = s.parentAgentId;
+      if (s.meta.workflow) agent.workflow = s.meta.workflow;
       this.insert(agent, changed);
       this.drain(`agent:${s.agentId}`, changed);
       this.drain(`task:${s.agentId}`, changed);
@@ -342,6 +348,7 @@ export class DefaultAgentTracker implements AgentTracker {
     if (!a.agentId) patch.agentId = s.agentId;
     if (s.meta.agentType && !a.agentType) patch.agentType = s.meta.agentType;
     if (!a.transcriptPath) patch.transcriptPath = s.transcriptPath;
+    if (s.meta.workflow && !a.workflow) patch.workflow = s.meta.workflow;
     if (s.parentAgentId && !a.parentAgentId) patch.parentAgentId = s.parentAgentId;
     // meta.json `finished` only corroborates rows that have a tool_use_id (subagents report §6); it is the
     // close rule for Q16 rows, which have no notification key besides the agent id.

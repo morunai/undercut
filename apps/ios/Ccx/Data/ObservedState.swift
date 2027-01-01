@@ -101,7 +101,7 @@ final class ObservedState {
         case .threadStatus(let id, _): changed(.threads, id, current.thread(id)?.projectID)
         case .threadActivity(let id, _): changed(.activities, id)
         case .threadPullRequests(let id, _): changed(.pullRequests, id)
-        case .threadWaits(let id, _): changed(.waits, id)
+        case .threadWaits(let id, _, _): changed(.waits, id)
         case .sessionUpserted: changed(.sessions)
         case .agentUpserted(let a):
             liveAgents = nil
@@ -158,6 +158,8 @@ final class ObservedState {
     func activity(_ threadId: String) -> ThreadActivity? { read(.activities, threadId); return current.activities[threadId] }
     /// Pull requests of a thread's branches, the most relevant first.
     func pullRequests(_ threadId: String) -> [PullRequest] { read(.pullRequests, threadId); return current.pullRequests[threadId] ?? [] }
+    /// A report for it is ready and waits for what the user is typing there.
+    func holdsReport(_ threadId: String) -> Bool { read(.waits, threadId); return current.heldReports.contains(threadId) }
     /// The threads whose reports a thread waits for, the first asked first.
     func waits(_ threadId: String) -> [AskedThread] { read(.waits, threadId); return current.waits[threadId] ?? [] }
     func statusline(_ threadId: String) -> Statusline? { read(.statuslines, threadId); return current.statuslines[threadId] }

@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+/// The large backgrounds, in the colour of the app's look (Settings › Terminal › App color).
+@MainActor
+enum Surface {
+    private static var look: AppLook { TerminalSettings.shared.look }
+    /// Around the panes: tab bar, landing pages, the usage page.
+    static var base: Color { look.page.map { Color(sbHex: $0) } ?? .ccxSurfaceBase }
+    /// A chat or a Markdown file.
+    static var page: Color { look.page.map { Color(sbHex: $0) } ?? .ccxSurfaceTerminal }
+    /// Cards over a page.
+    static var card: Color { look.card.map { Color(sbHex: $0) } ?? .ccxSurfacePanel }
+}
+
 /// Colours and metrics of the sidebar (docs/design/sidebar/b.html).
 enum SB {
     static let background = Color(sbHex: 0x131315)

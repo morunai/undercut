@@ -49,7 +49,7 @@ struct ThreadChat: View {
         .font(.system(size: 14 * k))
         .environment(\.chatScale, k)
         .foregroundStyle(Chrome.textPrimary)
-        .background(Color.ccxSurfaceTerminal, in: .rect(cornerRadius: 10))
+        .background(Surface.page, in: .rect(cornerRadius: 10))
         .clipShape(.rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
         .padding(.horizontal, 6).padding(.top, 2).padding(.bottom, 6)
@@ -401,7 +401,7 @@ struct ChatWaits: View {
     var body: some View {
         let asked = model.store.state.waits(threadId)
         // What it waits for next starts closed again.
-        if !asked.isEmpty { ChatWaitsStrip(asked: asked) }
+        if !asked.isEmpty { ChatWaitsStrip(asked: asked, held: model.store.state.holdsReport(threadId)) }
     }
 }
 
@@ -409,12 +409,14 @@ private struct ChatWaitsStrip: View {
     @Environment(AppModel.self) private var model
     @Environment(\.chatScale) private var k
     let asked: [AskedThread]
+    /// All it waits for is there, but the terminal's box holds unsent text.
+    var held = false
     @State private var isOpen = false
     @State private var hover = false
 
     var body: some View {
         let done = asked.count { $0.state == .stopped }
-        let title = "Waiting for " + (asked.count == 1 ? asked[0].title : "\(asked.count) threads")
+        let title = held ? "Report ready, waiting for the text typed in the terminal" : "Waiting for " + (asked.count == 1 ? asked[0].title : "\(asked.count) threads")
         VStack(alignment: .leading, spacing: 6) {
             if isOpen {
                 Rectangle().fill(Chrome.hairline).frame(height: 1)

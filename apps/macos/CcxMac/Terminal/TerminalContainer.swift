@@ -120,11 +120,7 @@ final class TerminalHostView: NSView {
 
     private func setBlur(_ on: Bool) {
         if on, blur == nil {
-            let view = TerminalBlurView()
-            view.material = .underWindowBackground
-            view.blendingMode = .behindWindow
-            view.state = .active
-            view.appearance = NSAppearance(named: .darkAqua)
+            let view = TerminalBlurView.behindWindow()
             let tint = NSView()
             tint.wantsLayer = true
             for v in [view, tint] as [NSView] {
@@ -173,6 +169,15 @@ final class TerminalHostView: NSView {
 final class TerminalBlurView: NSVisualEffectView {
     var radius: CGFloat = TerminalSettings.defaultBlur {
         didSet { if radius != oldValue { applyRadius() } }
+    }
+
+    static func behindWindow() -> TerminalBlurView {
+        let view = TerminalBlurView()
+        view.material = .underWindowBackground
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
     }
 
     override func viewDidMoveToWindow() {

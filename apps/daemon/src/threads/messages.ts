@@ -6,7 +6,9 @@
  * - The receiver reads who it is from: it is Claude in another thread, not the user.
  * - After REPORT_BY_MS what is ready is sent without the rest. A thread that waits for the user holds nobody up. Both are
  *   named, and their own reports come later.
- * - Nothing is typed over a dialog (the injector refuses): a message is refused, a report waits.
+ * - Nothing is typed over a dialog (the injector refuses): a message is refused, a report waits. A report also waits
+ *   for what the user is typing in that terminal (ThreadWaits.held).
+ * - A thread the asker has read since it stopped is not reported any more.
  * - A thread that is not running is started by a message, as by a prompt. A report never starts one: it waits until
  *   the thread runs again, at most REPORT_KEPT_MS.
  * - Two threads that keep answering each other stop at the caps. Reports ask for no report.
@@ -43,12 +45,13 @@ export const START_MS = 90_000;
 export const REPORT_BY_MS = 10 * 60_000;
 /** An asker in the middle of a turn that asked just now is probably about to ask the next one. */
 export const ASKING_MS = 30_000;
-const RETRY_MS = 10_000;
+/** A report that cannot be handed over is tried again this soon, and after HELD_LONG_MS (a draft left there) less often. */
+const RETRY_MS = 3_000;
+export const HELD_LONG_MS = 60_000;
+export const RETRY_SLOW_MS = 20_000;
 const TICK_MS = 2_000;
-/** Characters of a last message, and of all of them in one report together. */
-const LAST_MAX = 3_000;
-const LAST_MIN = 600;
-const REPORT_MAX = 24_000;
+/** Characters of a last message: how it ended. The whole is a read_threads away. */
+const LAST_MAX = 600;
 
 const RUNNING: ReadonlySet<Thread["status"]> = new Set(["working", "needs_input", "idle"]);
 
@@ -88,7 +91,7 @@ function clip(text: string, max: number): string {
   const t = text.trim();
   if (t.length <= max) return t;
   const head = Math.floor(max / 3);
-  return `${t.slice(0, head).trimEnd()}\n[…]\n${t.slice(head - max).trimStart()}`;
+  return `${t.slice(0, head).trimEnd()}\n[… read_threads has the whole]\n${t.slice(head - max).trimStart()}`;
 }
 
 export class ThreadMessages {
@@ -99,8 +102,10 @@ export class ThreadMessages {
   /** What each asked thread does, and since when. Not kept: after a restart it has to be still for a moment again. */
   private readonly since = new WeakMap<Pending, { state: AskedThreadState; at: number }>();
   /** What the apps were told, by the thread that waits. */
-  private readonly waits = new Map<string, AskedThread[]>();
+  private readonly waits = new Map<string, Omit<ThreadWaits, "threadId">>();
   private readonly retryAt = new Map<string, number>();
+  /** Threads whose report could not be handed over yet, and since when. */
+  private readonly held = new Map<string, number>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private unsubscribe: (() => void)[] = [];
   private ticking = false;
@@ -136,7 +141,7 @@ export class ThreadMessages {
 
   /** Threads that wait for reports (snapshots). */
   list(): ThreadWaits[] {
-    return [...this.waits].map(([threadId, asked]) => ({ threadId, asked }));
+    return [...this.waits].map(([threadId, w]) => ({ threadId, ...w }));
   }
 
   /** send_to_thread: `text` from `callerId` to `threadId`. */
@@ -222,6 +227,18 @@ export class ThreadMessages {
     this.look();
   }
 
+  /** `reader` has just read the end of `about`: once that has stopped, a report would say it again. */
+  wasRead(reader: string, about: string): void {
+    const now = this.deps.clock.now();
+    const known = this.pending.filter(
+      (p) => p.to === reader && p.about === about && this.stateOf(p, now) === "stopped",
+    );
+    if (known.length === 0) return;
+    this.pending = this.pending.filter((p) => !known.includes(p));
+    this.write();
+    this.look();
+  }
+
   private works(threadId: string): void {
     const asked = this.pending.filter((p) => p.about === threadId);
     const news = asked.some((p) => !p.worked);
@@ -263,10 +280,12 @@ export class ThreadMessages {
     if (news) this.write();
     for (const threadId of new Set([...waits.keys(), ...this.waits.keys()])) {
       const asked = waits.get(threadId) ?? [];
-      if (JSON.stringify(asked) === JSON.stringify(this.waits.get(threadId) ?? [])) continue;
-      if (asked.length > 0) this.waits.set(threadId, asked);
+      if (asked.length === 0) this.held.delete(threadId);
+      const now = { asked, ...(this.held.has(threadId) ? { held: true } : {}) };
+      if (JSON.stringify(now) === JSON.stringify(this.waits.get(threadId) ?? { asked: [] })) continue;
+      if (asked.length > 0) this.waits.set(threadId, now);
       else this.waits.delete(threadId);
-      this.deps.bus.publish("thread.waits", { threadId, asked }, threadId);
+      this.deps.bus.publish("thread.waits", { threadId, ...now }, threadId);
     }
   }
 
@@ -329,8 +348,7 @@ export class ThreadMessages {
     needsUser: Pending[],
     now: number,
   ): Promise<void> {
-    const max = Math.max(LAST_MIN, Math.min(LAST_MAX, Math.floor(REPORT_MAX / about.length)));
-    const parts = await Promise.all(about.map((p) => this.describe(p, max)));
+    const parts = await Promise.all(about.map((p) => this.describe(p)));
     const names = (list: Pending[]) => list.map((p) => named(p.title, p.about)).join(", ");
     const text = [
       `Report from Undercut, not from the user: ${about.length === 1 ? "a thread you asked has" : `${about.length} threads you asked have`} stopped.`,
@@ -348,14 +366,19 @@ export class ThreadMessages {
         "someone: answer it with send_to_thread, read more with read_threads, and ask the user what only they can decide.",
     ].join("\n\n");
     try {
-      await this.deps.threads.sendPrompt(to, { text, whileWorking: "queue" });
+      await this.deps.threads.sendPrompt(to, { text, whileWorking: "queue" }, { keepBox: true });
     } catch (err) {
-      // A dialog is open there, or its claude is not in front: later.
-      this.retryAt.set(to, now + RETRY_MS);
+      // The user is typing there, a dialog is open, or its claude is not in front: later.
+      const since = this.held.get(to);
+      this.retryAt.set(to, now + (now - (since ?? now) < HELD_LONG_MS ? RETRY_MS : RETRY_SLOW_MS));
+      if (since !== undefined) return;
+      this.held.set(to, now);
+      this.look();
       this.deps.log?.(`report to ${to} waits`, err);
       return;
     }
     this.retryAt.delete(to);
+    this.held.delete(to);
     // Asked again meanwhile: that is another report.
     this.pending = this.pending.filter((p) => !about.includes(p));
     for (const p of this.pending) if (p.to === to) p.stoppedAt = undefined;
@@ -369,7 +392,7 @@ export class ThreadMessages {
     });
   }
 
-  private async describe(p: Pending, max: number): Promise<string> {
+  private async describe(p: Pending): Promise<string> {
     const thread = this.deps.store.getThread(p.about);
     if (!thread) return `## ${named(p.title, p.about)}\nIt was deleted.`;
     if (!this.readable(p)) {
@@ -391,7 +414,7 @@ export class ThreadMessages {
     if (!p.worked && !last) {
       return `${title}\n${state}It has not started to work: it may wait for the user at a dialog.`;
     }
-    return `${title}\n${state}${last ? `Its last message:\n\n${clip(last, max)}` : "It has said nothing since you asked: it may have been interrupted."}`;
+    return `${title}\n${state}${last ? `Its last message:\n\n${clip(last, LAST_MAX)}` : "It has said nothing since you asked: it may have been interrupted."}`;
   }
 
   private read(): Pending[] {

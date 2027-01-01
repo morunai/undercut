@@ -9,8 +9,10 @@ import { InMemoryEventBus } from "../events/bus";
 import { MemoryAuditLog } from "../permissions/audit";
 import {
   ASKING_MS,
+  HELD_LONG_MS,
   REPORT_BY_MS,
   REPORT_KEPT_MS,
+  RETRY_SLOW_MS,
   SETTLE_MS,
   START_MS,
   ThreadMessages,
@@ -46,8 +48,9 @@ function setup(limits: ThreadMessagesDeps["limits"] = {}) {
   const audit = new MemoryAuditLog();
   const said = new Map<string, TranscriptMessage[]>();
   const agents = new Set<string>();
-  const sent: { to: string; req: PromptRequest }[] = [];
+  const sent: { to: string; req: PromptRequest; opts?: { keepBox?: boolean } }[] = [];
   const refuse = new Set<string>();
+  const tries: string[] = [];
   const bus = new InMemoryEventBus({ clock });
   const waits: ThreadWaits[] = [];
   bus.on("thread.waits", (e) => waits.push(e.payload));
@@ -59,9 +62,10 @@ function setup(limits: ThreadMessagesDeps["limits"] = {}) {
       } as unknown as ThreadMessagesDeps["store"],
       bus,
       threads: {
-        sendPrompt: async (to, req) => {
+        sendPrompt: async (to, req, opts) => {
+          tries.push(to);
           if (refuse.has(to)) throw new CcxError("conflict", "a dialog is open");
-          sent.push({ to, req });
+          sent.push({ to, req, ...(opts ? { opts } : {}) });
           return { ok: true, delivery: "submitted" };
         },
       },
@@ -92,7 +96,7 @@ function setup(limits: ThreadMessagesDeps["limits"] = {}) {
     clock.advance(SETTLE_MS);
     await m.tick();
   };
-  return { rows, clock, audit, bus, waits, agents, sent, refuse, make, status, remove, say, settle };
+  return { rows, clock, audit, bus, waits, agents, sent, refuse, tries, make, status, remove, say, settle };
 }
 
 const refusal = (p: Promise<unknown>) =>
@@ -379,28 +383,94 @@ describe("ThreadMessages", () => {
     m.stop();
   });
 
-  test("the reports of many threads share the room there is", async () => {
+  test("a report says how each thread ended, not all it said", async () => {
     const { make, sent, status, settle, say, rows, clock } = setup();
     const m = make();
-    const run = async (count: number) => {
-      const ids = Array.from({ length: count }, (_, i) => `t${i}`);
-      for (const id of ids) {
-        rows.set(id, thread(id));
-        m.expect("lead", id);
-        status(id, "working");
+    const ids = Array.from({ length: 20 }, (_, i) => `t${i}`);
+    for (const id of ids) {
+      rows.set(id, thread(id));
+      m.expect("lead", id);
+      status(id, "working");
+    }
+    clock.advance(1);
+    for (const id of ids) say(id, `${"x".repeat(5000)} END ${id}.`);
+    for (const id of ids) status(id, "idle");
+    await settle(m);
+    const text = sent.at(-1)?.req.text ?? "";
+    for (const id of ids) expect(text).toContain(`END ${id}.`);
+    expect(text.length).toBeLessThan(20 * 760 + 600);
+    expect(text).toContain("read_threads has the whole");
+    m.stop();
+  });
+
+  test("a report does not push away what the user is typing: it is held, and the apps know", async () => {
+    const { make, sent, status, settle, say, refuse, clock, waits } = setup();
+    const m = make();
+    m.expect("lead", "a");
+    status("a", "working");
+    clock.advance(1);
+    say("a", "Done.");
+    status("a", "idle");
+    refuse.add("lead");
+    await settle(m);
+    expect(sent).toHaveLength(0);
+    expect(m.list()).toEqual([
+      { threadId: "lead", asked: [{ threadId: "a", title: "Title a", state: "stopped" }], held: true },
+    ]);
+    expect(waits.at(-1)?.held).toBe(true);
+    refuse.clear();
+    clock.advance(3_000);
+    await m.tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.opts).toEqual({ keepBox: true });
+    expect(m.list()).toEqual([]);
+    m.stop();
+  });
+
+  test("a report held for long is tried less often", async () => {
+    const { make, status, settle, say, refuse, clock, tries } = setup();
+    const m = make();
+    m.expect("lead", "a");
+    status("a", "working");
+    clock.advance(1);
+    say("a", "Done.");
+    status("a", "idle");
+    refuse.add("lead");
+    await settle(m);
+    const during = async (ms: number) => {
+      const before = tries.length;
+      for (let t = 0; t < ms; t += 1_000) {
+        clock.advance(1_000);
+        await m.tick();
       }
-      clock.advance(1);
-      for (const id of ids) say(id, `${"x".repeat(5000)} END ${id}.`);
-      for (const id of ids) status(id, "idle");
-      await settle(m);
-      const text = sent.at(-1)?.req.text ?? "";
-      for (const id of ids) expect(text).toContain(`END ${id}.`);
-      return text.length;
+      return tries.length - before;
     };
-    expect(await run(1)).toBeWithin(3000, 3800);
-    expect(await run(20)).toBeWithin(23_000, 27_500);
-    expect(await run(50)).toBeWithin(30_000, 37_000); // 600 each
-    expect(sent).toHaveLength(3);
+    expect(await during(HELD_LONG_MS)).toBeGreaterThan(15);
+    await during(RETRY_SLOW_MS);
+    expect(await during(10 * RETRY_SLOW_MS)).toBe(10);
+    m.stop();
+  });
+
+  test("what the asker has read since the thread stopped is not reported again", async () => {
+    const { make, sent, status, settle, say, clock } = setup();
+    const m = make();
+    m.expect("lead", "a");
+    m.expect("lead", "b");
+    status("a", "working");
+    status("b", "working");
+    m.wasRead("lead", "a"); // still at work: its end is news
+    expect(m.list()[0]?.asked).toHaveLength(2);
+    clock.advance(1);
+    say("a", "A is done.");
+    say("b", "B is done.");
+    status("a", "idle");
+    m.wasRead("b", "a"); // somebody else
+    m.wasRead("lead", "a");
+    status("b", "idle");
+    await settle(m);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.req.text).toContain("B is done.");
+    expect(sent[0]?.req.text).not.toContain("A is done.");
     m.stop();
   });
 

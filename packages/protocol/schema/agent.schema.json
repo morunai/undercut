@@ -68,9 +68,37 @@
     "outputPath": {
       "type": "string",
       "description": "Live output file (`tool_response.outputFile` / `backgroundOutputPath`)."
+    },
+    "workflow": {
+      "$ref": "#/$defs/AgentWorkflow",
+      "description": "The workflow run this agent belongs to. Absent: none."
+    },
+    "doing": {
+      "type": "string",
+      "description": "What it did last, in a few words (\"Edit ThreadChat.swift\"). Of use while it runs."
     }
   },
   "$defs": {
+    "AgentWorkflow": {
+      "title": "AgentWorkflow",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Claude Code's id of the run (`wf_…`)."
+        },
+        "name": {
+          "type": "string",
+          "description": "The workflow's own name."
+        },
+        "phase": {
+          "type": "string",
+          "description": "The phase the agent runs in."
+        }
+      }
+    },
     "AgentKind": {
       "title": "AgentKind",
       "type": "string",

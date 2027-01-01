@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Thread } from "@ccx/protocol";
+import type { Thread, TranscriptMessage } from "@ccx/protocol";
 import { ManualClock } from "../clock";
 import { InMemoryEventBus } from "../events";
 import { createIdProvider } from "../ids";
@@ -10,7 +10,7 @@ import { createStore, type SqliteStore } from "../store";
 import { makeProject, makeSession, makeThread, T0 } from "../store/fixtures";
 import { type CreateTranscriptsOptions, createTranscripts, type Transcripts } from "./create";
 import { createStoreForkSink } from "./fork-sink";
-import { COPIED_TAIL, type SessionTitleSink } from "./pipeline";
+import { COPIED_TAIL, doingText, type SessionTitleSink } from "./pipeline";
 import {
   AGENTS,
   ASLUG,
@@ -96,6 +96,24 @@ beforeEach(() => {
 
 afterEach(async () => {
   await t?.stop();
+});
+
+describe("what an agent is doing", () => {
+  const use = (name: string, input: Record<string, unknown>) =>
+    ({ kind: "tool_use", uuid: "u", ts: T0, toolUseId: "t", name, input }) as TranscriptMessage;
+  test("its last step, in a few words", () => {
+    expect(doingText([use("Edit", { file_path: "/x/src/ThreadChat.swift" })])).toBe("Edit ThreadChat.swift");
+    expect(doingText([use("Bash", { command: "bun test", description: "Run the tests" })])).toBe("Run the tests");
+    expect(doingText([use("Grep", { pattern: "held" })])).toBe("Grep held");
+    expect(
+      doingText([
+        use("Read", { file_path: "a" }),
+        { kind: "assistant_text", uuid: "u", ts: T0, text: "Now\nthe rest" } as TranscriptMessage,
+      ]),
+    ).toBe("Now the rest");
+    expect(doingText([use("Bash", { command: "x".repeat(500) })])?.length).toBe(100);
+    expect(doingText([])).toBeUndefined();
+  });
 });
 
 describe("batches → events and agents (D24: hooks missed)", () => {

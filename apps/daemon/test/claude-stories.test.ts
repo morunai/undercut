@@ -105,6 +105,30 @@ describe.skipIf(!claude)("a Mac and an iPhone, one daemon", () => {
     expect(await reports()).toHaveLength(1);
   });
 
+  test.concurrent("a report waits while the user types in the asking thread, and leaves the text alone", async () => {
+    const [lead, worker] = await Promise.all([on.open(), on.open()]);
+    const reports = async () => (await lead.said()).filter((m) => m.startsWith("Report from Undercut"));
+    await lead.send("hello");
+    await lead.is("idle");
+    const from = Date.now();
+    await on.api("POST", `/v1/threads/${worker.id}/prompt`, { text: "do:slow the totals", reportBack: true }, lead.id);
+    for (const key of ["h", "a", "l", "f"]) lead.key(key);
+    const held = () =>
+      on.mac.events.some(
+        (e) =>
+          e.type === "thread.waits" &&
+          e.threadId === lead.id &&
+          e.at >= from &&
+          JSON.stringify(e).includes('"held":true'),
+      );
+    await until(held, "the report is held", 60_000);
+    await Bun.sleep(7000);
+    expect(await reports()).toHaveLength(0);
+    expect(lead.screen()).toMatch(/❯\shalf/);
+    for (let i = 0; i < 4; i++) lead.key("BSpace");
+    await until(async () => (await reports()).length === 1, "the report", 20_000);
+  });
+
   test.concurrent("a message to a thread that asks for permission is refused; a report waits for its agents", async () => {
     const [lead, worker] = await Promise.all([on.open(), on.open()]);
     const send = (text: string) =>

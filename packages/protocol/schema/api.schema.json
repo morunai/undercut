@@ -885,6 +885,10 @@
         "groupId": {
           "type": "string",
           "description": "Put the new thread in this ThreadGroup (must belong to the thread's project, else 400 and nothing is created). Default: ungrouped."
+        },
+        "topLevel": {
+          "type": "boolean",
+          "description": "Only matters from another thread's Claude (X-Ccx-Thread-Id): its new thread is nested under the calling thread when both are in the same project; true keeps it at the top level."
         }
       }
     },
