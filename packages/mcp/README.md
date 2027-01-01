@@ -21,8 +21,9 @@ It is spawned by `claude` and talks to the ccx daemon over HTTP. It holds no sta
 | `rename_branch`   | `name` (git branch name)                                                       | `POST /v1/threads/$CCX_THREAD_ID/rename-branch {name}`                                           |
 | `set_group`       | `name` (≤ 100 chars, `""` ungroups; created when the project has none)         | `GET /v1/state` → `POST /v1/projects/:id/groups`? → `PATCH /v1/threads/$CCX_THREAD_ID {groupId}` |
 
-`spawn_thread`, `spawn_fork` with a prompt and `send_to_thread` take `report_back` (default true): when that thread
-stops, its last message arrives in the calling thread, once.
+`spawn_thread`, `spawn_fork` with a prompt and `send_to_thread` take `report_back` (default true): its last
+message arrives in the calling thread, once. The reports of all threads it asked come together, in one message, when none
+of them works any more.
 
 Request/response shapes: [API_CONTRACT.md](API_CONTRACT.md).
 

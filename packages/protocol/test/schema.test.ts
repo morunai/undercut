@@ -239,6 +239,8 @@ describe("events", () => {
         ],
       },
     },
+    { type: "thread.waits", seq: 5, ts: 5, threadId: fx.thread.id, payload: fx.waits },
+    { type: "thread.waits", seq: 5, ts: 5, payload: { threadId: fx.thread.id, asked: [] } },
     { type: "session.started", seq: 6, ts: 6, threadId: fx.thread.id, payload: { session: fx.session } },
     { type: "session.updated", seq: 6, ts: 6, threadId: fx.fork.id, payload: { session: fx.forkSession } },
     { type: "agent.started", seq: 7, ts: 7, threadId: fx.thread.id, payload: { agent: fx.shell } },
@@ -380,6 +382,7 @@ describe("events", () => {
         "thread.status",
         "thread.activity",
         "thread.pullRequests",
+        "thread.waits",
         "thread.updated",
       ].sort(),
     );

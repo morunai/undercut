@@ -394,6 +394,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     };
     let lastRecovery: RecoveryInfo | undefined;
     let handoffs: Handoffs | undefined;
+    let messages: ThreadMessages | undefined;
     // Created below (it needs `threads`); the thread service asks it about outside claude processes.
     let elsewhereTracker: ElsewhereTracker | undefined;
     // Linked worktrees of repo projects (ccx-made and external), observed only.
@@ -425,6 +426,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         pullRequests?.viewed();
         return pullRequests?.list() ?? [];
       },
+      waits: () => messages?.list() ?? [],
       recovery: () => lastRecovery,
       bus,
       ids,
@@ -690,7 +692,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const uploadSweep = setInterval(sweepUploads, 6 * 60 * 60 * 1000);
     uploadSweep.unref?.();
     cleanups.push(() => clearInterval(uploadSweep));
-    const messages = new ThreadMessages({
+    messages = new ThreadMessages({
       store,
       bus,
       threads,
@@ -700,7 +702,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       audit,
       log,
     });
-    cleanups.push(() => messages.stop());
+    cleanups.push(() => messages?.stop());
     server = startServer({
       hostnames: config.bindAddresses,
       port: opts.port ?? config.port,

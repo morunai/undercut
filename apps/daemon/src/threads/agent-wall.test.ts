@@ -93,6 +93,12 @@ test("the list has the others without a word of what they are about", async () =
   const claudes = (await call(shell("claude"), "GET", "/state")).body;
   expect(JSON.stringify(claudes)).not.toMatch(/SECRET (codex|note)/);
   expect((await call({}, "GET", "/state")).body.threads).toEqual(store.snapshot(1).threads);
+  threads.snapshot = () => ({
+    ...store.snapshot(1),
+    waits: ["claude1", "codex2"].map((threadId) => ({ threadId, asked: [] })),
+  });
+  expect((await call(tools("codex1"), "GET", "/state")).body.waits?.map((w) => w.threadId)).toEqual(["codex2"]);
+  threads.snapshot = () => store.snapshot(1);
   // Events would tell all of it.
   expect((await call(shell("codex"), "GET", "/events")).status).toBe(403);
 });

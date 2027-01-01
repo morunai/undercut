@@ -282,11 +282,15 @@ When Claude names another thread it writes a link to it (`[any words](ccx://thre
 ### Let one thread run the others
 
 Ask Claude in one thread to hand work to another ("give the totals to the invoice thread"), or to start new ones. When
-a thread it asked stops, that thread's last message arrives in the asking one by itself, so Claude can check it, answer
-it or ask you.
+the threads it asked have stopped, their last messages arrive in the asking one by themselves, so Claude can check them,
+answer or ask you.
 
 - The other thread reads that the message is from Claude in your thread, not from you.
 - A permission or a question on screen stays yours: a message is refused until you have answered.
+- However many threads were asked, one message comes, when none of them works any more. Ten minutes after the first one
+  stopped it comes without the rest: it names the threads that still work, and their reports follow later.
+- A thread that waits for you does not hold up the others. The message names it, and its own report comes when it stops.
+- Ask "how are my threads doing?" at any time: Claude reads the threads and answers, and sends them nothing.
 - A report comes once per request, also after the daemon restarted. It waits while the asking thread is not running, for
   a day at most.
 - There are limits (20 messages per hour from one thread to another), so two threads cannot talk forever.

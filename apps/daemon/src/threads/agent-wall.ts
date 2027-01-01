@@ -100,6 +100,7 @@ export class AgentWall {
       statuslines: mine(state.statuslines),
       ...(state.activities ? { activities: mine(state.activities) } : {}),
       ...(state.pullRequests ? { pullRequests: mine(state.pullRequests) } : {}),
+      ...(state.waits ? { waits: mine(state.waits) } : {}),
       ...(state.terminals ? { terminals: mine(state.terminals) } : {}),
     };
   }

@@ -180,6 +180,7 @@ function stringsFirst(src: string): string {
  */
 export const SWIFT_ENUM_FALLBACKS: Record<string, string | null> = {
   ThreadActivityState: "done",
+  AskedThreadState: "working",
   TokensDirection: "down",
   AgentKind: "subagent",
   AgentStatus: "done",

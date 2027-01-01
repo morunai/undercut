@@ -163,6 +163,9 @@ import Foundation
 /// The TUI's working indicator of a thread changed (see ThreadActivity). Sent at most about
 /// once a second per working thread. `activity` absent = nothing to show (cleared).
 ///
+/// What a thread waits for from others changed (see ThreadWaits): the full list, `asked`
+/// empty when it waits for none any more.
+///
 /// The pull requests of a thread changed (see ThreadPullRequests): the full list, empty when
 /// it has none any more.
 ///
@@ -274,6 +277,7 @@ public struct EventPayload: Codable {
     public let previousStatus: ThreadStatus?
     public let status: ThreadStatus?
     public let activity: ThreadActivity?
+    public let asked: [AskedThread]?
     public let pullRequests: [PullRequest]?
     public let session: Session?
     public let agent: Agent?
@@ -324,6 +328,7 @@ public struct EventPayload: Codable {
         case previousStatus = "previousStatus"
         case status = "status"
         case activity = "activity"
+        case asked = "asked"
         case pullRequests = "pullRequests"
         case session = "session"
         case agent = "agent"
@@ -354,7 +359,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, whole: Bool?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, asked: [AskedThread]?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, whole: Bool?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -362,6 +367,7 @@ public struct EventPayload: Codable {
         self.previousStatus = previousStatus
         self.status = status
         self.activity = activity
+        self.asked = asked
         self.pullRequests = pullRequests
         self.session = session
         self.agent = agent
@@ -555,6 +561,36 @@ public enum AgentStatus: String, Codable {
     case running = "running"
     case starting = "starting"
     case stopped = "stopped"
+}
+
+// MARK: - AskedThread
+public struct AskedThread: Codable {
+    public let state: AskedThreadState
+    /// May be deleted meanwhile.
+    public let threadID: String
+    /// Its title now, or the last one it had.
+    public let title: String
+
+    public enum CodingKeys: String, CodingKey {
+        case state = "state"
+        case threadID = "threadId"
+        case title = "title"
+    }
+
+    public init(state: AskedThreadState, threadID: String, title: String) {
+        self.state = state
+        self.threadID = threadID
+        self.title = title
+    }
+}
+
+/// `working`: not done yet (also: not begun). `needs_user`: it waits for the user's
+/// permission or answer; the others' report does not wait for it. `stopped`: what it said
+/// last is ready to be sent.
+public enum AskedThreadState: String, Codable {
+    case needsUser = "needs_user"
+    case stopped = "stopped"
+    case working = "working"
 }
 
 /// A device that presented the pairing code and waits for the Mac's answer (GET
@@ -1956,6 +1992,9 @@ public struct StateSnapshot: Codable {
     /// the `terminals` capability.
     public let terminals: [AuxTerminal]?
     public let threads: [Thread]
+    /// Threads that wait for the reports of others (ThreadWaits); only those that wait. Daemons
+    /// with the `thread.waits` capability.
+    public let waits: [ThreadWaits]?
     /// Linked worktrees of repo projects (ccx-made and external). Absent from daemons without
     /// the `worktrees` capability.
     public let worktrees: [ProjectWorktree]?
@@ -1975,10 +2014,11 @@ public struct StateSnapshot: Codable {
         case statuslines = "statuslines"
         case terminals = "terminals"
         case threads = "threads"
+        case waits = "waits"
         case worktrees = "worktrees"
     }
 
-    public init(activities: [ThreadActivity]?, agents: [Agent], availableAgents: [AgentInfo]?, groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], pullRequests: [ThreadPullRequests]?, recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], worktrees: [ProjectWorktree]?) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], availableAgents: [AgentInfo]?, groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], pullRequests: [ThreadPullRequests]?, recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], waits: [ThreadWaits]?, worktrees: [ProjectWorktree]?) {
         self.activities = activities
         self.agents = agents
         self.availableAgents = availableAgents
@@ -1993,6 +2033,7 @@ public struct StateSnapshot: Codable {
         self.statuslines = statuslines
         self.terminals = terminals
         self.threads = threads
+        self.waits = waits
         self.worktrees = worktrees
     }
 }
@@ -2731,6 +2772,27 @@ public struct ThreadUnread: Codable {
     }
 }
 
+/// The threads that thread `threadId` asked with a report to come (send_to_thread,
+/// spawn_thread, spawn_fork) and whose report has not come yet. Their last messages arrive
+/// together, in one message, once none of them works any more (or 10 minutes after the first
+/// stopped). Oldest request first.
+// MARK: - ThreadWaits
+public struct ThreadWaits: Codable {
+    public let asked: [AskedThread]
+    /// The thread that asked.
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case asked = "asked"
+        case threadID = "threadId"
+    }
+
+    public init(asked: [AskedThread], threadID: String) {
+        self.asked = asked
+        self.threadID = threadID
+    }
+}
+
 /// A linked git worktree of a repo project (`git worktree list`, not the project folder
 /// itself): ccx-made thread worktrees and ones made outside ccx (`git worktree add
 /// ../repo-feature`). Observed only. Refreshed every 30 s and right after a Bash command
@@ -2807,6 +2869,7 @@ public enum EventType: String, Codable {
     case threadPullRequests = "thread.pullRequests"
     case threadStatus = "thread.status"
     case threadUpdated = "thread.updated"
+    case threadWaits = "thread.waits"
     case transcriptAppended = "transcript.appended"
     case transcriptPartial = "transcript.partial"
 }
@@ -6080,6 +6143,12 @@ extension AgentKind {
 extension AgentStatus {
     public init(from decoder: Decoder) throws {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .done
+    }
+}
+
+extension AskedThreadState {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .working
     }
 }
 

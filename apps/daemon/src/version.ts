@@ -73,4 +73,5 @@ export const DAEMON_CAPABILITIES = [
   "thread.viewAgent",
   "agents.codex",
   "thread.handoff",
+  "thread.waits",
 ] as const;

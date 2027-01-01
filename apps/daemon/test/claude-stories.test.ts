@@ -89,11 +89,11 @@ describe.skipIf(!claude)("a Mac and an iPhone, one daemon", () => {
     await worker.is("working");
     await Bun.sleep(1000);
     expect(await send("do:slow the totals")).toMatchObject({ httpStatus: 200, delivery: "queued" });
-    // Busy too when the report comes.
+    // Busy too when the report comes: it is held for 30 s after the request, or until that turn is over.
     await worker.is("idle", 30_000);
     await lead.send("do:nap");
     const at = Date.now();
-    await until(async () => (await reports()).length === 1, "the report", 30_000);
+    await until(async () => (await reports()).length === 1, "the report", 45_000);
     took("stopped -> report read", Date.now() - at);
     const got = (await worker.said()).find((m) => m.includes("the totals"));
     expect(got).toStartWith("Message from Claude in the thread");

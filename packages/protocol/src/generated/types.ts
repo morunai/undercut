@@ -1153,6 +1153,51 @@ export type ThreadActivityState = "working" | "done";
 export type TokensDirection = "up" | "down";
 
 /**
+ * What a thread waits for from others changed (see ThreadWaits): the full list, `asked`
+ * empty when it waits for none any more.
+ */
+export type ThreadWaitsEvent = {
+    payload: ThreadWaitsEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "thread.waits";
+}
+
+export type ThreadWaitsEventPayload = {
+    asked:    AskedThread[];
+    threadId: string;
+}
+
+export type AskedThread = {
+    state: AskedThreadState;
+    /**
+     * May be deleted meanwhile.
+     */
+    threadId: string;
+    /**
+     * Its title now, or the last one it had.
+     */
+    title: string;
+}
+
+/**
+ * `working`: not done yet (also: not begun). `needs_user`: it waits for the user's
+ * permission or answer; the others' report does not wait for it. `stopped`: what it said
+ * last is ready to be sent.
+ */
+export type AskedThreadState = "working" | "needs_user" | "stopped";
+
+/**
  * The pull requests of a thread changed (see ThreadPullRequests): the full list, empty when
  * it has none any more.
  */
@@ -2948,6 +2993,11 @@ export type StateSnapshot = {
     terminals?: AuxTerminal[];
     threads:    Thread[];
     /**
+     * Threads that wait for the reports of others (ThreadWaits); only those that wait. Daemons
+     * with the `thread.waits` capability.
+     */
+    waits?: ThreadWaits[];
+    /**
      * Linked worktrees of repo projects (ccx-made and external). Absent from daemons without
      * the `worktrees` capability.
      */
@@ -2995,6 +3045,20 @@ export type AgentInfo = {
 export type ThreadPullRequests = {
     pullRequests: PullRequest[];
     threadId:     string;
+}
+
+/**
+ * The threads that thread `threadId` asked with a report to come (send_to_thread,
+ * spawn_thread, spawn_fork) and whose report has not come yet. Their last messages arrive
+ * together, in one message, once none of them works any more (or 10 minutes after the first
+ * stopped). Oldest request first.
+ */
+export type ThreadWaits = {
+    asked: AskedThread[];
+    /**
+     * The thread that asked.
+     */
+    threadId: string;
 }
 
 /**
@@ -4986,6 +5050,7 @@ export type Event =
   | ThreadDeletedEvent
   | ThreadStatusEvent
   | ThreadActivityEvent
+  | ThreadWaitsEvent
   | ThreadPullRequestsEvent
   | SessionStartedEvent
   | SessionUpdatedEvent
@@ -5030,6 +5095,7 @@ export const EVENT_TYPES = [
   "thread.deleted",
   "thread.status",
   "thread.activity",
+  "thread.waits",
   "thread.pullRequests",
   "session.started",
   "session.updated",

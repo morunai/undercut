@@ -124,6 +124,9 @@ describe("tool listing", () => {
     const s = await connect(ccxEnv());
     expect(s.client.getInstructions()).toContain("rename_thread");
     expect(s.client.getInstructions()).toContain("(ccx://thread/<id>)");
+    expect(s.client.getInstructions()).toContain("a message costs the other thread a turn");
+    // Claude Code cuts longer ones.
+    expect(s.client.getInstructions()?.length).toBeLessThan(2048);
   });
 });
 
@@ -376,6 +379,7 @@ describe("send_to_thread", () => {
     expect(r.isError).toBe(false);
     expect(r.text).toContain("invoice export");
     expect(r.text).toContain("do not wait or poll");
+    expect(r.text).toContain("together with those of the other threads");
     const post = must(daemon.requests.at(-1));
     expect(`${post.method} ${post.path}`).toBe("POST /v1/threads/t4/prompt");
     expect(post.threadHeader).toBe("t1");
