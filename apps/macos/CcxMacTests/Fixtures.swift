@@ -281,6 +281,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func deleteTerminal(id: String) async throws { try record("deleteTerminal \(id)") }
     var changesResult: ThreadChanges?
     func threadChanges(id: String) async throws -> ThreadChanges? { try record("changes \(id)"); return changesResult }
+    var folderResult: String?
+    func threadFolder(id: String) async throws -> String? { try record("folder \(id)"); return folderResult }
     func updateThread(id: String, patch: ThreadPatch) async throws { try record("updateThread \(id) \(patch)") }
     func setIcon(id: String, kind: String?) async throws { try record("setIcon \(id) \(kind ?? "automatic")") }
     var moveResult: CcxThread?

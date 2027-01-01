@@ -289,7 +289,7 @@ private struct StepDetail: View {
         case .orphanResult(let m):
             SectionText(section: .init(label: "Output", body: .output(m.content ?? "", fromEnd: true), isError: m.isError == true)).modifier(ChatWell())
         case .thinking(let m):
-            MarkdownBody(markdown: m.text ?? "").font(.system(size: 13 * k)).foregroundStyle(Chrome.textSecondary)
+            MarkdownBody(markdown: m.text ?? "", size: 13, color: Chrome.textSecondary).font(.system(size: 13 * k)).foregroundStyle(Chrome.textSecondary)
         default:
             EmptyView()
         }
@@ -618,7 +618,7 @@ private struct CompactionRow: View {
                         Spacer()
                         ChatCopy(text: summary, help: "Copy summary")
                     }
-                    MarkdownBody(markdown: summary).foregroundStyle(Chrome.textSecondary)
+                    MarkdownBody(markdown: summary, color: Chrome.textSecondary).foregroundStyle(Chrome.textSecondary)
                 }
                 .font(.system(size: 13 * k)).padding(16).modifier(ChatWell())
             }

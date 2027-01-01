@@ -334,6 +334,10 @@ private struct ThreadHeader: View {
                 }
                 .accessibilityIdentifier("drawer-button")
             }
+            if model.canOpenInEditor, thread.workingDirectory != nil {
+                BarButton(symbol: "chevron.left.forwardslash.chevron.right", help: "Open in \(CodeEditor.name)") { model.openInEditor(thread) }
+                    .accessibilityIdentifier("thread.editor")
+            }
             if thread.canShowChat, model.supports(.chat, thread) {
                 let chat = model.showsChat(thread)
                 BarButton(symbol: chat ? "apple.terminal" : "bubble.left.and.text.bubble.right",

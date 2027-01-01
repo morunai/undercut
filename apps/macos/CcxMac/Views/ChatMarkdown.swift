@@ -4,8 +4,11 @@ import SwiftUI
 /// 14 pt body font set by the caller.
 struct MarkdownBody: View {
     let markdown: String
+    /// Of its text, before `chatScale`.
+    var size: CGFloat = 14
+    var color = Chrome.textPrimary
 
-    var body: some View { MarkdownBlocksView(blocks: MarkdownCache.blocks(for: markdown)) }
+    var body: some View { MarkdownBlocksView(blocks: MarkdownCache.blocks(for: markdown), size: size, color: color) }
 }
 
 struct MarkdownBlocksView: View {
@@ -13,13 +16,56 @@ struct MarkdownBlocksView: View {
     let blocks: [MarkdownBlock]
     /// Claude has finished it: only then is it worth colouring the code.
     var settled = true
-    /// Its blocks appear one after the other.
+    /// It is being written: its blocks appear one after the other.
     var fadesIn = false
+    var size: CGFloat = 14
+    var color = Chrome.textPrimary
+
+    /// Paragraphs, headings and lists that follow each other are one text, so that a selection goes on from one to the
+    /// next. Not while it is being written: each block fades in by itself then.
+    struct Part: Identifiable {
+        var blocks: [MarkdownBlock]
+        var id: Int { blocks[0].id }
+    }
+
+    static func parts(_ blocks: [MarkdownBlock], joined: Bool) -> [Part] {
+        var parts: [Part] = []
+        for block in blocks {
+            if joined, isProse(block.kind), let last = parts.last?.blocks.last, isProse(last.kind) {
+                parts[parts.count - 1].blocks.append(block)
+            } else {
+                parts.append(Part(blocks: [block]))
+            }
+        }
+        return parts
+    }
+
+    private static func isProse(_ kind: MarkdownBlock.Kind) -> Bool {
+        switch kind {
+        case .paragraph, .heading, .list: true
+        default: false
+        }
+    }
+
+    /// One paragraph or heading alone is selected as a whole anyway, and a `Text` is cheaper.
+    static func needsOneText(_ part: Part) -> Bool {
+        if part.blocks.count > 1 { return true }
+        if case .list(let items) = part.blocks[0].kind { return items.count > 1 }
+        return false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13 * k) {
-            ForEach(blocks) { block in
-                render(block.kind).padding(.top, block.id > 0 && isHeading(block.kind) ? 8 * k : 0).modifier(FadeIn(isOn: fadesIn))
+            ForEach(Self.parts(blocks, joined: !fadesIn)) { part in
+                let block = part.blocks[0]
+                Group {
+                    if !fadesIn, Self.needsOneText(part) {
+                        ProseText(text: ProseText.text(part.blocks, size: size * k, scale: k, color: NSColor(color)))
+                    } else {
+                        render(block.kind)
+                    }
+                }
+                .padding(.top, block.id > 0 && isHeading(block.kind) ? 8 * k : 0).modifier(FadeIn(isOn: fadesIn))
             }
         }
         .lineSpacing(6 * k)
@@ -70,6 +116,181 @@ struct MarkdownBlocksView: View {
         case .rule:
             Divider()
         }
+    }
+}
+
+/// Several paragraphs as one text. A `Text` for each looks the same, but a selection ends where a `Text` ends.
+struct ProseText: NSViewRepresentable {
+    let text: NSAttributedString
+
+    func makeNSView(context: Context) -> ProseTextView { ProseTextView() }
+
+    func updateNSView(_ view: ProseTextView, context: Context) {
+        let openURL = context.environment.openURL
+        view.open = { openURL($0) }
+        view.show(text)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ProseTextView, context: Context) -> CGSize? {
+        nsView.show(text)
+        return nsView.size(fitting: proposal.width ?? .greatestFiniteMagnitude)
+    }
+
+    /// The text of the blocks, with the distances `MarkdownBlocksView` has between them.
+    static func text(_ blocks: [MarkdownBlock], size: CGFloat, scale k: CGFloat, color: NSColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        func add(_ text: NSAttributedString, lineSpacing: CGFloat, before: CGFloat = 0, after: CGFloat, indent: (CGFloat, CGFloat)? = nil) {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = lineSpacing
+            if let (marker, start) = indent {
+                style.tabStops = [NSTextTab(textAlignment: .right, location: marker), NSTextTab(textAlignment: .left, location: start)]
+                style.headIndent = start
+            }
+            let part = NSMutableAttributedString(attributedString: text)
+            part.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: size)]))
+            part.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: part.length))
+            // Only the last line has the distance to the next block below it: a block may hold line breaks.
+            let string = part.string as NSString
+            let first = string.paragraphRange(for: NSRange(location: 0, length: 0))
+            let last = string.paragraphRange(for: NSRange(location: part.length - 1, length: 0))
+            func change(_ range: NSRange, _ edit: (NSMutableParagraphStyle) -> Void) {
+                let old = part.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+                guard let new = (old ?? style).mutableCopy() as? NSMutableParagraphStyle else { return }
+                edit(new)
+                part.addAttribute(.paragraphStyle, value: new, range: range)
+            }
+            if indent != nil, last.location > first.location {
+                change(NSRange(location: NSMaxRange(first), length: part.length - NSMaxRange(first))) { $0.firstLineHeadIndent = $0.headIndent }
+            }
+            if before > 0, out.length > 0 { change(first) { $0.paragraphSpacingBefore = before } }
+            change(last) { $0.paragraphSpacing = after - lineSpacing }
+            out.append(part)
+        }
+        for block in blocks {
+            switch block.kind {
+            case .paragraph(let text):
+                add(styled(text, size: size, color: color), lineSpacing: 6 * k, after: 13 * k)
+            case .heading(let level, let text):
+                add(styled(text, size: (level == 1 ? 20 : level == 2 ? 17 : 15) * k, weight: .semibold, color: color),
+                    lineSpacing: 3 * k, before: 8 * k, after: 13 * k)
+            case .list(let items):
+                for item in items {
+                    let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+                    let marker = NSAttributedString(string: item.marker, attributes: [.font: font, .foregroundColor: NSColor(Chrome.textTertiary)])
+                    let line = NSMutableAttributedString(string: "\t", attributes: [.font: font])
+                    line.append(marker)
+                    line.append(NSAttributedString(string: "\t", attributes: [.font: font]))
+                    line.append(styled(item.text, size: size, color: color))
+                    let end = CGFloat(item.depth) * 18 + max(14, marker.size().width.rounded(.up))
+                    add(line, lineSpacing: 6 * k, after: (item.id == items.last?.id ? 13 : 7) * k, indent: (end, end + 8))
+                }
+            default:
+                break
+            }
+        }
+        if out.length > 0 { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+        return out
+    }
+
+    private static func styled(_ text: AttributedString, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        for run in text.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            let weight = intent.contains(.stronglyEmphasized) ? NSFont.Weight.bold : weight
+            var font = intent.contains(.code) ? NSFont.monospacedSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+            if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: run.foregroundColor.map { NSColor($0) } ?? color]
+            if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if run.underlineStyle != nil { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            if let back = run.backgroundColor { attributes[.backgroundColor] = NSColor(back) }
+            if let link = run.link { attributes[.link] = link }
+            out.append(NSAttributedString(string: String(text[run.range].characters), attributes: attributes))
+        }
+        return out
+    }
+}
+
+final class ProseTextView: NSTextView, NSTextViewDelegate {
+    var open: ((URL) -> Void)?
+    private var measured: (width: CGFloat, size: CGSize)?
+
+    convenience init() {
+        let storage = NSTextStorage(), layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        self.init(frame: .zero, textContainer: container)
+        isEditable = false
+        isSelectable = true
+        drawsBackground = false
+        textContainerInset = .zero
+        isVerticallyResizable = false
+        isHorizontallyResizable = false
+        container.widthTracksTextView = false
+        // The links look as `MarkdownParser` made them.
+        linkTextAttributes = [.cursor: NSCursor.pointingHand]
+        delegate = self
+    }
+
+    // The text system is the one made above, which its views keep.
+    override init(frame: NSRect, textContainer: NSTextContainer?) { super.init(frame: frame, textContainer: textContainer) }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ text: NSAttributedString) {
+        guard let textStorage, !textStorage.isEqual(to: text) else { return }
+        textStorage.setAttributedString(text)
+        measured = nil
+    }
+
+    func size(fitting width: CGFloat) -> CGSize {
+        if let measured, measured.width == width { return measured.size }
+        guard let textContainer, let layoutManager else { return .zero }
+        textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        layoutManager.ensureLayout(for: textContainer)
+        let used = layoutManager.usedRect(for: textContainer)
+        let size = CGSize(width: min(width, used.maxX.rounded(.up)), height: used.maxY.rounded(.up))
+        measured = (width, size)
+        return size
+    }
+
+    override func setFrameSize(_ new: NSSize) {
+        super.setFrameSize(new)
+        // SwiftUI may ask for other widths after the one it takes.
+        if let measured, measured.size.width != new.width { _ = size(fitting: new.width) }
+    }
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let link = link as? URL else { return false }
+        open?(link)
+        return true
+    }
+
+    // As with every other text: a click elsewhere ends the selection.
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        setSelectedRange(NSRange(location: 0, length: 0))
+        return true
+    }
+
+    /// Without a selection the menu is the message's.
+    override func menu(for event: NSEvent) -> NSMenu? { selectedRange().length > 0 ? super.menu(for: event) : nil }
+
+    /// Keys scroll the chat, but for those that change the selection.
+    override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.shift), selectedRange().length > 0 { super.keyDown(with: event) } else { nextResponder?.keyDown(with: event) }
+    }
+
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
+
+    override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        pasteboard.setString(Self.plain((string as NSString).substring(with: selectedRange())), forType: .string)
+    }
+
+    /// The tabs only place a list's markers.
+    static func plain(_ text: String) -> String {
+        text.replacing(/(^|\n)\t([^\t\n]+)\t/) { "\($0.1)\($0.2) " }
     }
 }
 

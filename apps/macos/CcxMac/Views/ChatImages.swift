@@ -174,9 +174,9 @@ extension AppModel {
         if isRemote {
             openRemoteFile(TerminalPath.addressForms(address).last ?? address, threadId: threadId)
         } else if let file = TerminalPath.file(linked: address, folders: folders(of: .thread(threadId)) ?? []) {
-            openChatFile(file)
+            if !showFile(file, line: CodeEditor.line(in: address)) { openChatFile(file) }
         } else {
-            store.toast = Toast(message: "File not found: \(link.path.removingPercentEncoding ?? address)")
+            openPath(address, ofThread: threadId)
         }
         return .handled
     }

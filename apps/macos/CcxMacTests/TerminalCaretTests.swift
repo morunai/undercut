@@ -37,6 +37,17 @@ final class TerminalCaretTests: XCTestCase {
         XCTAssertTrue(shown(t))
     }
 
+    /// At the display's own rate the fading caret alone kept the window server at half a core.
+    func testTheBlinkAsksForFewFrames() throws {
+        let caret: CaretView = terminal().view.caretView
+        caret.updateAnimation(to: true)
+        let blink = try XCTUnwrap(caret.layer.animation(forKey: "opacity"))
+        XCTAssertEqual(blink.preferredFrameRateRange.maximum, 30)
+        XCTAssertEqual(blink.repeatCount, .infinity)
+        caret.updateAnimation(to: false)
+        XCTAssertNil(caret.layer.animation(forKey: "opacity"))
+    }
+
     func testAComposedTextKeepsItsCaretWhenTheProgramHidesIt() {
         let t = terminal()
         t.view.setMarkedText("vie", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))

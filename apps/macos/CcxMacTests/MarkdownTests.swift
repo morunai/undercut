@@ -107,6 +107,76 @@ final class MarkdownTests: XCTestCase {
         XCTAssertTrue(scrolls(9))
     }
 
+    private static let prose = """
+    First a paragraph that is long enough to need a second line at the width it has here, with **bold** words and `code` in it.
+
+    ## What changed
+
+    1. The first point, which also goes on for so long that it needs more than the one line there is for it in here
+    2. The second point
+       - One below it
+
+    The last [paragraph](https://example.com).
+    """
+
+    @MainActor private func hosted(_ view: some View) -> NSHostingView<AnyView> {
+        let host = NSHostingView(rootView: AnyView(view.font(.system(size: 14)).foregroundStyle(Chrome.textPrimary).textSelection(.enabled)
+            .frame(width: 480).background(Color.ccxSurfaceBase)))
+        host.appearance = NSAppearance(named: .darkAqua)
+        host.frame.size = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+        return host
+    }
+
+    @MainActor private func proseView(in view: NSView) -> ProseTextView? {
+        view as? ProseTextView ?? view.subviews.lazy.compactMap { self.proseView(in: $0) }.first
+    }
+
+    /// A selection goes on from one paragraph or list item to the next, and what it copies reads like the reply.
+    @MainActor func testASelectionCrossesParagraphsAndListItems() throws {
+        let host = hosted(MarkdownBlocksView(blocks: MarkdownParser.parse(Self.prose)))
+        let view = try XCTUnwrap(proseView(in: host))
+        view.selectAll(nil)
+        let board = NSPasteboard(name: NSPasteboard.Name("ccx-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(view.writeSelection(to: board, types: view.writablePasteboardTypes))
+        let copied = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertTrue(copied.hasPrefix("First a paragraph"), copied)
+        XCTAssertTrue(copied.contains("\nWhat changed\n1. The first point"), copied)
+        XCTAssertTrue(copied.contains("\n2. The second point\n"), copied)
+        XCTAssertTrue(copied.hasSuffix("The last paragraph."), copied)
+
+        var opened: URL?
+        view.open = { opened = $0 }
+        let link = try XCTUnwrap(view.textStorage?.attribute(.link, at: (view.string as NSString).range(of: "paragraph", options: .backwards).location, effectiveRange: nil))
+        XCTAssertTrue(view.textView(view, clickedOnLink: link, at: 0))
+        XCTAssertEqual(opened?.host(), "example.com")
+
+        // One paragraph alone, a table and code keep their own views.
+        XCTAssertNil(proseView(in: hosted(MarkdownBlocksView(blocks: MarkdownParser.parse("One paragraph.")))))
+        XCTAssertEqual(MarkdownBlocksView.parts(MarkdownParser.parse("a\n\nb\n\n```\nc\n```\n\nd\n\ne"), joined: true).map(\.blocks.count), [2, 1, 2])
+    }
+
+    /// When a reply is finished its text must not move: as high as it was while it was being written.
+    @MainActor func testJoinedTextIsAsHighAsItsParts() throws {
+        for (name, text) in ["all": Self.prose, "paragraphs": "One line.\n\nAnother line.\n\nA third.", "list": "- a\n- b\n- c"] {
+            let blocks = MarkdownParser.parse(text)
+            let live = hosted(MarkdownBlocksView(blocks: blocks, fadesIn: true)), done = hosted(MarkdownBlocksView(blocks: blocks))
+            XCTAssertEqual(live.frame.height, done.frame.height, accuracy: 3, name)
+            guard let dir = ProcessInfo.processInfo.environment["CCX_TEST_RENDER_DIR"] else { continue }
+            for (kind, view) in ["live": live, "done": done] {
+                let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = view
+                RunLoop.main.run(until: Date() + 0.6)
+                let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appending(path: "prose-\(name)-\(kind).png"))
+                window.close()
+            }
+        }
+    }
+
     func testInvalidTablesRemainProse() {
         for input in ["a | b\n| --- |", "a | b\n--- | :abc:", "a \\| b\n| --- |"] {
             guard case .paragraph = MarkdownParser.parse(input).first?.kind else { return XCTFail(input) }

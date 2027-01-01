@@ -179,6 +179,9 @@ struct AppCommands: Commands {
             }
             .disabled(t == nil)
             Button("Reveal in Finder") { model.revealInFinder(t?.workingDirectory) }.disabled(t == nil || !model.canRevealInFinder)
+            if model.canOpenInEditor {
+                Button("Open in \(CodeEditor.name)") { if let t { here?.openInEditor(t) } }.disabled(t?.workingDirectory == nil)
+            }
             Divider()
             if let t, t.canShowChat {
                 Button(model.showsChat(t) ? "Show Terminal" : "Show Chat") { model.toggleChat(t) }

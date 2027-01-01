@@ -1846,6 +1846,22 @@
         }
       }
     },
+    "ThreadFolderResponse": {
+      "title": "ThreadFolderResponse",
+      "description": "GET /v1/threads/:id/folder (capability `thread.folder`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string",
+          "description": "Where the program in the thread's terminal works now: Claude can have moved on from the folder it was started in. Absent: nothing runs."
+        }
+      }
+    },
     "ThreadChangesResponse": {
       "title": "ThreadChangesResponse",
       "description": "GET /v1/threads/:id/changes (capability `thread.changes`).",

@@ -3,7 +3,8 @@ import SwiftUI
 
 // The animations that run as long as Claude works. SwiftUI computes each of their frames in the app (three breathing dots: 4.5 %
 // of a core, as much for a spinner's 8 frames a second); as Core Animation loops the window server draws them and the app
-// does nothing.
+// does nothing. A smooth loop says how often it needs a frame: at the display's own rate (120 Hz) a single 7-point ring kept the
+// window server at half a core.
 
 /// A view that only shows a looping layer: no clicks, not for VoiceOver.
 class LoopingLayerView: NSView {
@@ -35,6 +36,7 @@ struct BreathingRing: NSViewRepresentable {
     func updateNSView(_ view: RingView, context: Context) { view.color = NSColor(color) }
 
     final class RingView: LoopingLayerView {
+        private static let frameRate = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
         private let ring: CAShapeLayer = {
             let ring = CAShapeLayer()
             ring.fillColor = nil
@@ -62,6 +64,7 @@ struct BreathingRing: NSViewRepresentable {
                 let a = CAKeyframeAnimation(keyPath: keyPath)
                 a.values = [from, to, from]
                 a.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeOut)]
+                a.preferredFrameRateRange = Self.frameRate
                 return a
             }
             let breathe = CAAnimationGroup()
@@ -69,6 +72,7 @@ struct BreathingRing: NSViewRepresentable {
             breathe.duration = 2.6
             breathe.repeatCount = .infinity
             breathe.isRemovedOnCompletion = false
+            breathe.preferredFrameRateRange = Self.frameRate
             ring.add(breathe, forKey: "breathe")
         }
     }

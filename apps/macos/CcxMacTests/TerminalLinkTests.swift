@@ -41,6 +41,60 @@ final class TerminalLinkTests: XCTestCase {
         XCTAssertEqual(menu(view, col: 18).items.first?.title, "Copy")
     }
 
+    /// A plain click: on what the program shows as a link, not on every path it prints.
+    func testAPlainClickOpensWhatIsShownAsALink() {
+        let u = "\u{1b}[4m", off = "\u{1b}[24m"
+        let view = makeView("\(link("docs/PLAN.md", "plan")) \(u)main.ts\(off) \(u)docs/gone.md\(off) \(u)important\(off) main.ts")
+        func click(_ col: Int) -> String? {
+            view.programLink(at: CGPoint(x: (CGFloat(col) + 0.5) * view.cellSize.width, y: view.bounds.height - 0.5 * view.cellSize.height))
+        }
+        XCTAssertEqual(click(1), "docs/PLAN.md")
+        XCTAssertEqual(click(6), root.appending(path: "main.ts").path)
+        XCTAssertEqual(click(15), "docs/gone.md", "said to be missing, not ignored")
+        XCTAssertNil(click(29), "an underlined word")
+        XCTAssertNil(click(38), "a path without an underline takes ⌘")
+        XCTAssertNil(click(4))
+    }
+
+    /// Claude works in a repository below the folder its thread was started in.
+    func testAPathIsLookedForWhereClaudeWorksNow() async throws {
+        let repo = root.appending(path: "repo")
+        for d in ["repo/.git", "repo/src", "repo/notes"] { try FileManager.default.createDirectory(at: root.appending(path: d), withIntermediateDirectories: true) }
+        for f in ["repo/src/app.ts", "repo/notes/a.md"] { try Data().write(to: root.appending(path: f)) }
+        XCTAssertEqual(CodeEditor.upToCheckout(repo.appending(path: "src").path), [repo.appending(path: "src").path, repo.path])
+        XCTAssertEqual(CodeEditor.upToCheckout(root.path), [root.path])
+
+        let api = FakeAPI()
+        api.healthResult = HealthInfo(version: "1", capabilities: ["thread.folder"])
+        let model = AppModel(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"]), api: api, defaults: scratchDefaults())
+        await model.daemon.refreshHealth()
+        api.folderResult = repo.appending(path: "src").path
+        var opened: [String] = []
+        model.openText = { file, line in opened.append("\(file.lastPathComponent):\(line ?? 0)"); return true }
+        func until(_ done: () -> Bool) async throws { for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(20)) } }
+        model.openPath("src/app.ts:12", ofThread: "t1")
+        try await until { !opened.isEmpty }
+        XCTAssertEqual(opened, ["app.ts:12"])
+        model.openPath("notes/a.md", ofThread: "t1")
+        try await until { model.peekFile != nil }
+        XCTAssertEqual(model.peekFile.map { ($0 as NSString).lastPathComponent }, "a.md")
+        model.openPath("docs/none.md", ofThread: "t1")
+        try await until { model.store.toast != nil }
+        XCTAssertEqual(model.store.toast?.message, "File not found: docs/none.md")
+    }
+
+    func testWhatOpensInTheEditor() throws {
+        for f in ["a.yml", "Dockerfile", "a.sh", "a.astro"] { try Data().write(to: root.appending(path: f)) }
+        for (f, takes) in [("main.ts", true), ("a.yml", true), ("Dockerfile", true), ("a.sh", true), ("a.astro", true), ("docs", false), ("none.ts", false)] {
+            XCTAssertEqual(CodeEditor.takes(root.appending(path: f)), takes, f)
+        }
+        try Data().write(to: root.appending(path: "a.png"))
+        XCTAssertFalse(CodeEditor.takes(root.appending(path: "a.png")))
+        XCTAssertEqual(CodeEditor.line(in: "src/app.ts:12:4"), 12)
+        XCTAssertEqual(CodeEditor.line(in: "src/app.ts#L7"), 7)
+        XCTAssertNil(CodeEditor.line(in: "src/app.ts"))
+    }
+
     func testCommandClickGetsTheWholeAddress() throws {
         let view = makeView(link("https://example.com/a;b/đ", "web"))
         view.linkHighlightMode = .alwaysWithModifier

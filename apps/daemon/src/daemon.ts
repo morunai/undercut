@@ -710,6 +710,11 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       lanes,
       terminals,
       changes,
+      threadFolder: async (id) => {
+        const thread = store.getThread(id);
+        if (!thread) throw new CcxError("not_found", `thread ${id} not found`);
+        return thread.tmuxPaneId ? (await tmux.panePaths()).get(thread.tmuxPaneId) || undefined : undefined;
+      },
       messages,
       agents: agentsInfo,
       handoffs: handedOver,

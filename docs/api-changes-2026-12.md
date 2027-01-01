@@ -27,6 +27,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `thread.interrupt` | prompts while Claude works, `POST /v1/threads/:id/interrupt` ("Prompts while Claude works") |
 | `thread.viewAgent` | `POST /v1/threads/:id/view-agent` `{"agentId"?}`: the terminal shows that running subagent, or Claude itself without one; 409 when it cannot get there |
 | `thread.changes` | `GET /v1/threads/:id/changes` (§17) |
+| `thread.folder` | `GET /v1/threads/:id/folder` → `{threadId, folder?}`: where the program in the thread's terminal works now, which the paths Claude prints are relative to; no `folder` when nothing runs |
 | `thread.model` | `GET /v1/models`, `POST /v1/threads/:id/model`, `Statusline.modelId` and `effort` ("Model and effort") |
 | `agents.codex` | threads that run Codex: `Thread.agent`, `CreateThreadRequest.agent`, `GET /v1/agents` ("Threads of another agent") |
 | `thread.handoff` | give a thread to another agent: `GET` and `POST /v1/threads/:id/handoff`, `…/undo` ("Handoff") |
