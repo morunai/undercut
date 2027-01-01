@@ -237,6 +237,8 @@ ccx thread handoff <thread> --to codex # another agent continues; shows the text
   Settings: turn on **Undercut Helper** (if it is not listed, drag it in with **Show Helper in Finder**). Updates keep
   it on. Terminals that were open before the helper was installed are covered after a restart of the Mac. Claude and
   every program in a terminal can then read nearly all your files, Mail and Messages included.
+- **App background:** Settings → Terminal. **Black** out of the box, or **Graphite**. On black, the sidebar is as translucent as
+  the terminal.
 - **Translucent terminal:** Settings → Terminal → Background opacity (85% out of the box; 100% turns it off).
   Below 100%, the desktop behind the window shows through the terminals, blurred as much as **Blur** says; text and
   coloured cells stay opaque.

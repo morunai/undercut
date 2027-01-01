@@ -45,11 +45,11 @@ private struct TerminalSettingsPane: View {
         Form {
             Section {
                 Picker("App background", selection: $settings.black) {
-                    Text("Graphite").tag(false)
                     Text("Black").tag(true)
+                    Text("Graphite").tag(false)
                 }
                 .pickerStyle(.segmented)
-                Text("Black also colors a dark terminal theme. Background opacity and Blur below then apply to the sidebar too.")
+                Text("Black also applies to the terminal in the \(TerminalTheme.ccxDark.name) theme. Background opacity and Blur below then apply to the sidebar too.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section {

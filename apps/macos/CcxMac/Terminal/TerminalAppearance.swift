@@ -131,7 +131,8 @@ final class TerminalSettings {
     var backgroundBlur: Double { didSet { save() } }
     /// "Show a thread's terminals on the right" (beside the main terminal instead of under it).
     var drawerOnRight: Bool { didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") } }
-    /// The whole app on black instead of dark grey: chat, sidebar, and a dark terminal theme's background.
+    /// The whole app on black (the default) instead of dark grey: chat, sidebar, and the terminal in
+    /// Undercut's own theme. The other themes keep their background.
     /// How much shows through the terminal stays the user's choice (backgroundOpacity); the sidebar follows it.
     var black: Bool { didSet { defaults.set(black, forKey: "ccx.black") } }
     /// Running agents and shells as a small count beside a thread's title, not on a line of their own under it.
@@ -166,7 +167,7 @@ final class TerminalSettings {
         backgroundOpacity = defaults.object(forKey: "term.backgroundOpacity") as? Double ?? Self.defaultOpacity
         backgroundBlur = defaults.object(forKey: "term.backgroundBlur") as? Double ?? Self.defaultBlur
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
-        black = defaults.bool(forKey: "ccx.black")
+        black = defaults.object(forKey: "ccx.black") as? Bool ?? true
         compactBackground = defaults.bool(forKey: "ccx.compactBackground")
     }
 
@@ -196,7 +197,7 @@ final class TerminalSettings {
 
     var theme: TerminalTheme {
         var theme = TerminalTheme.named(themeId)
-        if black && theme.isDark { theme.background = 0 }
+        if black && theme.id == TerminalTheme.ccxDark.id { theme.background = 0 }
         return theme
     }
 

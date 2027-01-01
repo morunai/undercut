@@ -83,6 +83,7 @@ final class TerminalColorTests: XCTestCase {
     func testDefaultColorsAreTheThemeColors() {
         for theme in TerminalTheme.all {
             let settings = TerminalSettings(defaults: scratchDefaults())
+            settings.black = false
             settings.themeId = theme.id
             let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 120))
             view.apply(settings)
@@ -252,19 +253,23 @@ final class TerminalColorTests: XCTestCase {
         XCTAssertEqual(all.filter { $0.name == "fill" }.map(\.opacity), [0])
     }
 
-    func testBlackColoursADarkThemeAndLeavesItsOpacityAndALightOne() {
+    func testBlackIsTheDefaultAndOnlyForTheAppsOwnTheme() {
         let defaults = scratchDefaults()
         let settings = TerminalSettings(defaults: defaults)
-        XCTAssertFalse(settings.black)
-        XCTAssertTrue(settings.isTranslucent)
-        settings.black = true
+        XCTAssertTrue(settings.black, "the default")
+        XCTAssertEqual(settings.opacity, 0.85, accuracy: 0.001)
         XCTAssertEqual(settings.theme.background, 0)
         XCTAssertEqual(settings.theme.ansi, TerminalTheme.ccxDark.ansi)
         settings.backgroundOpacity = 0.7
         XCTAssertEqual(settings.opacity, 0.7, accuracy: 0.001, "the user's choice")
-        XCTAssertTrue(TerminalSettings(defaults: defaults).black, "kept")
-        settings.themeId = TerminalTheme.paper.id
-        XCTAssertEqual(settings.theme, .paper)
+        settings.black = false
+        XCTAssertEqual(settings.theme, .ccxDark)
+        XCTAssertFalse(TerminalSettings(defaults: defaults).black, "kept")
+        settings.black = true
+        for theme in TerminalTheme.all where theme != .ccxDark {
+            settings.themeId = theme.id
+            XCTAssertEqual(settings.theme, theme)
+        }
         XCTAssertTrue(settings.isTranslucent)
     }
 }
