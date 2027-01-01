@@ -117,6 +117,24 @@ enum AppLook: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// The page where the desktop shows through: with more colour, which the wallpaper's would otherwise drown.
+    func page(opacity: CGFloat) -> UInt32? {
+        guard let page else { return nil }
+        let strong: UInt32 = switch self {
+        case .black, .graphite: page
+        case .midnight: 0x0F1C42
+        case .forest: 0x0A291A
+        case .plum: 0x28143F
+        case .wine: 0x3A0F1D
+        case .coffee: 0x33210E
+        }
+        let part = Double(min(max((1 - opacity) / 0.3, 0), 1))
+        return [16, 8, 0].reduce(UInt32(0)) { mixed, shift in
+            let a = Double(page >> UInt32(shift) & 0xFF), b = Double(strong >> UInt32(shift) & 0xFF)
+            return mixed | UInt32((a + (b - a) * part).rounded()) << UInt32(shift)
+        }
+    }
+
     var card: UInt32? {
         switch self {
         case .graphite: nil
@@ -164,8 +182,8 @@ final class TerminalSettings {
     var backgroundBlur: Double { didSet { save() } }
     /// "Show a thread's terminals on the right" (beside the main terminal instead of under it).
     var drawerOnRight: Bool { didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") } }
-    /// The colour of the whole app: chat, sidebar, cards, and the terminal in Undercut's own theme. The other themes keep
-    /// their background. How much shows through stays the user's choice (backgroundOpacity); the sidebar follows it.
+    /// The background of the whole app: chat, sidebar, cards and terminal. A terminal theme brings the colours of the text;
+    /// only a light one keeps its own background. How much shows through stays the user's choice (backgroundOpacity); the sidebar follows it.
     var look: AppLook { didSet { defaults.set(look.rawValue, forKey: "ccx.look") } }
     /// Running agents and shells as a small count beside a thread's title, not on a line of their own under it.
     var compactBackground: Bool { didSet { defaults.set(compactBackground, forKey: "ccx.compactBackground") } }
@@ -224,12 +242,19 @@ final class TerminalSettings {
     var sidebarOpacity: CGFloat { max(opacity, 0.6) }
     var isTranslucent: Bool { opacity < 0.995 }
     /// The terminal wells' background: the theme's, at the chosen opacity.
-    var wellBackground: NSColor { NSColor(hex: theme.background).withAlphaComponent(opacity) }
+    var wellBackground: NSColor {
+        let theme = theme
+        return NSColor(hex: theme.isDark ? look.page(opacity: opacity) ?? theme.background : theme.background).withAlphaComponent(opacity)
+    }
     var blurRadius: CGFloat { CGFloat(min(max(backgroundBlur, Self.minBlur), Self.maxBlur)) }
 
-    var theme: TerminalTheme {
-        var theme = TerminalTheme.named(themeId)
-        if let page = look.page, theme.id == TerminalTheme.ccxDark.id { theme.background = page }
+    var theme: TerminalTheme { onLook(TerminalTheme.named(themeId)) }
+
+    /// `theme` on the app's background, unless it is a light one.
+    func onLook(_ theme: TerminalTheme) -> TerminalTheme {
+        guard theme.isDark else { return theme }
+        var theme = theme
+        theme.background = look.page ?? TerminalTheme.ccxDark.background
         return theme
     }
 

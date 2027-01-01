@@ -39,7 +39,7 @@ struct SidebarView: View {
                     // macOS's sidebar material is a grey of its own and lets hardly any of the desktop through a dark tint:
                     // here the terminal's blur and opacity, so both sides of the window look alike.
                     if settings.sidebarOpacity < 0.995 { DesktopBlur(radius: settings.blurRadius) }
-                    Surface.page.opacity(settings.sidebarOpacity)
+                    Color(sbHex: settings.look.page(opacity: settings.sidebarOpacity) ?? 0).opacity(settings.sidebarOpacity)
                 } else {
                     SidebarMaterial()
                     SB.background.opacity(SB.materialTint)

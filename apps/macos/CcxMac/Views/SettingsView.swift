@@ -56,7 +56,7 @@ private struct TerminalSettingsPane: View {
                         }
                     }
                 }
-                Text("For chats, the sidebar, and the terminal in the \(TerminalTheme.ccxDark.name) theme. Background opacity and Blur below apply to the sidebar too, except in Graphite.")
+                Text("The background of chats, the sidebar and the terminal; a theme below sets the colors of the terminal's text. Background opacity and Blur below apply to the sidebar too, except in Graphite.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section {
@@ -86,7 +86,7 @@ private struct TerminalSettingsPane: View {
                 HStack(spacing: 12) {
                     ForEach(TerminalTheme.all) { theme in
                         let selected = settings.themeId == theme.id
-                        Button { settings.themeId = theme.id } label: { ThemeSwatch(theme: theme, selected: selected) }
+                        Button { settings.themeId = theme.id } label: { ThemeSwatch(theme: settings.onLook(theme), selected: selected) }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Theme \(theme.name)")
                             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -146,14 +146,15 @@ private struct TerminalSettingsPane: View {
     }
 }
 
-/// A look as a round swatch: the page, with a card on it.
+/// A look as a round swatch: opaque, and with the desktop showing through.
 private struct LookSwatch: View {
     var look: AppLook
     var selected: Bool
 
     var body: some View {
         let page = look.page.map { Color(sbHex: $0) } ?? .ccxSurfaceTerminal
-        let card = look.card.map { Color(sbHex: $0) } ?? .ccxSurfacePanel
+        // As strong as it gets: the pages themselves are too dark to tell apart this small.
+        let card = look == .black ? .black : look.page(opacity: 0).map { Color(sbHex: $0) } ?? .ccxSurfacePanel
         Circle().fill(LinearGradient(stops: [.init(color: page, location: 0.5), .init(color: card, location: 0.5)],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay(Circle().strokeBorder(Color.white.opacity(0.22)))

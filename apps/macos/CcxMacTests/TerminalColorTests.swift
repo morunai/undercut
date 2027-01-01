@@ -83,7 +83,6 @@ final class TerminalColorTests: XCTestCase {
     func testDefaultColorsAreTheThemeColors() {
         for theme in TerminalTheme.all {
             let settings = TerminalSettings(defaults: scratchDefaults())
-            settings.look = .graphite
             settings.themeId = theme.id
             let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 120))
             view.apply(settings)
@@ -92,7 +91,7 @@ final class TerminalColorTests: XCTestCase {
                 return (Int((s.redComponent * 255).rounded()), Int((s.greenComponent * 255).rounded()), Int((s.blueComponent * 255).rounded()))
             }
             func hex(_ v: UInt32) -> (Int, Int, Int) { (Int(v >> 16 & 0xFF), Int(v >> 8 & 0xFF), Int(v & 0xFF)) }
-            assertColor(rgb(view.nativeBackgroundColor), hex(theme.background), "\(theme.id) background")
+            assertColor(rgb(view.nativeBackgroundColor), hex(theme.isDark ? 0 : theme.background), "\(theme.id) background")
             assertColor(rgb(view.nativeForegroundColor), hex(theme.foreground), "\(theme.id) foreground")
         }
     }
@@ -253,7 +252,7 @@ final class TerminalColorTests: XCTestCase {
         XCTAssertEqual(all.filter { $0.name == "fill" }.map(\.opacity), [0])
     }
 
-    func testALookColoursTheAppsOwnThemeOnly() {
+    func testALookIsTheBackgroundOfEveryDarkTheme() {
         let defaults = scratchDefaults()
         let settings = TerminalSettings(defaults: defaults)
         XCTAssertEqual(settings.look, .black, "the default")
@@ -264,10 +263,20 @@ final class TerminalColorTests: XCTestCase {
             XCTAssertEqual(settings.theme.ansi, TerminalTheme.ccxDark.ansi)
             XCTAssertEqual(TerminalSettings(defaults: defaults).look, look, "kept")
         }
-        for theme in TerminalTheme.all where theme != .ccxDark {
+        settings.look = .wine
+        for theme in TerminalTheme.all {
             settings.themeId = theme.id
-            XCTAssertEqual(settings.theme, theme)
+            XCTAssertEqual(settings.theme.background, theme.isDark ? 0x1C0A10 : theme.background, theme.id)
+            XCTAssertEqual(settings.theme.ansi, theme.ansi)
         }
+    }
+
+    func testAColourIsStrongerWhereTheDesktopShowsThrough() {
+        XCTAssertEqual(AppLook.wine.page(opacity: 1), AppLook.wine.page)
+        XCTAssertEqual(AppLook.wine.page(opacity: 0.7), 0x3A0F1D)
+        XCTAssertEqual(AppLook.wine.page(opacity: 0.85), 0x2B0D17)
+        XCTAssertEqual(AppLook.black.page(opacity: 0.3), 0)
+        XCTAssertNil(AppLook.graphite.page(opacity: 0.5))
     }
 
     /// The sidebar's small grey text, on the lightest surface of each look.
@@ -280,8 +289,9 @@ final class TerminalColorTests: XCTestCase {
             return 0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
         }
         for look in AppLook.allCases {
-            guard let card = look.card else { continue }
-            XCTAssertGreaterThan((luminance(0x8B8B94) + 0.05) / (luminance(card) + 0.05), 4.5, look.name)
+            for surface in [look.card, look.page(opacity: 0)].compactMap({ $0 }) {
+                XCTAssertGreaterThan((luminance(0x8B8B94) + 0.05) / (luminance(surface) + 0.05), 4.5, look.name)
+            }
         }
     }
 }
