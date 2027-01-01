@@ -43,7 +43,7 @@ struct InfoCard: View {
             .frame(width: Self.width)
             .padding([.horizontal, .bottom], 12)
             // Below the pane's header, whose buttons stay in reach.
-            .padding(.top, 38)
+            .padding(.top, 62)
             .frame(maxHeight: .infinity, alignment: .top)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Info Panel")

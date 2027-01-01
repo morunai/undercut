@@ -49,7 +49,7 @@ private struct TerminalSettingsPane: View {
                     Text("Black").tag(true)
                 }
                 .pickerStyle(.segmented)
-                Text("Black also makes the sidebar opaque, and the terminal too when its theme is dark.")
+                Text("Black also colors a dark terminal theme. How much shows through the terminal is set below, under Background opacity.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section {
@@ -94,7 +94,6 @@ private struct TerminalSettingsPane: View {
                             .frame(width: 52, alignment: .trailing)
                     }
                 }
-                .disabled(settings.black && settings.theme.isDark)
                 LabeledContent("Blur") {
                     HStack {
                         Slider(value: $settings.backgroundBlur, in: TerminalSettings.minBlur...TerminalSettings.maxBlur, step: 1)
