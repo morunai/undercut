@@ -1358,12 +1358,17 @@ final class AppModel {
     /// `ccx://thread/<id>`, as agents write it: goes to that thread. false: another kind of link.
     func openThreadLink(_ link: URL) -> Bool {
         guard let id = ThreadLink.id(link) else { return false }
+        goToThread(id)
+        return true
+    }
+
+    /// The thread as something else names it: it may be deleted.
+    func goToThread(_ id: String) {
         if store.thread(id) != nil {
             open(.thread(id))
         } else {
             store.toast = Toast(message: "That thread isn't there any more", kind: .info)
         }
-        return true
     }
 
     // MARK: Markdown files

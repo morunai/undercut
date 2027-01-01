@@ -15,6 +15,8 @@ struct ChatRow: View {
         switch row.item {
         case .user(let m) where m.handoff != nil:
             if let handoff = m.handoff { HandoffRow(key: key, message: m, handoff: handoff) }
+        case .user(let m) where m.report != nil:
+            if let report = m.report { ReportRow(message: m, report: report, folds: folds) }
         case .user(let m):
             VStack(alignment: .trailing, spacing: 8) {
                 ForEach(m.images ?? [], id: \.index) {
@@ -578,6 +580,46 @@ private struct HandoffRow: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.handoff")
+    }
+}
+
+/// "10 threads reported": opens to what each of them said.
+private struct ReportRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.chatScale) private var k
+    @Environment(ChatEnd.self) private var end: ChatEnd?
+    let message: TranscriptMessage
+    let report: ChatReport
+    let folds: OpenFolds
+
+    var body: some View {
+        let isOpen = folds.ids.contains(message.uuid)
+        VStack(alignment: .leading, spacing: 10) {
+            WorkLine(title: report.title, symbol: "arrow.turn.down.left", isOpen: isOpen) {
+                end?.rowOpens()
+                folds.toggle(message.uuid)
+            }
+            .help(message.date.formatted(date: .complete, time: .shortened))
+            .accessibilityIdentifier("chat.report")
+            if isOpen {
+                VStack(alignment: .leading, spacing: 20) {
+                    ForEach(report.parts) { part in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button(part.title) { model.goToThread(part.threadId) }
+                                .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink).fontWeight(.medium).lineLimit(1)
+                                .help("Open \(part.title)")
+                                .accessibilityIdentifier("chat.report.thread")
+                            // A file it names is in that thread's folder.
+                            MarkdownBody(markdown: part.text, size: 13, color: Chrome.textSecondary).foregroundStyle(Chrome.textSecondary)
+                                .environment(\.openURL, OpenURLAction { [model] in model.openChatLink($0, threadId: part.threadId) })
+                        }
+                    }
+                    if message.truncated == true { Text("Shown in part.").foregroundStyle(Chrome.textTertiary) }
+                }
+                .font(.system(size: 13 * k)).padding(.leading, 22 * k)
+            }
+        }
+        .contextMenu { Button("Copy") { copy(message.text ?? "") } }
     }
 }
 
