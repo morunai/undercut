@@ -12,8 +12,6 @@ enum Surface {
     static var page: Color { black ? .black : .ccxSurfaceTerminal }
     /// Cards over a page.
     static var card: Color { black ? Color(sbHex: 0x111111) : .ccxSurfacePanel }
-    /// Over the sidebar's translucent material. The material itself is grey, so black takes a little more.
-    static var sidebarTint: Color { black ? .black.opacity(0.7) : SB.background.opacity(SB.materialTint) }
 }
 
 /// Colours and metrics of the sidebar (docs/design/sidebar/b.html).

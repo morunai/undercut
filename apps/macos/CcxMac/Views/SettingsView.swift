@@ -49,7 +49,7 @@ private struct TerminalSettingsPane: View {
                     Text("Black").tag(true)
                 }
                 .pickerStyle(.segmented)
-                Text("Black also colors a dark terminal theme. How much shows through the terminal is set below, under Background opacity.")
+                Text("Black also colors a dark terminal theme. Background opacity and Blur below then apply to the sidebar too.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section {

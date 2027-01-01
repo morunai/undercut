@@ -132,7 +132,7 @@ final class TerminalSettings {
     /// "Show a thread's terminals on the right" (beside the main terminal instead of under it).
     var drawerOnRight: Bool { didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") } }
     /// The whole app on black instead of dark grey: chat, sidebar, and a dark terminal theme's background.
-    /// How much shows through the terminal stays the user's choice (backgroundOpacity).
+    /// How much shows through the terminal stays the user's choice (backgroundOpacity); the sidebar follows it.
     var black: Bool { didSet { defaults.set(black, forKey: "ccx.black") } }
     /// Running agents and shells as a small count beside a thread's title, not on a line of their own under it.
     var compactBackground: Bool { didSet { defaults.set(compactBackground, forKey: "ccx.compactBackground") } }
@@ -187,6 +187,8 @@ final class TerminalSettings {
 
     /// The opacity in use: clamped, so a hand-edited default cannot make text float on nothing.
     var opacity: CGFloat { CGFloat(min(max(backgroundOpacity, 0.3), 1)) }
+    /// The sidebar's on black: the terminal's, but never so low that its small grey text gets lost.
+    var sidebarOpacity: CGFloat { max(opacity, 0.6) }
     var isTranslucent: Bool { opacity < 0.995 }
     /// The terminal wells' background: the theme's, at the chosen opacity.
     var wellBackground: NSColor { NSColor(hex: theme.background).withAlphaComponent(opacity) }
