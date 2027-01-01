@@ -165,6 +165,8 @@ const AGENT_PATCH_COLUMNS = {
   summary: "summary",
   exitCode: "exit_code",
   turnEndedAt: "turn_ended_at",
+  workflow: "workflow",
+  doing: "doing",
 } as const satisfies Record<keyof AgentPatch, string>;
 
 const PERMISSION_PATCH_COLUMNS = {
@@ -1000,14 +1002,16 @@ class SqliteStoreImpl implements SqliteStore {
       this.db
         .query(
           `INSERT INTO agents (id, thread_id, session_id, kind, label, status, started_at, ended_at, transcript_path,
-             agent_id, background_task_id, parent_agent_id, agent_type, output_path, summary, exit_code, turn_ended_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             agent_id, background_task_id, parent_agent_id, agent_type, output_path, summary, exit_code, turn_ended_at,
+             workflow, doing)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO UPDATE SET thread_id = excluded.thread_id, session_id = excluded.session_id,
              kind = excluded.kind, label = excluded.label, status = excluded.status, started_at = excluded.started_at,
              ended_at = excluded.ended_at, transcript_path = excluded.transcript_path, agent_id = excluded.agent_id,
              background_task_id = excluded.background_task_id, parent_agent_id = excluded.parent_agent_id,
              agent_type = excluded.agent_type, output_path = excluded.output_path, summary = excluded.summary,
-             exit_code = excluded.exit_code, turn_ended_at = excluded.turn_ended_at`,
+             exit_code = excluded.exit_code, turn_ended_at = excluded.turn_ended_at,
+             workflow = excluded.workflow, doing = excluded.doing`,
         )
         .run(
           a.id,
@@ -1027,6 +1031,8 @@ class SqliteStoreImpl implements SqliteStore {
           n(a.summary),
           n(a.exitCode),
           n(a.turnEndedAt),
+          a.workflow ? JSON.stringify(a.workflow) : null,
+          n(a.doing),
         );
     } catch (err) {
       mapError(err, `agent ${a.id}`);

@@ -1174,7 +1174,11 @@ export type ThreadWaitsEvent = {
 }
 
 export type ThreadWaitsEventPayload = {
-    asked:    AskedThread[];
+    asked: AskedThread[];
+    /**
+     * See ThreadWaits.
+     */
+    held?:    boolean;
     threadId: string;
 }
 
@@ -1425,7 +1429,11 @@ export type Agent = {
      * Background shell id (`tool_response.backgroundTaskId`, `b` + 8 chars). Shells only.
      */
     backgroundTaskId?: string;
-    endedAt?:          number;
+    /**
+     * What it did last, in a few words ("Edit ThreadChat.swift"). Of use while it runs.
+     */
+    doing?:   string;
+    endedAt?: number;
     /**
      * Shell exit code from the notification or the `.output` trailer `[exited with code N]`.
      */
@@ -1469,6 +1477,10 @@ export type Agent = {
      * SubagentStart.
      */
     turnEndedAt?: number;
+    /**
+     * The workflow run this agent belongs to. Absent: none.
+     */
+    workflow?: AgentWorkflow;
 }
 
 export type AgentKind = "subagent" | "shell";
@@ -1481,6 +1493,24 @@ export type AgentKind = "subagent" | "shell";
  * daemon recovered). An agent can be resumed: a later SubagentStart reopens it.
  */
 export type AgentStatus = "starting" | "running" | "done" | "failed" | "stopped" | "interrupted";
+
+/**
+ * The workflow run this agent belongs to. Absent: none.
+ */
+export type AgentWorkflow = {
+    /**
+     * Claude Code's id of the run (`wf_…`).
+     */
+    id: string;
+    /**
+     * The workflow's own name.
+     */
+    name?: string;
+    /**
+     * The phase the agent runs in.
+     */
+    phase?: string;
+}
 
 /**
  * Agent fields changed without ending it (starting → running, ids attached, turn ended,
@@ -3056,6 +3086,11 @@ export type ThreadPullRequests = {
 export type ThreadWaits = {
     asked: AskedThread[];
     /**
+     * The report is ready and waits: there is unsent text in the input box of `threadId`, or a
+     * dialog is open there. It goes out by itself once that is gone.
+     */
+    held?: boolean;
+    /**
      * The thread that asked.
      */
     threadId: string;
@@ -3610,6 +3645,12 @@ export type CreateThreadRequest = {
      * Display title; control characters and newlines are replaced by spaces.
      */
     title?: string;
+    /**
+     * Only matters from another thread's Claude (X-Ccx-Thread-Id): its new thread is nested
+     * under the calling thread when both are in the same project; true keeps it at the top
+     * level.
+     */
+    topLevel?: boolean;
     /**
      * Check out the existing branch `branch` in the new worktree instead of creating one
      * (implies `worktree: true`). A local branch is checked out as is (409 `branch X is already

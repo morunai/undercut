@@ -27,7 +27,8 @@ import {
   watch,
 } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
+import type { AgentWorkflow } from "@ccx/protocol";
 import {
   TRANSCRIPT_PAGE_DEFAULT,
   TRANSCRIPT_PAGE_MAX,
@@ -91,6 +92,7 @@ export interface AgentMetaUpdate {
     agentType?: string;
     finished?: boolean;
     stoppedByUser?: boolean;
+    workflow?: AgentWorkflow;
   };
 }
 
@@ -867,6 +869,15 @@ export function readAgentMeta(ref: TranscriptFileRef): AgentMetaUpdate | undefin
   if (typeof o.agentType === "string") meta.agentType = o.agentType;
   if (typeof o.finished === "boolean") meta.finished = o.finished;
   if (typeof o.stoppedByUser === "boolean") meta.stoppedByUser = o.stoppedByUser;
+  const run = workflowRun(ref);
+  if (run) {
+    const name = workflowName(ref, run);
+    meta.workflow = {
+      id: run,
+      ...(name ? { name } : {}),
+      ...(typeof o.workflowPhase === "string" && o.workflowPhase.trim() ? { phase: o.workflowPhase.trim() } : {}),
+    };
+  }
   const update: AgentMetaUpdate = {
     sessionId: ref.sessionId,
     agentId: ref.agentId,
@@ -877,6 +888,31 @@ export function readAgentMeta(ref: TranscriptFileRef): AgentMetaUpdate | undefin
   const parent = parentAgentFromNesting(ref.nesting);
   if (parent && parent !== ref.agentId) update.parentAgentId = parent;
   return update;
+}
+
+/** The workflow run an agent's folder is of: `subagents/workflows/<run>/`. */
+function workflowRun(ref: TranscriptFileRef): string | undefined {
+  const at = ref.nesting?.lastIndexOf("workflows") ?? -1;
+  return at < 0 ? undefined : ref.nesting?.[at + 1];
+}
+
+/** Run id → name. Claude Code saves a run's script as `<session>/workflows/scripts/<name>-<run>.js`. */
+const workflowNames = new Map<string, string>();
+
+function workflowName(ref: TranscriptFileRef, run: string): string | undefined {
+  const known = workflowNames.get(run);
+  if (known !== undefined) return known;
+  const session = ref.path.slice(0, ref.path.lastIndexOf(`${sep}subagents${sep}workflows${sep}`));
+  const end = `-${run}.js`;
+  try {
+    const file = readdirSync(join(session, "workflows", "scripts")).find((f) => f.endsWith(end));
+    if (!file) return undefined;
+    const name = file.slice(0, -end.length);
+    workflowNames.set(run, name);
+    return name;
+  } catch {
+    return undefined;
+  }
 }
 
 // --- fs helpers ---------------------------------------------------------------------------------

@@ -121,7 +121,7 @@ export interface HttpDeps {
   /** GET /v1/threads/:id/folder: where the thread's terminal is now. Absent → 501. */
   threadFolder?: (threadId: string) => Promise<string | undefined>;
   /** Prompts of another thread's Claude, and the reports they ask for (threads/messages.ts). Absent → 501. */
-  messages?: Pick<ThreadMessages, "send" | "expect">;
+  messages?: Pick<ThreadMessages, "send" | "expect" | "wasRead">;
   /** GET /v1/models (threads/models.ts). Absent → 501. */
   models?: Pick<ModelList, "list">;
   /** GET /v1/agents (agents-info.ts). Absent → 501. */
@@ -750,9 +750,12 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!deps.transcripts) throw notImplemented("transcripts");
       return handleMediaRequest(deps.transcripts, id as string, new URLSearchParams(url.search));
     })
-    .add("GET", ROUTES.transcript.path, async ({ url }, { id }) => {
+    .add("GET", ROUTES.transcript.path, async ({ req, url }, { id }) => {
       if (!deps.transcripts) throw notImplemented("transcripts");
-      return json(await handleTranscriptRequest(deps.transcripts, id as string, new URLSearchParams(url.search)));
+      const page = await handleTranscriptRequest(deps.transcripts, id as string, new URLSearchParams(url.search));
+      const { spawnedBy: reader } = spawnOrigin(req);
+      if (reader !== undefined && url.search === "") deps.messages?.wasRead(reader, id as string);
+      return json(page);
     })
     .add("GET", ROUTES.fsList.path, async ({ url }) => {
       if (!deps.files) throw notImplemented("files");

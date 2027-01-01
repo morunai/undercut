@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentKind,
   AgentStatus,
+  AgentWorkflow,
   AuxTerminal,
   Device,
   LastExit,
@@ -191,6 +192,8 @@ export interface AgentRow {
   summary: string | null;
   exit_code: number | null;
   turn_ended_at: number | null;
+  workflow: string | null;
+  doing: string | null;
 }
 
 export interface PermissionRow {
@@ -408,6 +411,8 @@ export function toAgent(r: AgentRow): Agent {
   opt(a, "summary", r.summary);
   opt(a, "exitCode", r.exit_code);
   opt(a, "turnEndedAt", r.turn_ended_at);
+  if (r.workflow !== null) a.workflow = JSON.parse(r.workflow) as AgentWorkflow;
+  opt(a, "doing", r.doing);
   return a;
 }
 

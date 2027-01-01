@@ -455,6 +455,30 @@ describe("tailing (D23, D24)", () => {
     expect(discovered[0]?.path).toBe(recent);
   });
 
+  test("a workflow's agent knows its run, the run's name and the phase", async () => {
+    const { tailer, store, root, metas } = setup({ copy: [] });
+    claim(store, "thr_a", AGENTS);
+    await tailer.start();
+    const session = join(root, ASLUG, AGENTS);
+    const run = join(session, "subagents", "workflows", "wf_12ab-34");
+    mkdirSync(run, { recursive: true });
+    mkdirSync(join(session, "workflows", "scripts"), { recursive: true });
+    writeFileSync(join(root, ASLUG, `${AGENTS}.jsonl`), "");
+    writeFileSync(join(session, "workflows", "scripts", "review-changes-wf_12ab-34.js"), "");
+    writeFileSync(
+      join(run, "agent-a0000000000000b01.meta.json"),
+      JSON.stringify({ agentType: "workflow-subagent", description: "check:mac", workflowPhase: "Check" }),
+    );
+    tailer.track(AGENTS, { transcriptPath: join(root, ASLUG, `${AGENTS}.jsonl`) });
+    tailer.scan();
+    await tailer.flush();
+    expect(metas.find((m) => m.agentId === "a0000000000000b01")?.meta.workflow).toEqual({
+      id: "wf_12ab-34",
+      name: "review-changes",
+      phase: "Check",
+    });
+  });
+
   test("meta.json changes are re-read; workflow agents carry no toolUseId (Q16)", async () => {
     const { tailer, store, root, metas } = setup({ copy: [] });
     claim(store, "thr_a", AGENTS);
@@ -472,6 +496,7 @@ describe("tailing (D23, D24)", () => {
       description: "phase 1",
       agentType: "workflow-subagent",
       finished: true,
+      workflow: { id: "wf_0001", phase: "p1" },
     });
     expect(byAgent.a0000000000000w01?.transcriptPath).toEndWith("workflows/wf_0001/agent-a0000000000000w01.jsonl");
     const metaPath = join(root, ASLUG, AGENTS, "subagents", "agent-adddddddddddddd01.meta.json");

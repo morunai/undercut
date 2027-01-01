@@ -407,6 +407,15 @@ ALTER TABLE sessions ADD COLUMN agent TEXT NOT NULL DEFAULT 'claude';
 ALTER TABLE sessions ADD COLUMN handoff TEXT;
 `,
   },
+  {
+    version: 22,
+    name: "agent-lineage",
+    // agents.workflow: Agent.workflow (JSON).
+    sql: `
+ALTER TABLE agents ADD COLUMN workflow TEXT;
+ALTER TABLE agents ADD COLUMN doing TEXT;
+`,
+  },
 ];
 
 const BOOKKEEPING = `

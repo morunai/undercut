@@ -44,7 +44,9 @@ const INSTRUCTIONS = [
   "This agent session runs inside ccx, a control surface that shows each session as a tab",
   '(a "thread") organized as Project → Thread → Fork. These tools let you manage your own tab:',
   "after you understand the task, call rename_thread with a short title; use set_status_note for a",
-  "one-line progress hint; use set_icon once if another icon fits the work better; use spawn_fork / spawn_thread to start parallel work in new tabs; use",
+  "one-line progress hint; use set_icon once if another icon fits the work better. Split up and delegate work with your",
+  "own subagents and workflows, as you would anywhere: ccx shows them under your tab. spawn_thread, spawn_fork and",
+  "send_to_thread are not for that: use them only when the user asks for a thread or a fork, or names a thread to ask. Use",
   "list_threads to see what else is running; use send_to_thread to give a thread that exists more work or an answer. When the user asks how their threads are doing, what is",
   "finished or what is stuck, or wants a table of their progress, call list_threads, then read_threads on the ones that",
   "matter, and answer from what they say. Message nobody for that: a message costs the other thread a turn. The reports",
@@ -249,7 +251,7 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
     {
       title: "Fork this session into a new tab",
       description:
-        "Fork the current agent session into a new ccx thread shown as a nested tab under this one. " +
+        "Only when the user asks for a fork. Forks the current agent session into a new ccx thread shown as a nested tab under this one. " +
         "The fork starts with a copy of this whole conversation so far and then runs independently and in " +
         'parallel; this session continues unaffected. Use it to explore an alternative approach ("try Redis ' +
         'instead") or to hand off a side task that needs the current context. If `prompt` is given it is sent ' +
@@ -299,7 +301,8 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
     {
       title: "Start a new thread",
       description:
-        "Start a brand-new, independent session of your own agent in a new ccx thread (its own tab), " +
+        "Only when the user asks for a new thread; to split up work use your own subagents. Starts a brand-new, independent " +
+        "session of your own agent in a new ccx thread, a tab nested under this one (at the top level in another project), " +
         "optionally in a different project. In a repo project the thread gets a new git worktree on a new branch " +
         "named after `title`, cut from the project's last commit, so it never shares this checkout (uncommitted " +
         "changes and untracked files are not there: commit first, or describe them in `prompt`); in a workspace " +
@@ -326,10 +329,14 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
           .max(PROMPT_MAX_BYTES)
           .describe("First message for the new session. Must be self-contained; it has none of this context."),
         report_back: z.boolean().optional().describe(REPORT_BACK),
+        top_level: z
+          .boolean()
+          .optional()
+          .describe("True when the user wants it as a thread of its own, not under this one. Default false."),
       },
       annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ project, title, prompt, report_back }) => {
+    async ({ project, title, prompt, report_back, top_level }) => {
       const cleanTitle = singleLine(title);
       if (!cleanTitle) return fail("title must contain non-whitespace characters. No thread was created.");
       if (!prompt.trim()) return fail("prompt must not be blank. No thread was created.");
@@ -367,6 +374,7 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
           kind: "task",
           prompt,
           ...(isWorkspace ? {} : { worktree: true }),
+          ...(top_level ? { topLevel: true } : {}),
           ...(reports ? { reportBack: true } : {}),
         });
         const what = t ? describeThread(t) : `"${cleanTitle}" (the daemon did not return its id; see list_threads)`;

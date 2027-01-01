@@ -34,7 +34,7 @@ beforeAll(() => {
     ...{ hostnames: ["127.0.0.1"], port: 0, token: TOKEN, bus, threads, permissions: new FakePermissionBroker() },
     handoffs: new FakeHandoffService(threads.threads, bus),
     wall: new AgentWall({ store, audit }),
-    messages: { send: async () => ({ ok: true, delivery: "queued" }), expect: () => {} },
+    messages: { send: async () => ({ ok: true, delivery: "queued" }), expect: () => {}, wasRead: () => {} },
     transcripts: {
       page: async (q) => ({ threadId: q.threadId, sessionId: q.sessionId ?? "", messages: [] }),
       resolvePath: async () => undefined,

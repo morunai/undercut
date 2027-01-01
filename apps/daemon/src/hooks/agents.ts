@@ -215,6 +215,8 @@ export class HookAgentTracker implements AgentTracker {
         return this.meta(signal);
       case "shell_trailer":
         return this.trailer(signal);
+      case "agent_doing":
+        return [];
     }
   }
 

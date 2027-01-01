@@ -288,6 +288,8 @@ public struct EventPayload: Codable {
     public let status: ThreadStatus?
     public let activity: ThreadActivity?
     public let asked: [AskedThread]?
+    /// See ThreadWaits.
+    public let held: Bool?
     public let pullRequests: [PullRequest]?
     public let session: Session?
     public let agent: Agent?
@@ -339,6 +341,7 @@ public struct EventPayload: Codable {
         case status = "status"
         case activity = "activity"
         case asked = "asked"
+        case held = "held"
         case pullRequests = "pullRequests"
         case session = "session"
         case agent = "agent"
@@ -369,7 +372,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, asked: [AskedThread]?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, whole: Bool?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, asked: [AskedThread]?, held: Bool?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, whole: Bool?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -378,6 +381,7 @@ public struct EventPayload: Codable {
         self.status = status
         self.activity = activity
         self.asked = asked
+        self.held = held
         self.pullRequests = pullRequests
         self.session = session
         self.agent = agent
@@ -486,6 +490,8 @@ public struct Agent: Codable {
     public let agentType: String?
     /// Background shell id (`tool_response.backgroundTaskId`, `b` + 8 chars). Shells only.
     public let backgroundTaskID: String?
+    /// What it did last, in a few words ("Edit ThreadChat.swift"). Of use while it runs.
+    public let doing: String?
     public let endedAt: Int?
     /// Shell exit code from the notification or the `.output` trailer `[exited with code N]`.
     public let exitCode: Int?
@@ -512,11 +518,14 @@ public struct Agent: Codable {
     /// Last SubagentStop: the agent's turn ended. Not a close signal (Q3); cleared by a later
     /// SubagentStart.
     public let turnEndedAt: Int?
+    /// The workflow run this agent belongs to. Absent: none.
+    public let workflow: AgentWorkflow?
 
     public enum CodingKeys: String, CodingKey {
         case agentID = "agentId"
         case agentType = "agentType"
         case backgroundTaskID = "backgroundTaskId"
+        case doing = "doing"
         case endedAt = "endedAt"
         case exitCode = "exitCode"
         case id = "id"
@@ -531,12 +540,14 @@ public struct Agent: Codable {
         case threadID = "threadId"
         case transcriptPath = "transcriptPath"
         case turnEndedAt = "turnEndedAt"
+        case workflow = "workflow"
     }
 
-    public init(agentID: String?, agentType: String?, backgroundTaskID: String?, endedAt: Int?, exitCode: Int?, id: String, kind: AgentKind, label: String, outputPath: String?, parentAgentID: String?, sessionID: String, startedAt: Int, status: AgentStatus, summary: String?, threadID: String, transcriptPath: String?, turnEndedAt: Int?) {
+    public init(agentID: String?, agentType: String?, backgroundTaskID: String?, doing: String?, endedAt: Int?, exitCode: Int?, id: String, kind: AgentKind, label: String, outputPath: String?, parentAgentID: String?, sessionID: String, startedAt: Int, status: AgentStatus, summary: String?, threadID: String, transcriptPath: String?, turnEndedAt: Int?, workflow: AgentWorkflow?) {
         self.agentID = agentID
         self.agentType = agentType
         self.backgroundTaskID = backgroundTaskID
+        self.doing = doing
         self.endedAt = endedAt
         self.exitCode = exitCode
         self.id = id
@@ -551,6 +562,7 @@ public struct Agent: Codable {
         self.threadID = threadID
         self.transcriptPath = transcriptPath
         self.turnEndedAt = turnEndedAt
+        self.workflow = workflow
     }
 }
 
@@ -571,6 +583,29 @@ public enum AgentStatus: String, Codable {
     case running = "running"
     case starting = "starting"
     case stopped = "stopped"
+}
+
+/// The workflow run this agent belongs to. Absent: none.
+// MARK: - AgentWorkflow
+public struct AgentWorkflow: Codable {
+    /// Claude Code's id of the run (`wf_…`).
+    public let id: String
+    /// The workflow's own name.
+    public let name: String?
+    /// The phase the agent runs in.
+    public let phase: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case id = "id"
+        case name = "name"
+        case phase = "phase"
+    }
+
+    public init(id: String, name: String?, phase: String?) {
+        self.id = id
+        self.name = name
+        self.phase = phase
+    }
 }
 
 // MARK: - AskedThread
@@ -2789,16 +2824,21 @@ public struct ThreadUnread: Codable {
 // MARK: - ThreadWaits
 public struct ThreadWaits: Codable {
     public let asked: [AskedThread]
+    /// The report is ready and waits: there is unsent text in the input box of `threadId`, or a
+    /// dialog is open there. It goes out by itself once that is gone.
+    public let held: Bool?
     /// The thread that asked.
     public let threadID: String
 
     public enum CodingKeys: String, CodingKey {
         case asked = "asked"
+        case held = "held"
         case threadID = "threadId"
     }
 
-    public init(asked: [AskedThread], threadID: String) {
+    public init(asked: [AskedThread], held: Bool?, threadID: String) {
         self.asked = asked
+        self.held = held
         self.threadID = threadID
     }
 }
@@ -3745,6 +3785,10 @@ public struct CreateThreadRequest: Codable {
     public let reportBack: Bool?
     /// Display title; control characters and newlines are replaced by spaces.
     public let title: String?
+    /// Only matters from another thread's Claude (X-Ccx-Thread-Id): its new thread is nested
+    /// under the calling thread when both are in the same project; true keeps it at the top
+    /// level.
+    public let topLevel: Bool?
     /// Check out the existing branch `branch` in the new worktree instead of creating one
     /// (implies `worktree: true`). A local branch is checked out as is (409 `branch X is already
     /// checked out in <path>` when another worktree has it); a remote-tracking branch
@@ -3778,12 +3822,13 @@ public struct CreateThreadRequest: Codable {
         case repoPath = "repoPath"
         case reportBack = "reportBack"
         case title = "title"
+        case topLevel = "topLevel"
         case useExistingBranch = "useExistingBranch"
         case worktree = "worktree"
         case worktreePath = "worktreePath"
     }
 
-    public init(agent: String?, baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, home: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, reportBack: Bool?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
+    public init(agent: String?, baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, home: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, reportBack: Bool?, title: String?, topLevel: Bool?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
         self.agent = agent
         self.baseRef = baseRef
         self.branch = branch
@@ -3797,6 +3842,7 @@ public struct CreateThreadRequest: Codable {
         self.repoPath = repoPath
         self.reportBack = reportBack
         self.title = title
+        self.topLevel = topLevel
         self.useExistingBranch = useExistingBranch
         self.worktree = worktree
         self.worktreePath = worktreePath

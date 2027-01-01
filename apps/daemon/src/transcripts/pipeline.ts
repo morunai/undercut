@@ -18,7 +18,7 @@
  *   exited/dormant/failed/deleted).
  */
 import { readFile, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Agent, SessionLineageVia, TranscriptMessage } from "@ccx/protocol";
 import { folderGate } from "../access";
 import { agentKindForTool, OPEN_AGENT_STATUSES } from "../agents/tracker";
@@ -87,8 +87,32 @@ export interface TranscriptPipelineDeps {
   log?: (message: string, err?: unknown) => void;
   /** Debounce for lineage re-runs (ms). Default 250. */
   lineageDebounceMs?: number;
+  /** How often an agent's last step is told (ms). Default DOING_MS. */
+  doingMs?: number;
   /** D21 sweep period (ms); 0 disables. Default 30 s. */
   sweepIntervalMs?: number;
+}
+
+const DOING_MS = 2_000;
+const DOING_MAX = 100;
+
+/** The last step in these messages, in a few words: the tool and what it was for, else what the agent said. */
+export function doingText(messages: TranscriptMessage[]): string | undefined {
+  const last = messages.findLast((m) => m.kind === "tool_use" || (m.kind === "assistant_text" && m.text.trim() !== ""));
+  if (!last) return undefined;
+  let text = "";
+  if (last.kind === "assistant_text") text = last.text;
+  else if (last.kind === "tool_use") {
+    const word = (key: string) => {
+      const v = last.input[key];
+      return typeof v === "string" && v.trim() !== "" ? v : undefined;
+    };
+    const file = word("file_path") ?? word("notebook_path");
+    const what = word("description") ?? (file ? basename(file) : undefined) ?? word("pattern") ?? word("command");
+    text = last.name === "Bash" && what ? what : [last.name, what].filter(Boolean).join(" ");
+  }
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > DOING_MAX ? `${line.slice(0, DOING_MAX - 1)}…` : line;
 }
 
 /** What one read of a transcript said about the session's name. */
@@ -115,6 +139,8 @@ export class TranscriptPipeline {
   /** New files whose read so far left out copied history, by path: its last messages, until they are sent. */
   private readonly copiedHistory = new Map<string, TranscriptMessage[]>();
   private sweeper?: ReturnType<typeof setInterval>;
+  /** What running subagents did last, until it is told: at most once per DOING_MS and agent. */
+  private readonly doing = new Map<string, { text: string; timer: ReturnType<typeof setTimeout> }>();
   /** Pending async work (lineage, discovery), awaited by idle(). */
   private readonly inflight = new Set<Promise<unknown>>();
 
@@ -143,6 +169,8 @@ export class TranscriptPipeline {
     for (const u of this.unsubs.splice(0)) u();
     for (const t of this.lineageTimers.values()) clearTimeout(t);
     this.lineageTimers.clear();
+    for (const d of this.doing.values()) clearTimeout(d.timer);
+    this.doing.clear();
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
   }
@@ -261,12 +289,31 @@ export class TranscriptPipeline {
       }
     }
 
+    if (b.agentId && session && thread) this.noteDoing(b.sessionId, b.agentId, b.messages);
+
     if (!b.agentId && session && thread && this.d.titles) this.titles(b, thread.id);
 
     if (!b.agentId && session) {
       const derived = b.meta.some((m) => m.kind === "derived_from");
       if (derived || !this.lineageChecked.has(b.sessionId)) this.scheduleLineage(b.sessionId);
     }
+  }
+
+  private noteDoing(sessionId: string, agentId: string, messages: TranscriptMessage[]): void {
+    const text = doingText(messages);
+    if (!text) return;
+    const waiting = this.doing.get(agentId);
+    if (waiting) {
+      waiting.text = text;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const last = this.doing.get(agentId)?.text ?? text;
+      this.doing.delete(agentId);
+      this.apply({ kind: "agent_doing", sessionId, agentId, doing: last, at: this.clock.now() });
+    }, this.d.doingMs ?? DOING_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.doing.set(agentId, { text, timer });
   }
 
   /** The batch's latest session name (custom-title) and AI title, for the thread's title. */

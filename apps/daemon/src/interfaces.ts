@@ -16,6 +16,7 @@ import type {
   AgentInfo,
   AgentKind,
   AgentStatus,
+  AgentWorkflow,
   AuxTerminal,
   ClaudeModel,
   CreateGroupRequest,
@@ -283,6 +284,8 @@ export interface AgentPatch {
   outputPath?: string | null;
   summary?: string | null;
   exitCode?: number | null;
+  workflow?: AgentWorkflow | null;
+  doing?: string | null;
   /** SubagentStop "turn ended" marker (Q3); null clears it on SubagentStart. */
   turnEndedAt?: number | null;
 }
@@ -858,9 +861,10 @@ export interface ThreadService {
    * permission is pending, or the screen shows a dialog. `whileWorking` lets a working thread take it: queued by
    * Claude Code, or read at once after the turn is interrupted. A dormant/exited thread is started with the
    * prompt as claude's argument (`launched`). Returning nothing means `submitted` (legacy).
+   * `keepBox`: refused (conflict) while there is unsent text in the input box, which is otherwise stashed meanwhile.
    */
   // biome-ignore lint/suspicious/noConfusingVoidType: current implementations resolve void (= submitted).
-  sendPrompt(threadId: string, req: PromptRequest): Promise<PromptResponse | void>;
+  sendPrompt(threadId: string, req: PromptRequest, opts?: { keepBox?: boolean }): Promise<PromptResponse | void>;
   /**
    * POST /v1/threads/:id/interrupt: Esc to a working claude. A no-op when nothing runs; CcxError("conflict") while a
    * dialog or permission request is open (Esc would answer it).
@@ -1207,6 +1211,8 @@ export type AgentSignal =
       transcriptPath?: string;
       at: number;
     }
+  /** What a running subagent did last (its transcript). */
+  | { kind: "agent_doing"; sessionId: string; agentId: string; doing: string; at: number }
   | { kind: "subagent_start"; sessionId: string; agentId: string; agentType?: string; at: number }
   | { kind: "subagent_stop"; sessionId: string; agentId: string; transcriptPath?: string; at: number }
   | {
@@ -1228,6 +1234,7 @@ export type AgentSignal =
         agentType?: string;
         finished?: boolean;
         stoppedByUser?: boolean;
+        workflow?: AgentWorkflow;
       };
       parentAgentId?: string;
       transcriptPath: string;
