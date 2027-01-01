@@ -33,7 +33,7 @@ struct MainView: View {
                         .animation(.snappy(duration: 0.22), value: model.agentsPanelOpen)
                         .clipped()
                 }
-                .background(Color.ccxSurfaceBase)
+                .background(Surface.base)
                 .ignoresSafeArea(.container, edges: .top)
             }
             .ignoresSafeArea(.container, edges: .top)

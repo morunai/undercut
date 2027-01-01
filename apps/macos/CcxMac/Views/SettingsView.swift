@@ -44,6 +44,15 @@ private struct TerminalSettingsPane: View {
         @Bindable var settings = settings
         Form {
             Section {
+                Picker("App background", selection: $settings.black) {
+                    Text("Graphite").tag(false)
+                    Text("Black").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Text("Black also makes the sidebar opaque, and the terminal too when its theme is dark.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Section {
                 Picker("Font", selection: $settings.fontFamily) {
                     ForEach(families.isEmpty ? [settings.fontFamily] : families, id: \.self) { Text($0).tag($0) }
                 }
@@ -85,6 +94,7 @@ private struct TerminalSettingsPane: View {
                             .frame(width: 52, alignment: .trailing)
                     }
                 }
+                .disabled(settings.black && settings.theme.isDark)
                 LabeledContent("Blur") {
                     HStack {
                         Slider(value: $settings.backgroundBlur, in: TerminalSettings.minBlur...TerminalSettings.maxBlur, step: 1)

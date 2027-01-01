@@ -131,6 +131,8 @@ final class TerminalSettings {
     var backgroundBlur: Double { didSet { save() } }
     /// "Show a thread's terminals on the right" (beside the main terminal instead of under it).
     var drawerOnRight: Bool { didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") } }
+    /// The whole app on black instead of dark grey: chat, sidebar, and a dark terminal theme's background, all opaque.
+    var black: Bool { didSet { defaults.set(black, forKey: "ccx.black") } }
     /// Running agents and shells as a small count beside a thread's title, not on a line of their own under it.
     var compactBackground: Bool { didSet { defaults.set(compactBackground, forKey: "ccx.compactBackground") } }
     /// Out of the box a little of the desktop shows through, so the blur is seen; 100% turns it off.
@@ -163,6 +165,7 @@ final class TerminalSettings {
         backgroundOpacity = defaults.object(forKey: "term.backgroundOpacity") as? Double ?? Self.defaultOpacity
         backgroundBlur = defaults.object(forKey: "term.backgroundBlur") as? Double ?? Self.defaultBlur
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        black = defaults.bool(forKey: "ccx.black")
         compactBackground = defaults.bool(forKey: "ccx.compactBackground")
     }
 
@@ -182,13 +185,17 @@ final class TerminalSettings {
     }
 
     /// The opacity in use: clamped, so a hand-edited default cannot make text float on nothing.
-    var opacity: CGFloat { CGFloat(min(max(backgroundOpacity, 0.3), 1)) }
+    var opacity: CGFloat { black && theme.isDark ? 1 : CGFloat(min(max(backgroundOpacity, 0.3), 1)) }
     var isTranslucent: Bool { opacity < 0.995 }
     /// The terminal wells' background: the theme's, at the chosen opacity.
     var wellBackground: NSColor { NSColor(hex: theme.background).withAlphaComponent(opacity) }
     var blurRadius: CGFloat { CGFloat(min(max(backgroundBlur, Self.minBlur), Self.maxBlur)) }
 
-    var theme: TerminalTheme { TerminalTheme.named(themeId) }
+    var theme: TerminalTheme {
+        var theme = TerminalTheme.named(themeId)
+        if black && theme.isDark { theme.background = 0 }
+        return theme
+    }
 
     var font: NSFont {
         let size = CGFloat(min(max(fontSize, 8), 32))

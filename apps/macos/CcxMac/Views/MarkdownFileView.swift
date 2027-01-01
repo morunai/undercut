@@ -64,7 +64,7 @@ struct MarkdownFileView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(peek ? Color.clear : Color.ccxSurfaceTerminal, in: .rect(cornerRadius: 10))
+            .background(peek ? Color.clear : Surface.page, in: .rect(cornerRadius: 10))
             .padding(.horizontal, peek ? 0 : 6).padding(.top, peek ? 0 : 2).padding(.bottom, peek ? 0 : 6)
         }
         .accessibilityIdentifier(peek ? "markdown-peek" : "markdown-file")
@@ -136,7 +136,7 @@ struct MarkdownPeek: View {
             ZStack(alignment: .trailing) {
                 MarkdownFileView(url: URL(fileURLWithPath: path), peek: true)
                     .id(path)
-                    .background(Color.ccxSurfaceTerminal)
+                    .background(Surface.page)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
                     .shadow(color: .black.opacity(0.45), radius: 24, x: -6, y: 8)
@@ -173,7 +173,7 @@ private struct PeekHandle: View {
             }
             .foregroundStyle(hover ? Chrome.textPrimary : Chrome.textSecondary)
             .frame(width: 26, height: 70)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.ccxSurfaceTerminal))
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Surface.page))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(hover ? 0.2 : 0.1)))
             .shadow(color: .black.opacity(0.4), radius: 10, x: -3, y: 3)
             .contentShape(Rectangle())

@@ -1,6 +1,19 @@
 import AppKit
 import SwiftUI
 
+/// The large backgrounds: the dark greys of the design tokens, or black (Settings › Terminal › App background). The black
+/// ones are T3 Code's: the page black, what stands on it a shade lighter.
+@MainActor
+enum Surface {
+    private static var black: Bool { TerminalSettings.shared.black }
+    /// Around the panes: tab bar, landing pages, the usage page.
+    static var base: Color { black ? .black : .ccxSurfaceBase }
+    /// A chat or a Markdown file.
+    static var page: Color { black ? .black : .ccxSurfaceTerminal }
+    /// The sidebar when it is opaque, and cards over a page.
+    static var card: Color { black ? Color(sbHex: 0x111111) : .ccxSurfacePanel }
+}
+
 /// Colours and metrics of the sidebar (docs/design/sidebar/b.html).
 enum SB {
     static let background = Color(sbHex: 0x131315)

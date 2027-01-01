@@ -163,7 +163,7 @@ private struct DraftPictures: View {
                     .overlay(alignment: .topTrailing) {
                         Button { draft.remove(picture) } label: {
                             Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Chrome.textPrimary)
-                                .frame(width: 16, height: 16).background(Color.ccxSurfaceBase.opacity(0.85), in: Circle())
+                                .frame(width: 16, height: 16).background(Surface.base.opacity(0.85), in: Circle())
                                 .padding(3).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

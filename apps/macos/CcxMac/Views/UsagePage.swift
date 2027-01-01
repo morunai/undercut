@@ -46,7 +46,7 @@ struct UsagePage: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .background(Color.ccxSurfaceBase)
+        .background(Surface.base)
         .preferredColorScheme(.dark)
         .task(id: Asked(range: range, agent: agent, refreshes: refreshes)) {
             await stats.load(model.api, range: range, agent: agent, refresh: refreshes > 0)
@@ -577,7 +577,7 @@ private struct UsageLimitCard: View {
             let w = g.size.width, left = w * window.leftPct / 100
             ZStack(alignment: .leading) {
                 Hatch().stroke(color.opacity(0.28), lineWidth: 1)
-                Rectangle().fill(Color.ccxSurfaceBase).frame(width: left)
+                Rectangle().fill(Surface.base).frame(width: left)
                 Rectangle().fill(color.opacity(0.36)).frame(width: left)
                 if let even { mark.offset(x: min(max(0, w * even / 100 - 3), w - 6)) }
                 // In the half the mark is not in.
@@ -592,7 +592,7 @@ private struct UsageLimitCard: View {
     }
 
     private var mark: some View {
-        Rectangle().fill(Color.ccxSurfaceBase).frame(width: 6)
+        Rectangle().fill(Surface.base).frame(width: 6)
             .overlay { Capsule().fill(Color.white).frame(width: 2).padding(.vertical, 2) }
     }
 
@@ -600,7 +600,7 @@ private struct UsageLimitCard: View {
         Label(UsageFormat.duration(seconds), systemImage: "arrow.clockwise").labelStyle(.titleAndIcon)
             .font(.system(size: 11)).monospacedDigit().foregroundStyle(Chrome.textPrimary)
             .padding(.horizontal, 6).padding(.vertical, 3)
-            .background(Color.ccxSurfaceBase.opacity(0.85), in: .rect(cornerRadius: 4))
+            .background(Surface.base.opacity(0.85), in: .rect(cornerRadius: 4))
     }
 }
 

@@ -49,7 +49,7 @@ struct ThreadChat: View {
         .font(.system(size: 14 * k))
         .environment(\.chatScale, k)
         .foregroundStyle(Chrome.textPrimary)
-        .background(Color.ccxSurfaceTerminal, in: .rect(cornerRadius: 10))
+        .background(Surface.page, in: .rect(cornerRadius: 10))
         .clipShape(.rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
         .padding(.horizontal, 6).padding(.top, 2).padding(.bottom, 6)

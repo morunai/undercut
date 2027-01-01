@@ -166,7 +166,7 @@ struct FadeIn: ViewModifier {
         init() {
             super.init(frame: .zero)
             wantsLayer = true
-            layer?.backgroundColor = NSColor(Color.ccxSurfaceTerminal).cgColor
+            layer?.backgroundColor = NSColor(Surface.page).cgColor
             layer?.opacity = 0
         }
 

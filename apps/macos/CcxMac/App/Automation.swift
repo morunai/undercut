@@ -326,6 +326,7 @@ enum Automation {
             // `show-worktree:<path>`: what a click on a worktree row does.
             let path = String(command.dropFirst("show-worktree:".count))
             if let w = model.store.worktree(at: path) { model.showWorktree(w.path, projectId: w.projectID) }
+        case "black": TerminalSettings.shared.black = parts.last != "off"
         case "sidebar-width": if parts.count > 1, let w = Double(parts[1]) { AppModel.sharedDefaults.set(w, forKey: "ccx.sidebarWidth") }
         case "fake-prereq": model.daemon.debugFakeMissingTools()
         case "fake-signin-unknown": model.daemon.debugFakeSignInUnknown()

@@ -36,7 +36,7 @@ struct InfoCard: View {
 
     var body: some View {
         InspectorView()
-            .background(Color.ccxSurfacePanel)
+            .background(Surface.card)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
             .shadow(color: .black.opacity(0.4), radius: 20, x: -4, y: 8)

@@ -58,7 +58,7 @@ private struct PairingOfferView: View {
                                         Button("New Code") { Task { await pairing.start() } }.buttonStyle(PrimaryButtonStyle())
                                     }
                                     .padding(14)
-                                    .background(Color.ccxSurfaceBase.opacity(0.92), in: .rect(cornerRadius: 10))
+                                    .background(Surface.base.opacity(0.92), in: .rect(cornerRadius: 10))
                                 }
                             }
                         VStack(alignment: .leading, spacing: 10) {

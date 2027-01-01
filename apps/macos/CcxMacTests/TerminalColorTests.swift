@@ -251,4 +251,19 @@ final class TerminalColorTests: XCTestCase {
         XCTAssertEqual(backdrop.value(forKey: "scale") as? CGFloat, 0.125, "the window server's own sampling, untouched")
         XCTAssertEqual(all.filter { $0.name == "fill" }.map(\.opacity), [0])
     }
+
+    func testBlackMakesADarkThemeBlackAndOpaqueAndLeavesALightOne() {
+        let defaults = scratchDefaults()
+        let settings = TerminalSettings(defaults: defaults)
+        XCTAssertFalse(settings.black)
+        XCTAssertTrue(settings.isTranslucent)
+        settings.black = true
+        XCTAssertEqual(settings.theme.background, 0)
+        XCTAssertEqual(settings.theme.ansi, TerminalTheme.ccxDark.ansi)
+        XCTAssertFalse(settings.isTranslucent)
+        XCTAssertTrue(TerminalSettings(defaults: defaults).black, "kept")
+        settings.themeId = TerminalTheme.paper.id
+        XCTAssertEqual(settings.theme, .paper)
+        XCTAssertTrue(settings.isTranslucent)
+    }
 }
