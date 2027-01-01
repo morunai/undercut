@@ -112,6 +112,8 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.adoptCheck.method, routePath("adoptCheck", { id: "thr_a" })],
   [ROUTES.outsideSessions.method, ROUTES.outsideSessions.path],
   [ROUTES.claudeSettings.method, ROUTES.claudeSettings.path],
+  [ROUTES.usage.method, ROUTES.usage.path],
+  [ROUTES.usageLimits.method, ROUTES.usageLimits.path],
   [ROUTES.setClaudeSettings.method, ROUTES.setClaudeSettings.path, { skipPermissions: true, skipLastChecks: false }],
   [ROUTES.setOutsideSessions.method, ROUTES.setOutsideSessions.path, { enabled: true }],
   [ROUTES.takeoverThread.method, routePath("takeoverThread", { id: "thr_a" })],

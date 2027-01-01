@@ -1,4 +1,5 @@
 import pkg from "../../package.json" with { type: "json" };
+import { type ScanPaths, scan } from "../usage/scan";
 import { DAEMON_BUILD, DAEMON_BUILT_AT } from "../version";
 import { ATTACH_USAGE, attachCommand, SSH_ATTACH_USAGE, sshAttachCommand } from "./attach";
 import { DaemonClient } from "./client";
@@ -141,6 +142,10 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
       return attachCommand(ctx, rest);
     case "lanes":
       return lanesCommand(ctx, rest);
+    // Internal: the daemon starts it (usage/service.ts).
+    case "usage-scan":
+      scan(JSON.parse(rest[0] ?? "") as ScanPaths);
+      return EXIT.ok;
     case "ssh-attach":
       return sshAttachCommand(ctx, rest);
     default:

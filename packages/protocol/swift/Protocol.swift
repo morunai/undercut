@@ -107,6 +107,16 @@
 //   let outsideSessionsChange = try? JSONDecoder().decode(OutsideSessionsChange.self, from: jsonData)
 //   let outsideSessionsSettings = try? JSONDecoder().decode(OutsideSessionsSettings.self, from: jsonData)
 //   let outsideSessionsRequest = try? JSONDecoder().decode(OutsideSessionsRequest.self, from: jsonData)
+//   let usageSummary = try? JSONDecoder().decode(UsageSummary.self, from: jsonData)
+//   let usageAmount = try? JSONDecoder().decode(UsageAmount.self, from: jsonData)
+//   let usageKinds = try? JSONDecoder().decode(UsageKinds.self, from: jsonData)
+//   let usageAgent = try? JSONDecoder().decode(UsageAgent.self, from: jsonData)
+//   let usageModel = try? JSONDecoder().decode(UsageModel.self, from: jsonData)
+//   let usageThread = try? JSONDecoder().decode(UsageThread.self, from: jsonData)
+//   let usagePoint = try? JSONDecoder().decode(UsagePoint.self, from: jsonData)
+//   let usageLimits = try? JSONDecoder().decode(UsageLimits.self, from: jsonData)
+//   let usageAccount = try? JSONDecoder().decode(UsageAccount.self, from: jsonData)
+//   let usageWindow = try? JSONDecoder().decode(UsageWindow.self, from: jsonData)
 //   let claudeLaunchSettings = try? JSONDecoder().decode(ClaudeLaunchSettings.self, from: jsonData)
 //   let listLanesResponse = try? JSONDecoder().decode(ListLanesResponse.self, from: jsonData)
 //   let dirEntry = try? JSONDecoder().decode(DirEntry.self, from: jsonData)
@@ -162,6 +172,9 @@ import Foundation
 ///
 /// The TUI's working indicator of a thread changed (see ThreadActivity). Sent at most about
 /// once a second per working thread. `activity` absent = nothing to show (cleared).
+///
+/// What a thread waits for from others changed (see ThreadWaits): the full list, `asked`
+/// empty when it waits for none any more.
 ///
 /// The pull requests of a thread changed (see ThreadPullRequests): the full list, empty when
 /// it has none any more.
@@ -274,6 +287,7 @@ public struct EventPayload: Codable {
     public let previousStatus: ThreadStatus?
     public let status: ThreadStatus?
     public let activity: ThreadActivity?
+    public let asked: [AskedThread]?
     public let pullRequests: [PullRequest]?
     public let session: Session?
     public let agent: Agent?
@@ -324,6 +338,7 @@ public struct EventPayload: Codable {
         case previousStatus = "previousStatus"
         case status = "status"
         case activity = "activity"
+        case asked = "asked"
         case pullRequests = "pullRequests"
         case session = "session"
         case agent = "agent"
@@ -354,7 +369,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, whole: Bool?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, asked: [AskedThread]?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, whole: Bool?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -362,6 +377,7 @@ public struct EventPayload: Codable {
         self.previousStatus = previousStatus
         self.status = status
         self.activity = activity
+        self.asked = asked
         self.pullRequests = pullRequests
         self.session = session
         self.agent = agent
@@ -555,6 +571,36 @@ public enum AgentStatus: String, Codable {
     case running = "running"
     case starting = "starting"
     case stopped = "stopped"
+}
+
+// MARK: - AskedThread
+public struct AskedThread: Codable {
+    public let state: AskedThreadState
+    /// May be deleted meanwhile.
+    public let threadID: String
+    /// Its title now, or the last one it had.
+    public let title: String
+
+    public enum CodingKeys: String, CodingKey {
+        case state = "state"
+        case threadID = "threadId"
+        case title = "title"
+    }
+
+    public init(state: AskedThreadState, threadID: String, title: String) {
+        self.state = state
+        self.threadID = threadID
+        self.title = title
+    }
+}
+
+/// `working`: not done yet (also: not begun). `needs_user`: it waits for the user's
+/// permission or answer; the others' report does not wait for it. `stopped`: what it said
+/// last is ready to be sent.
+public enum AskedThreadState: String, Codable {
+    case needsUser = "needs_user"
+    case stopped = "stopped"
+    case working = "working"
 }
 
 /// A device that presented the pairing code and waits for the Mac's answer (GET
@@ -1956,6 +2002,9 @@ public struct StateSnapshot: Codable {
     /// the `terminals` capability.
     public let terminals: [AuxTerminal]?
     public let threads: [Thread]
+    /// Threads that wait for the reports of others (ThreadWaits); only those that wait. Daemons
+    /// with the `thread.waits` capability.
+    public let waits: [ThreadWaits]?
     /// Linked worktrees of repo projects (ccx-made and external). Absent from daemons without
     /// the `worktrees` capability.
     public let worktrees: [ProjectWorktree]?
@@ -1975,10 +2024,11 @@ public struct StateSnapshot: Codable {
         case statuslines = "statuslines"
         case terminals = "terminals"
         case threads = "threads"
+        case waits = "waits"
         case worktrees = "worktrees"
     }
 
-    public init(activities: [ThreadActivity]?, agents: [Agent], availableAgents: [AgentInfo]?, groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], pullRequests: [ThreadPullRequests]?, recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], worktrees: [ProjectWorktree]?) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], availableAgents: [AgentInfo]?, groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], pullRequests: [ThreadPullRequests]?, recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], waits: [ThreadWaits]?, worktrees: [ProjectWorktree]?) {
         self.activities = activities
         self.agents = agents
         self.availableAgents = availableAgents
@@ -1993,6 +2043,7 @@ public struct StateSnapshot: Codable {
         self.statuslines = statuslines
         self.terminals = terminals
         self.threads = threads
+        self.waits = waits
         self.worktrees = worktrees
     }
 }
@@ -2731,6 +2782,27 @@ public struct ThreadUnread: Codable {
     }
 }
 
+/// The threads that thread `threadId` asked with a report to come (send_to_thread,
+/// spawn_thread, spawn_fork) and whose report has not come yet. Their last messages arrive
+/// together, in one message, once none of them works any more (or 10 minutes after the first
+/// stopped). Oldest request first.
+// MARK: - ThreadWaits
+public struct ThreadWaits: Codable {
+    public let asked: [AskedThread]
+    /// The thread that asked.
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case asked = "asked"
+        case threadID = "threadId"
+    }
+
+    public init(asked: [AskedThread], threadID: String) {
+        self.asked = asked
+        self.threadID = threadID
+    }
+}
+
 /// A linked git worktree of a repo project (`git worktree list`, not the project folder
 /// itself): ccx-made thread worktrees and ones made outside ccx (`git worktree add
 /// ../repo-feature`). Observed only. Refreshed every 30 s and right after a Bash command
@@ -2807,6 +2879,7 @@ public enum EventType: String, Codable {
     case threadPullRequests = "thread.pullRequests"
     case threadStatus = "thread.status"
     case threadUpdated = "thread.updated"
+    case threadWaits = "thread.waits"
     case transcriptAppended = "transcript.appended"
     case transcriptPartial = "transcript.partial"
 }
@@ -5069,24 +5142,341 @@ public struct OutsideSessionsRequest: Codable {
     }
 }
 
+/// GET /v1/usage?range=24h|7d|30d|90d (capability `usage`; `agent=claude|codex` for one of
+/// them, `refresh=true` also looks for new history now): what the agents on this Mac used,
+/// from the history they keep (`~/.claude/projects`, `~/.codex`), whatever app started them.
+/// Answers at once with what is counted so far; while `scanning`, ask again.
+// MARK: - UsageSummary
+public struct UsageSummary: Codable {
+    public let agents: [UsageAgent]
+    /// `hour` or `day`, of `series`: hours for 24h, else days in the Mac's time zone.
+    public let bucket: String
+    /// What the cached input would have cost more as plain input, in US dollars.
+    public let cacheSavings: Double
+    public let costs: UsageKinds
+    /// Unix epoch milliseconds.
+    public let from: Int
+    public let models: [UsageModel]
+    /// 0 to 1 while `scanning`, once it is known.
+    public let progress: Double?
+    /// `24h`, `7d`, `30d`, `90d`.
+    public let range: String
+    /// When all history was last read. Absent: never yet.
+    public let scannedAt: Int?
+    /// History is being read; the figures still grow.
+    public let scanning: Bool
+    /// Oldest first; only buckets with usage.
+    public let series: [UsagePoint]
+    /// Conversations with usage in the range.
+    public let sessions: Int
+    /// Most used first. The sessions of no thread together, without `threadId`.
+    public let threads: [UsageThread]
+    /// Unix epoch milliseconds.
+    public let to: Int
+    public let tokens: UsageKinds
+    public let total: UsageAmount
+    /// Models without a known price: their tokens count, their cost is missing.
+    public let unpriced: [String]
+
+    public enum CodingKeys: String, CodingKey {
+        case agents = "agents"
+        case bucket = "bucket"
+        case cacheSavings = "cacheSavings"
+        case costs = "costs"
+        case from = "from"
+        case models = "models"
+        case progress = "progress"
+        case range = "range"
+        case scannedAt = "scannedAt"
+        case scanning = "scanning"
+        case series = "series"
+        case sessions = "sessions"
+        case threads = "threads"
+        case to = "to"
+        case tokens = "tokens"
+        case total = "total"
+        case unpriced = "unpriced"
+    }
+
+    public init(agents: [UsageAgent], bucket: String, cacheSavings: Double, costs: UsageKinds, from: Int, models: [UsageModel], progress: Double?, range: String, scannedAt: Int?, scanning: Bool, series: [UsagePoint], sessions: Int, threads: [UsageThread], to: Int, tokens: UsageKinds, total: UsageAmount, unpriced: [String]) {
+        self.agents = agents
+        self.bucket = bucket
+        self.cacheSavings = cacheSavings
+        self.costs = costs
+        self.from = from
+        self.models = models
+        self.progress = progress
+        self.range = range
+        self.scannedAt = scannedAt
+        self.scanning = scanning
+        self.series = series
+        self.sessions = sessions
+        self.threads = threads
+        self.to = to
+        self.tokens = tokens
+        self.total = total
+        self.unpriced = unpriced
+    }
+}
+
+// MARK: - UsageAgent
+public struct UsageAgent: Codable {
+    /// `claude`, `codex`.
+    public let agent: String
+    /// US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+    /// models in `unpriced`.
+    public let cost: Double
+    public let sessions: Int
+    /// Input, cached input, cache writes and output together.
+    public let tokens: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case cost = "cost"
+        case sessions = "sessions"
+        case tokens = "tokens"
+    }
+
+    public init(agent: String, cost: Double, sessions: Int, tokens: Int) {
+        self.agent = agent
+        self.cost = cost
+        self.sessions = sessions
+        self.tokens = tokens
+    }
+}
+
+/// Tokens, or US dollars, by kind.
+// MARK: - UsageKinds
+public struct UsageKinds: Codable {
+    public let cacheRead: Double
+    public let cacheWrite: Double
+    /// Not cached.
+    public let input: Double
+    public let output: Double
+
+    public enum CodingKeys: String, CodingKey {
+        case cacheRead = "cacheRead"
+        case cacheWrite = "cacheWrite"
+        case input = "input"
+        case output = "output"
+    }
+
+    public init(cacheRead: Double, cacheWrite: Double, input: Double, output: Double) {
+        self.cacheRead = cacheRead
+        self.cacheWrite = cacheWrite
+        self.input = input
+        self.output = output
+    }
+}
+
+// MARK: - UsageModel
+public struct UsageModel: Codable {
+    /// `claude`, `codex`.
+    public let agent: String
+    /// US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+    /// models in `unpriced`.
+    public let cost: Double
+    public let model: String
+    /// Input, cached input, cache writes and output together.
+    public let tokens: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case cost = "cost"
+        case model = "model"
+        case tokens = "tokens"
+    }
+
+    public init(agent: String, cost: Double, model: String, tokens: Int) {
+        self.agent = agent
+        self.cost = cost
+        self.model = model
+        self.tokens = tokens
+    }
+}
+
+// MARK: - UsagePoint
+public struct UsagePoint: Codable {
+    /// `claude`, `codex`.
+    public let agent: String
+    /// Start of the bucket, Unix epoch milliseconds.
+    public let at: Int
+    /// US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+    /// models in `unpriced`.
+    public let cost: Double
+    /// Input, cached input, cache writes and output together.
+    public let tokens: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case at = "at"
+        case cost = "cost"
+        case tokens = "tokens"
+    }
+
+    public init(agent: String, at: Int, cost: Double, tokens: Int) {
+        self.agent = agent
+        self.at = at
+        self.cost = cost
+        self.tokens = tokens
+    }
+}
+
+// MARK: - UsageThread
+public struct UsageThread: Codable {
+    /// US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+    /// models in `unpriced`.
+    public let cost: Double
+    public let sessions: Int
+    public let threadID: String?
+    public let title: String?
+    /// Input, cached input, cache writes and output together.
+    public let tokens: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case cost = "cost"
+        case sessions = "sessions"
+        case threadID = "threadId"
+        case title = "title"
+        case tokens = "tokens"
+    }
+
+    public init(cost: Double, sessions: Int, threadID: String?, title: String?, tokens: Int) {
+        self.cost = cost
+        self.sessions = sessions
+        self.threadID = threadID
+        self.title = title
+        self.tokens = tokens
+    }
+}
+
+// MARK: - UsageAmount
+public struct UsageAmount: Codable {
+    /// US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+    /// models in `unpriced`.
+    public let cost: Double
+    /// Input, cached input, cache writes and output together.
+    public let tokens: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case cost = "cost"
+        case tokens = "tokens"
+    }
+
+    public init(cost: Double, tokens: Int) {
+        self.cost = cost
+        self.tokens = tokens
+    }
+}
+
+/// GET /v1/usage/limits (capability `usage`; `refresh=true` asks the agents now instead of
+/// within the last minute): the limits of the accounts the agents on this Mac are signed in
+/// to, as the agents say themselves.
+// MARK: - UsageLimits
+public struct UsageLimits: Codable {
+    public let accounts: [UsageAccount]
+
+    public enum CodingKeys: String, CodingKey {
+        case accounts = "accounts"
+    }
+
+    public init(accounts: [UsageAccount]) {
+        self.accounts = accounts
+    }
+}
+
+// MARK: - UsageAccount
+public struct UsageAccount: Codable {
+    /// `claude`, `codex`.
+    public let agent: String
+    /// Unix epoch milliseconds.
+    public let checkedAt: Int
+    /// Only for apps on the Mac itself. Show it only when the user asks.
+    public let email: String?
+    /// Of another home of the agent beside its usual one (`~/.codex-work`: `work`).
+    public let name: String?
+    /// As the agent names it, e.g. `max`, `plus`.
+    public let plan: String?
+    /// Why there are no windows, in a sentence for the user.
+    public let problem: String?
+    public let windows: [UsageWindow]
+
+    public enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case checkedAt = "checkedAt"
+        case email = "email"
+        case name = "name"
+        case plan = "plan"
+        case problem = "problem"
+        case windows = "windows"
+    }
+
+    public init(agent: String, checkedAt: Int, email: String?, name: String?, plan: String?, problem: String?, windows: [UsageWindow]) {
+        self.agent = agent
+        self.checkedAt = checkedAt
+        self.email = email
+        self.name = name
+        self.plan = plan
+        self.problem = problem
+        self.windows = windows
+    }
+}
+
+// MARK: - UsageWindow
+public struct UsageWindow: Codable {
+    public let id: String
+    /// `Session`, `Weekly`, or the model it is for.
+    public let label: String
+    /// How long the window is, for the even pace.
+    public let lengthMS: Int?
+    /// Unix epoch milliseconds.
+    public let resetsAt: Int?
+    /// 0 to 100.
+    public let usedPct: Double
+
+    public enum CodingKeys: String, CodingKey {
+        case id = "id"
+        case label = "label"
+        case lengthMS = "lengthMs"
+        case resetsAt = "resetsAt"
+        case usedPct = "usedPct"
+    }
+
+    public init(id: String, label: String, lengthMS: Int?, resetsAt: Int?, usedPct: Double) {
+        self.id = id
+        self.label = label
+        self.lengthMS = lengthMS
+        self.resetsAt = resetsAt
+        self.usedPct = usedPct
+    }
+}
+
 /// GET/PUT /v1/settings/claude (capability `settings.claude`): how ccx starts Claude Code in
-/// its threads. Both are off by default. Changed on the Mac itself only, and used from the
-/// next start of a thread's claude on.
+/// its threads. `skipPermissions` and `skipLastChecks` are off by default, `offerBypass` is
+/// on. Changed on the Mac itself only, and used from the next start of a thread's claude on.
 // MARK: - ClaudeLaunchSettings
 public struct ClaudeLaunchSettings: Codable {
+    /// `--allow-dangerously-skip-permissions`: Claude starts as usual, and ⇧Tab can switch that
+    /// one session to run without asking. Used only once the user has accepted Claude Code's own
+    /// warning about it (it would stop every start otherwise), also for a `claude` typed in a
+    /// ccx terminal. Always in the answer of a daemon that knows it; left out of a PUT it stays
+    /// as it is.
+    public let offerBypass: Bool?
     /// `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`: also what Claude Code still asks
-    /// about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions`; false
-    /// in the answer without it.
+    /// about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions` or
+    /// `offerBypass`; false in the answer without them.
     public let skipLastChecks: Bool
     /// `--dangerously-skip-permissions`: Claude does everything without asking.
     public let skipPermissions: Bool
 
     public enum CodingKeys: String, CodingKey {
+        case offerBypass = "offerBypass"
         case skipLastChecks = "skipLastChecks"
         case skipPermissions = "skipPermissions"
     }
 
-    public init(skipLastChecks: Bool, skipPermissions: Bool) {
+    public init(offerBypass: Bool?, skipLastChecks: Bool, skipPermissions: Bool) {
+        self.offerBypass = offerBypass
         self.skipLastChecks = skipLastChecks
         self.skipPermissions = skipPermissions
     }
@@ -6072,6 +6462,12 @@ extension AgentKind {
 extension AgentStatus {
     public init(from decoder: Decoder) throws {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .done
+    }
+}
+
+extension AskedThreadState {
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .working
     }
 }
 

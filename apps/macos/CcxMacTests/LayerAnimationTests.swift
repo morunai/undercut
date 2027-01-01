@@ -59,6 +59,26 @@ final class LayerAnimationTests: XCTestCase {
         XCTAssertTrue(SpinnerGlyph.images(size: 12, scale: 2)[1] === SpinnerGlyph.images(size: 12, scale: 2)[1], "rendered once")
     }
 
+    /// It can stand there for hours.
+    func testWaitingForThreadsAnimatesNothing() async throws {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        let model = AppModel(config: config, api: FakeAPI(), defaults: scratchDefaults())
+        func asked(_ states: [String]) -> DaemonEvent {
+            .threadWaits(threadId: "thr_1", asked: states.enumerated().map {
+                Fixtures.decode(AskedThread.self, ["threadId": "thr_a\($0)", "title": "A", "state": $1])
+            })
+        }
+        model.store.apply(asked(["working", "working", "working"]))
+        let (window, host) = hosted(ChatWaits(threadId: "thr_1").environment(model))
+        defer { window.close() }
+        model.store.apply(asked(["stopped", "needs_user", "working"]))
+        try await Task.sleep(for: .seconds(1))
+        host.layoutSubtreeIfNeeded()
+        func moving(_ layer: CALayer) -> [String] { (layer.animationKeys() ?? []) + (layer.sublayers ?? []).flatMap(moving) }
+        XCTAssertEqual(moving(try XCTUnwrap(host.layer)), [])
+        XCTAssertGreaterThan(host.fittingSize.height, 20)
+    }
+
     /// New text fades in from under a sheet that then goes away; what was there does not.
     func testNewTextFadesInOnce() async throws {
         let (window, host) = hosted(VStack { Text("new").modifier(FadeIn(isOn: true)); Text("old").modifier(FadeIn(isOn: false)) })

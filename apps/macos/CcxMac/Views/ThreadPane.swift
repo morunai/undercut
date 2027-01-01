@@ -45,8 +45,9 @@ private struct Gone: View {
 }
 
 extension CcxThread {
+    /// A thread of Claude's, or a terminal while a claude typed into it runs.
     var canShowChat: Bool {
-        guard kind != .terminal, case .terminal = ThreadPaneContent.of(self) else { return false }
+        guard kind != .terminal || claudeRunning == true, case .terminal = ThreadPaneContent.of(self) else { return false }
         return true
     }
 

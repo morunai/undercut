@@ -139,6 +139,10 @@ protocol DaemonAPI: Sendable {
     func recheckPrerequisites() async throws -> PrerequisitesResponse
     /// `GET /v1/settings/claude`
     func claudeSettings() async throws -> ClaudeLaunchSettings
+    /// `GET /v1/usage`; `agent` nil: all of them.
+    func usage(range: String, agent: String?, refresh: Bool) async throws -> UsageSummary
+    /// `GET /v1/usage/limits`
+    func usageLimits(refresh: Bool) async throws -> UsageLimits
     /// `PUT /v1/settings/claude`
     func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings
     /// `GET /v1/settings/outside-sessions`

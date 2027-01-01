@@ -200,8 +200,17 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         guard let outside else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
         return outside
     }
-    var claude = ClaudeLaunchSettings(skipLastChecks: false, skipPermissions: false)
+    var claude = ClaudeLaunchSettings(offerBypass: true, skipLastChecks: false, skipPermissions: false)
     func claudeSettings() async throws -> ClaudeLaunchSettings { claude }
+    var usageResults: [UsageSummary] = []
+    func usage(range: String, agent: String?, refresh: Bool) async throws -> UsageSummary {
+        try record("usage \(range) \(agent ?? "all")\(refresh ? " refresh" : "")")
+        guard let first = usageResults.first else { throw DaemonClientError.http(status: 501, code: nil, message: nil) }
+        if usageResults.count > 1 { usageResults.removeFirst() }
+        return first
+    }
+    var limitsResult = UsageLimits(accounts: [])
+    func usageLimits(refresh: Bool) async throws -> UsageLimits { try record("limits\(refresh ? " refresh" : "")"); return limitsResult }
     func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings {
         try record("setClaudeSettings \(settings.skipPermissions) \(settings.skipLastChecks)")
         claude = settings

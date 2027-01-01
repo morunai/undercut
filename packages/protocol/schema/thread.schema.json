@@ -380,6 +380,50 @@
         }
       }
     },
+    "ThreadWaits": {
+      "title": "ThreadWaits",
+      "description": "The threads that thread `threadId` asked with a report to come (send_to_thread, spawn_thread, spawn_fork) and whose report has not come yet. Their last messages arrive together, in one message, once none of them works any more (or 10 minutes after the first stopped). Oldest request first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "asked"],
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "description": "The thread that asked."
+        },
+        "asked": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AskedThread"
+          }
+        }
+      }
+    },
+    "AskedThread": {
+      "title": "AskedThread",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "title", "state"],
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "description": "May be deleted meanwhile."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its title now, or the last one it had."
+        },
+        "state": {
+          "$ref": "#/$defs/AskedThreadState"
+        }
+      }
+    },
+    "AskedThreadState": {
+      "title": "AskedThreadState",
+      "description": "`working`: not done yet (also: not begun). `needs_user`: it waits for the user's permission or answer; the others' report does not wait for it. `stopped`: what it said last is ready to be sent.",
+      "type": "string",
+      "enum": ["working", "needs_user", "stopped"]
+    },
     "ThreadActivity": {
       "title": "ThreadActivity",
       "description": "What Claude Code's TUI shows about the current turn, scraped from the thread's tmux pane (capture-pane, about once a second while the thread is `working`). `working`: the spinner line, e.g. `✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)`. `done`: the line printed when the turn ended, e.g. `✻ Brewed for 36s`; kept until the next turn starts. Render it like the official Claude app (spinner + verb + timer). Clients may tick the timer locally from `startedAt`.",

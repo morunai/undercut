@@ -14,7 +14,7 @@ final class ObservedState {
 
     enum Part: CaseIterable, Sendable {
         case projects, threads, sessions, agents, statuslines, limits, activities, permissions, lanes, laneConflicts, recovery,
-             terminals, groups, pullRequests, availableAgents
+             terminals, groups, pullRequests, waits, availableAgents
     }
 
     /// `scope`: a thread or project id, nil for the whole part.
@@ -101,6 +101,7 @@ final class ObservedState {
         case .threadStatus(let id, _): changed(.threads, id, current.thread(id)?.projectID)
         case .threadActivity(let id, _): changed(.activities, id)
         case .threadPullRequests(let id, _): changed(.pullRequests, id)
+        case .threadWaits(let id, _): changed(.waits, id)
         case .sessionUpserted: changed(.sessions)
         case .agentUpserted(let a):
             liveAgents = nil
@@ -157,6 +158,8 @@ final class ObservedState {
     func activity(_ threadId: String) -> ThreadActivity? { read(.activities, threadId); return current.activities[threadId] }
     /// Pull requests of a thread's branches, the most relevant first.
     func pullRequests(_ threadId: String) -> [PullRequest] { read(.pullRequests, threadId); return current.pullRequests[threadId] ?? [] }
+    /// The threads whose reports a thread waits for, the first asked first.
+    func waits(_ threadId: String) -> [AskedThread] { read(.waits, threadId); return current.waits[threadId] ?? [] }
     func statusline(_ threadId: String) -> Statusline? { read(.statuslines, threadId); return current.statuslines[threadId] }
     /// The icon worked out for a thread; it changes only with the thread itself.
     func icon(_ threadId: String) -> WorkIcon? { read(.threads, threadId); return current.icons[threadId] }

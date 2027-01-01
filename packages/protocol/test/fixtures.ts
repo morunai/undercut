@@ -10,6 +10,7 @@ import type {
   Statusline,
   Thread,
   ThreadGroup,
+  ThreadWaits,
   TranscriptMessage,
 } from "../src";
 
@@ -261,6 +262,15 @@ export const messages: TranscriptMessage[] = [
   },
 ];
 
+export const waits: ThreadWaits = {
+  threadId: thread.id,
+  asked: [
+    { threadId: fork.id, title: fork.title, state: "working" },
+    { threadId: workspaceThread.id, title: workspaceThread.title, state: "needs_user" },
+    { threadId: "thr_01jdeleted", title: "Deleted meanwhile", state: "stopped" },
+  ],
+};
+
 export const state: StateSnapshot = {
   seq: 7,
   projects: [project, workspace],
@@ -272,6 +282,7 @@ export const state: StateSnapshot = {
   lanes: [lane],
   groups: [group],
   terminals: [auxTerminal],
+  waits: [waits],
 };
 
 /** A thread that Claude started and Codex goes on with: every optional field of the two. */

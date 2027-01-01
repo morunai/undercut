@@ -1153,6 +1153,51 @@ export type ThreadActivityState = "working" | "done";
 export type TokensDirection = "up" | "down";
 
 /**
+ * What a thread waits for from others changed (see ThreadWaits): the full list, `asked`
+ * empty when it waits for none any more.
+ */
+export type ThreadWaitsEvent = {
+    payload: ThreadWaitsEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "thread.waits";
+}
+
+export type ThreadWaitsEventPayload = {
+    asked:    AskedThread[];
+    threadId: string;
+}
+
+export type AskedThread = {
+    state: AskedThreadState;
+    /**
+     * May be deleted meanwhile.
+     */
+    threadId: string;
+    /**
+     * Its title now, or the last one it had.
+     */
+    title: string;
+}
+
+/**
+ * `working`: not done yet (also: not begun). `needs_user`: it waits for the user's
+ * permission or answer; the others' report does not wait for it. `stopped`: what it said
+ * last is ready to be sent.
+ */
+export type AskedThreadState = "working" | "needs_user" | "stopped";
+
+/**
  * The pull requests of a thread changed (see ThreadPullRequests): the full list, empty when
  * it has none any more.
  */
@@ -2948,6 +2993,11 @@ export type StateSnapshot = {
     terminals?: AuxTerminal[];
     threads:    Thread[];
     /**
+     * Threads that wait for the reports of others (ThreadWaits); only those that wait. Daemons
+     * with the `thread.waits` capability.
+     */
+    waits?: ThreadWaits[];
+    /**
      * Linked worktrees of repo projects (ccx-made and external). Absent from daemons without
      * the `worktrees` capability.
      */
@@ -2995,6 +3045,20 @@ export type AgentInfo = {
 export type ThreadPullRequests = {
     pullRequests: PullRequest[];
     threadId:     string;
+}
+
+/**
+ * The threads that thread `threadId` asked with a report to come (send_to_thread,
+ * spawn_thread, spawn_fork) and whose report has not come yet. Their last messages arrive
+ * together, in one message, once none of them works any more (or 10 minutes after the first
+ * stopped). Oldest request first.
+ */
+export type ThreadWaits = {
+    asked: AskedThread[];
+    /**
+     * The thread that asked.
+     */
+    threadId: string;
 }
 
 /**
@@ -4507,15 +4571,236 @@ export type OutsideSessionsRequest = {
 }
 
 /**
+ * GET /v1/usage?range=24h|7d|30d|90d (capability `usage`; `agent=claude|codex` for one of
+ * them, `refresh=true` also looks for new history now): what the agents on this Mac used,
+ * from the history they keep (`~/.claude/projects`, `~/.codex`), whatever app started them.
+ * Answers at once with what is counted so far; while `scanning`, ask again.
+ */
+export type UsageSummary = {
+    agents: UsageAgent[];
+    /**
+     * `hour` or `day`, of `series`: hours for 24h, else days in the Mac's time zone.
+     */
+    bucket: string;
+    /**
+     * What the cached input would have cost more as plain input, in US dollars.
+     */
+    cacheSavings: number;
+    costs:        UsageKinds;
+    /**
+     * Unix epoch milliseconds.
+     */
+    from:   number;
+    models: UsageModel[];
+    /**
+     * 0 to 1 while `scanning`, once it is known.
+     */
+    progress?: number;
+    /**
+     * `24h`, `7d`, `30d`, `90d`.
+     */
+    range: string;
+    /**
+     * When all history was last read. Absent: never yet.
+     */
+    scannedAt?: number;
+    /**
+     * History is being read; the figures still grow.
+     */
+    scanning: boolean;
+    /**
+     * Oldest first; only buckets with usage.
+     */
+    series: UsagePoint[];
+    /**
+     * Conversations with usage in the range.
+     */
+    sessions: number;
+    /**
+     * Most used first. The sessions of no thread together, without `threadId`.
+     */
+    threads: UsageThread[];
+    /**
+     * Unix epoch milliseconds.
+     */
+    to:     number;
+    tokens: UsageKinds;
+    total:  UsageAmount;
+    /**
+     * Models without a known price: their tokens count, their cost is missing.
+     */
+    unpriced: string[];
+}
+
+export type UsageAgent = {
+    /**
+     * `claude`, `codex`.
+     */
+    agent: string;
+    /**
+     * US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+     * models in `unpriced`.
+     */
+    cost:     number;
+    sessions: number;
+    /**
+     * Input, cached input, cache writes and output together.
+     */
+    tokens: number;
+}
+
+/**
+ * Tokens, or US dollars, by kind.
+ */
+export type UsageKinds = {
+    cacheRead:  number;
+    cacheWrite: number;
+    /**
+     * Not cached.
+     */
+    input:  number;
+    output: number;
+}
+
+export type UsageModel = {
+    /**
+     * `claude`, `codex`.
+     */
+    agent: string;
+    /**
+     * US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+     * models in `unpriced`.
+     */
+    cost:  number;
+    model: string;
+    /**
+     * Input, cached input, cache writes and output together.
+     */
+    tokens: number;
+}
+
+export type UsagePoint = {
+    /**
+     * `claude`, `codex`.
+     */
+    agent: string;
+    /**
+     * Start of the bucket, Unix epoch milliseconds.
+     */
+    at: number;
+    /**
+     * US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+     * models in `unpriced`.
+     */
+    cost: number;
+    /**
+     * Input, cached input, cache writes and output together.
+     */
+    tokens: number;
+}
+
+export type UsageThread = {
+    /**
+     * US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+     * models in `unpriced`.
+     */
+    cost:      number;
+    sessions:  number;
+    threadId?: string;
+    title?:    string;
+    /**
+     * Input, cached input, cache writes and output together.
+     */
+    tokens: number;
+}
+
+export type UsageAmount = {
+    /**
+     * US dollars at the API's list prices: an estimate, not what a plan costs. Without the
+     * models in `unpriced`.
+     */
+    cost: number;
+    /**
+     * Input, cached input, cache writes and output together.
+     */
+    tokens: number;
+}
+
+/**
+ * GET /v1/usage/limits (capability `usage`; `refresh=true` asks the agents now instead of
+ * within the last minute): the limits of the accounts the agents on this Mac are signed in
+ * to, as the agents say themselves.
+ */
+export type UsageLimits = {
+    accounts: UsageAccount[];
+}
+
+export type UsageAccount = {
+    /**
+     * `claude`, `codex`.
+     */
+    agent: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    checkedAt: number;
+    /**
+     * Only for apps on the Mac itself. Show it only when the user asks.
+     */
+    email?: string;
+    /**
+     * Of another home of the agent beside its usual one (`~/.codex-work`: `work`).
+     */
+    name?: string;
+    /**
+     * As the agent names it, e.g. `max`, `plus`.
+     */
+    plan?: string;
+    /**
+     * Why there are no windows, in a sentence for the user.
+     */
+    problem?: string;
+    windows:  UsageWindow[];
+}
+
+export type UsageWindow = {
+    id: string;
+    /**
+     * `Session`, `Weekly`, or the model it is for.
+     */
+    label: string;
+    /**
+     * How long the window is, for the even pace.
+     */
+    lengthMs?: number;
+    /**
+     * Unix epoch milliseconds.
+     */
+    resetsAt?: number;
+    /**
+     * 0 to 100.
+     */
+    usedPct: number;
+}
+
+/**
  * GET/PUT /v1/settings/claude (capability `settings.claude`): how ccx starts Claude Code in
- * its threads. Both are off by default. Changed on the Mac itself only, and used from the
- * next start of a thread's claude on.
+ * its threads. `skipPermissions` and `skipLastChecks` are off by default, `offerBypass` is
+ * on. Changed on the Mac itself only, and used from the next start of a thread's claude on.
  */
 export type ClaudeLaunchSettings = {
     /**
+     * `--allow-dangerously-skip-permissions`: Claude starts as usual, and ⇧Tab can switch that
+     * one session to run without asking. Used only once the user has accepted Claude Code's own
+     * warning about it (it would stop every start otherwise), also for a `claude` typed in a
+     * ccx terminal. Always in the answer of a daemon that knows it; left out of a PUT it stays
+     * as it is.
+     */
+    offerBypass?: boolean;
+    /**
      * `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`: also what Claude Code still asks
-     * about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions`; false
-     * in the answer without it.
+     * about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions` or
+     * `offerBypass`; false in the answer without them.
      */
     skipLastChecks: boolean;
     /**
@@ -4978,6 +5263,7 @@ export type Event =
   | ThreadDeletedEvent
   | ThreadStatusEvent
   | ThreadActivityEvent
+  | ThreadWaitsEvent
   | ThreadPullRequestsEvent
   | SessionStartedEvent
   | SessionUpdatedEvent
@@ -5022,6 +5308,7 @@ export const EVENT_TYPES = [
   "thread.deleted",
   "thread.status",
   "thread.activity",
+  "thread.waits",
   "thread.pullRequests",
   "session.started",
   "session.updated",

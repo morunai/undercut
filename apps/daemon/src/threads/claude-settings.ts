@@ -1,12 +1,15 @@
 /**
  * How ccx starts Claude Code (GET/PUT /v1/settings/claude), kept in `$CCX_HOME/claude-launch.json`. The user's own choice,
- * made on the Mac: everything is off without a file, and with one that cannot be read.
+ * made on the Mac: without a file Claude asks, and bypassing that is only on offer (⇧Tab); with one that cannot be read it
+ * is not even that.
  */
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ClaudeLaunchSettings } from "@ccx/protocol";
 
-const OFF: ClaudeLaunchSettings = { skipPermissions: false, skipLastChecks: false };
+export const CLAUDE_LAUNCH_FILE = "claude-launch.json";
+
+type Settings = Required<ClaudeLaunchSettings>;
 
 export class ClaudeSettings {
   private readonly path: string;
@@ -15,21 +18,26 @@ export class ClaudeSettings {
     home: string,
     private readonly log: (message: string, err?: unknown) => void = () => {},
   ) {
-    this.path = join(home, "claude-launch.json");
+    this.path = join(home, CLAUDE_LAUNCH_FILE);
   }
 
-  get(): ClaudeLaunchSettings {
+  get(): Settings {
     try {
       const v = JSON.parse(readFileSync(this.path, "utf8")) as Partial<ClaudeLaunchSettings> | null;
-      return only({ skipPermissions: v?.skipPermissions === true, skipLastChecks: v?.skipLastChecks === true });
+      return only({
+        skipPermissions: v?.skipPermissions === true,
+        skipLastChecks: v?.skipLastChecks === true,
+        offerBypass: v !== null && (v.offerBypass ?? true) === true,
+      });
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") this.log("claude settings not read; Claude asks", err);
-      return { ...OFF };
+      const none = (err as NodeJS.ErrnoException).code === "ENOENT";
+      if (!none) this.log("claude settings not read; Claude asks", err);
+      return { skipPermissions: false, skipLastChecks: false, offerBypass: none };
     }
   }
 
-  set(next: ClaudeLaunchSettings): ClaudeLaunchSettings {
-    const value = only(next);
+  set(next: ClaudeLaunchSettings): Settings {
+    const value = only({ ...next, offerBypass: next.offerBypass ?? this.get().offerBypass });
     const tmp = `${this.path}.${process.pid}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(value)}\n`, { mode: 0o600 });
     renameSync(tmp, this.path);
@@ -50,7 +58,7 @@ export function allowsUnasked(
   request: { toolName: string; permissionMode?: string },
   settingsFiles: readonly string[],
 ): boolean {
-  if (!settings.skipPermissions || !settings.skipLastChecks) return false;
+  if (!settings.skipLastChecks) return false;
   if (request.permissionMode !== "bypassPermissions") return false;
   if (request.toolName !== "Bash") return false;
   return !settingsFiles.some(asksAboutCommands);
@@ -73,7 +81,30 @@ function asksAboutCommands(path: string): boolean {
   }
 }
 
-/** The second one means nothing without the first, and must not come back with it later. */
-function only(v: ClaudeLaunchSettings): ClaudeLaunchSettings {
-  return { skipPermissions: v.skipPermissions, skipLastChecks: v.skipPermissions && v.skipLastChecks };
+/** The last checks mean nothing where no thread may run without asking, and must not come back with that later. */
+function only(v: Settings): Settings {
+  return { ...v, skipLastChecks: v.skipLastChecks && (v.skipPermissions || v.offerBypass) };
+}
+
+/**
+ * Whether bypassing can be offered: the user accepted Claude Code's warning once (`skipDangerousModePermissionPrompt` in
+ * their own settings; before that the flag alone stops the start with it, "No, exit" chosen), and nobody turned it off.
+ */
+export function bypassAccepted(userSettings: string, managedSettings: string): boolean {
+  const read = (path: string) => {
+    try {
+      const v = JSON.parse(readFileSync(path, "utf8")) as {
+        skipDangerousModePermissionPrompt?: unknown;
+        permissions?: { disableBypassPermissionsMode?: unknown };
+      } | null;
+      return {
+        accepted: v?.skipDangerousModePermissionPrompt === true,
+        off: !!v?.permissions?.disableBypassPermissionsMode,
+      };
+    } catch {
+      return { accepted: false, off: false };
+    }
+  };
+  const user = read(userSettings);
+  return user.accepted && !user.off && !read(managedSettings).off;
 }

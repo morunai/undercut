@@ -100,10 +100,12 @@ const READ_PROMPT =
 
 /** The user's setting only, never a client's or Claude's wish. */
 export const SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions";
+/** Only on offer (⇧Tab): Claude starts as usual. */
+export const OFFER_BYPASS_FLAG = "--allow-dangerously-skip-permissions";
 export const SKIP_LAST_CHECKS_ENV = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";
 
 /** Flags ccx must never pass by itself (ADR 0002 C28, Q9). */
-export const FORBIDDEN_CLAUDE_FLAGS = [SKIP_PERMISSIONS_FLAG, "--permission-mode", "--allowedTools"];
+export const FORBIDDEN_CLAUDE_FLAGS = [SKIP_PERMISSIONS_FLAG, OFFER_BYPASS_FLAG, "--permission-mode", "--allowedTools"];
 
 /** Session ids passed to `--resume` / `--session-id`: Claude Code UUIDs (or test ids), never an option. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -129,12 +131,14 @@ export function launchArgs(
     mcpConfig?: string;
     settingsPath?: string;
     skipPermissions?: boolean;
+    offerBypass?: boolean;
     /** Takes a prompt too long for the command line; the caller passes it in another way. */
     longPrompt?: (prompt: string) => void;
   } = {},
 ): string[] {
   const argv = [claudeBin];
   if (opts.skipPermissions) argv.push(SKIP_PERMISSIONS_FLAG);
+  else if (opts.offerBypass) argv.push(OFFER_BYPASS_FLAG);
   if (opts.mcpConfig) argv.push("--mcp-config", opts.mcpConfig);
   if (opts.settingsPath) argv.push("--settings", opts.settingsPath);
   if (mode.kind === "new" && mode.newSessionId !== undefined) {
@@ -217,11 +221,13 @@ export function buildLaunch(
   const cwd = threadCwd(thread);
   const env = launchEnv(ctx, thread.id);
   const skipPermissions = ctx.permissions?.skipPermissions === true;
-  if (skipPermissions && ctx.permissions?.skipLastChecks) env[SKIP_LAST_CHECKS_ENV] = "1";
+  const offerBypass = ctx.permissions?.offerBypass === true;
+  if ((skipPermissions || offerBypass) && ctx.permissions?.skipLastChecks) env[SKIP_LAST_CHECKS_ENV] = "1";
   let long: string | undefined;
   const claude = launchArgs(ctx.claudeBin, mode, prompt, {
     ...opts,
     skipPermissions,
+    offerBypass,
     ...(ctx.mcpConfig ? { mcpConfig: ctx.mcpConfig } : {}),
     ...(ctx.settingsPath ? { settingsPath: ctx.settingsPath } : {}),
     longPrompt: (text) => {

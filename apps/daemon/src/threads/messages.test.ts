@@ -2,11 +2,20 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PromptRequest, Thread, TranscriptMessage } from "@ccx/protocol";
+import type { PromptRequest, Thread, ThreadWaits, TranscriptMessage } from "@ccx/protocol";
 import { ManualClock } from "../clock";
 import { CcxError } from "../errors";
+import { InMemoryEventBus } from "../events/bus";
 import { MemoryAuditLog } from "../permissions/audit";
-import { REPORT_KEPT_MS, SETTLE_MS, START_MS, ThreadMessages, type ThreadMessagesDeps } from "./messages";
+import {
+  ASKING_MS,
+  REPORT_BY_MS,
+  REPORT_KEPT_MS,
+  SETTLE_MS,
+  START_MS,
+  ThreadMessages,
+  type ThreadMessagesDeps,
+} from "./messages";
 
 let home: string;
 beforeEach(() => {
@@ -39,19 +48,16 @@ function setup(limits: ThreadMessagesDeps["limits"] = {}) {
   const agents = new Set<string>();
   const sent: { to: string; req: PromptRequest }[] = [];
   const refuse = new Set<string>();
-  let onStatus: (e: { payload: { threadId: string; status: Thread["status"] } }) => void = () => {};
+  const bus = new InMemoryEventBus({ clock });
+  const waits: ThreadWaits[] = [];
+  bus.on("thread.waits", (e) => waits.push(e.payload));
   const make = () => {
     const m = new ThreadMessages({
       store: {
         getThread: (id: string) => rows.get(id),
         listAgents: (f: { sessionId?: string }) => (agents.has(f.sessionId ?? "") ? [{}] : []),
       } as unknown as ThreadMessagesDeps["store"],
-      bus: {
-        on: (_type: string, listener: typeof onStatus) => {
-          onStatus = listener;
-          return () => {};
-        },
-      } as unknown as ThreadMessagesDeps["bus"],
+      bus,
       threads: {
         sendPrompt: async (to, req) => {
           if (refuse.has(to)) throw new CcxError("conflict", "a dialog is open");
@@ -72,7 +78,11 @@ function setup(limits: ThreadMessagesDeps["limits"] = {}) {
   };
   const status = (id: string, value: Thread["status"]) => {
     rows.set(id, { ...(rows.get(id) as Thread), status: value });
-    onStatus({ payload: { threadId: id, status: value } });
+    bus.publish("thread.status", { threadId: id, status: value }, id);
+  };
+  const remove = (id: string) => {
+    rows.delete(id);
+    bus.publish("thread.deleted", { threadId: id }, id);
   };
   const say = (id: string, text: string) =>
     said.set(id, [{ kind: "assistant_text", uuid: "u", ts: clock.now(), text } as TranscriptMessage]);
@@ -82,7 +92,7 @@ function setup(limits: ThreadMessagesDeps["limits"] = {}) {
     clock.advance(SETTLE_MS);
     await m.tick();
   };
-  return { rows, clock, audit, agents, sent, refuse, make, status, say, settle };
+  return { rows, clock, audit, bus, waits, agents, sent, refuse, make, status, remove, say, settle };
 }
 
 const refusal = (p: Promise<unknown>) =>
@@ -176,30 +186,273 @@ describe("ThreadMessages", () => {
     m.stop();
   });
 
-  test("threads that stop together are told in one message; deleted and never started ones too", async () => {
-    const { make, sent, status, settle, rows, clock } = setup();
+  test("threads that stop at different times: one message, when none works any more", async () => {
+    const { make, sent, status, settle, say, clock, rows } = setup();
+    const m = make();
+    for (const id of ["a", "b", "c"]) {
+      rows.set(id, thread(id));
+      m.expect("lead", id);
+      status(id, "working");
+    }
+    clock.advance(1);
+    for (const id of ["a", "b", "c"]) say(id, `result of ${id}`);
+    status("b", "idle");
+    await settle(m);
+    clock.advance(60_000);
+    status("a", "idle");
+    await settle(m);
+    expect(sent).toHaveLength(0);
+    status("c", "exited");
+    await settle(m);
+    await settle(m);
+    expect(sent).toHaveLength(1);
+    const text = sent[0]?.req.text ?? "";
+    expect(text).toStartWith("Report from Undercut, not from the user: 3 threads you asked have stopped.");
+    for (const id of ["a", "b", "c"]) {
+      expect(text).toContain(`## "Title ${id}" (id ${id})\n`);
+      expect(text).toContain(`result of ${id}`);
+    }
+    expect(text).toContain("not running there any more (exited)");
+    expect(text).not.toContain("Still working");
+    m.stop();
+  });
+
+  test("a deleted thread and one that never began are told too", async () => {
+    const { make, sent, settle, remove, clock } = setup();
     const m = make();
     m.expect("lead", "a");
     m.expect("lead", "b");
-    status("a", "working");
-    rows.delete("a");
-    clock.advance(START_MS);
-    // The deleted one is known at once; the other has to be still for a moment.
-    await m.tick();
-    expect(sent[0]?.req.text).toContain("It was deleted.");
+    remove("a");
     await settle(m);
-    expect(sent[1]?.req.text).toContain("has not started to work");
-    m.expect("lead", "b");
-    rows.set("a", thread("a"));
-    m.expect("lead", "a");
-    status("a", "working");
+    expect(sent).toHaveLength(0); // b may still begin
+    clock.advance(START_MS);
+    await settle(m);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.req.text).toContain('## "Title a" (id a)\nIt was deleted.');
+    expect(sent[0]?.req.text).toContain("has not started to work");
+    m.stop();
+  });
+
+  test("after ten minutes what is ready is sent; the others come later, again together", async () => {
+    const { make, sent, status, settle, say, clock, rows } = setup();
+    let m = make();
+    for (const id of ["a", "b", "c"]) {
+      rows.set(id, thread(id));
+      m.expect("lead", id);
+      status(id, "working");
+    }
+    clock.advance(1);
+    say("a", "first");
+    status("a", "idle");
+    await settle(m);
+    clock.advance(REPORT_BY_MS / 2);
+    // The ten minutes go on over a restart.
+    m.stop();
+    m = make();
+    await settle(m);
+    clock.advance(REPORT_BY_MS / 2 - 3 * SETTLE_MS);
+    await m.tick();
+    expect(sent).toHaveLength(0);
+    clock.advance(SETTLE_MS);
+    await m.tick();
+    expect(sent).toHaveLength(1);
+    const early = sent[0]?.req.text ?? "";
+    expect(early).toContain("first");
+    expect(early).toContain('Still working: "Title b" (id b), "Title c" (id c).');
+    expect(early).not.toContain('## "Title b');
+    expect(m.list()[0]?.asked.map((a) => a.threadId)).toEqual(["b", "c"]);
+
+    clock.advance(REPORT_BY_MS);
+    status("b", "idle");
+    await settle(m);
+    expect(sent).toHaveLength(1);
+    status("c", "idle");
+    await settle(m);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.req.text).toContain("2 threads you asked have stopped");
+    expect(sent[1]?.req.text).not.toContain("Title a");
+    m.stop();
+  });
+
+  test("ten minutes after the first stopped also when it works again, or is asked again", async () => {
+    const { make, sent, status, settle, clock } = setup();
+    const m = make();
+    for (const id of ["a", "b"]) {
+      m.expect("lead", id);
+      status(id, "working");
+    }
+    const at = clock.now();
+    const took = [];
+    // One of the two works at any time.
+    for (let i = 0; i < 20; i++) {
+      const [stops, works] = i % 2 === 0 ? ["a", "b"] : ["b", "a"];
+      if (i === 3) m.expect("lead", "a");
+      status(works, "working");
+      status(stops, "idle");
+      await settle(m);
+      clock.advance(60_000 - SETTLE_MS);
+      await m.tick();
+      if (sent.length > took.length) took.push(clock.now() - at);
+    }
+    // Then the other one, as soon as it stops.
+    expect(took).toEqual([REPORT_BY_MS, REPORT_BY_MS + 60_000]);
+    expect(sent[0]?.req.text).toContain("Still working");
+    m.stop();
+  });
+
+  test("a turn that came and went while the daemon was down is reported", async () => {
+    const { make, rows, sent, settle, say, clock } = setup();
+    const first = make();
+    first.expect("lead", "a");
+    first.stop();
+    clock.advance(START_MS);
+    say("a", "The totals are right.");
+    expect(rows.get("a")?.status).toBe("idle");
+    const m = make();
+    await settle(m);
+    expect(sent[0]?.req.text).toContain("The totals are right.");
+    expect(sent[0]?.req.text).not.toContain("has not started");
+    m.stop();
+  });
+
+  test("a thread that waits for the user holds nobody up, and reports when it stops", async () => {
+    const { make, sent, status, settle, clock } = setup();
+    const m = make();
+    for (const id of ["a", "b"]) {
+      m.expect("lead", id);
+      status(id, "working");
+    }
+    status("b", "needs_input");
+    clock.advance(REPORT_BY_MS);
+    await settle(m);
+    expect(sent).toHaveLength(0); // nothing is ready
     status("b", "working");
     status("a", "idle");
-    status("b", "exited");
     await settle(m);
+    status("b", "needs_input");
+    await m.tick();
+    expect(sent).toHaveLength(0); // the dialog could be gone in a moment
+    await settle(m);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.req.text).toContain("a thread you asked has stopped");
+    expect(sent[0]?.req.text).toContain('Waiting for the user\'s permission or answer: "Title b" (id b).');
+    await settle(m);
+    expect(sent).toHaveLength(1);
+    status("b", "working");
+    status("b", "idle");
+    await settle(m);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.req.text).toContain('## "Title b" (id b)');
+    m.stop();
+  });
+
+  test("an asker in the middle of its turn is probably still asking the others", async () => {
+    const { make, sent, status, settle, clock } = setup();
+    const m = make();
+    status("lead", "working");
+    m.expect("lead", "a");
+    status("a", "working");
+    status("a", "idle");
+    clock.advance(ASKING_MS - SETTLE_MS - 1);
+    await settle(m);
+    expect(sent).toHaveLength(0);
+    m.expect("lead", "b");
+    status("b", "working");
+    status("b", "idle");
+    await settle(m);
+    clock.advance(ASKING_MS - SETTLE_MS - 1);
+    await m.tick();
+    expect(sent).toHaveLength(0);
+    clock.advance(1);
+    await m.tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.req.text).toContain("2 threads");
+    // Its turn is over: nothing to wait for.
+    m.expect("lead", "a");
+    status("a", "working");
+    status("a", "idle");
+    await settle(m);
+    expect(sent).toHaveLength(1);
+    status("lead", "idle");
+    await m.tick();
+    expect(sent).toHaveLength(2);
+    m.stop();
+  });
+
+  test("the reports of many threads share the room there is", async () => {
+    const { make, sent, status, settle, say, rows, clock } = setup();
+    const m = make();
+    const run = async (count: number) => {
+      const ids = Array.from({ length: count }, (_, i) => `t${i}`);
+      for (const id of ids) {
+        rows.set(id, thread(id));
+        m.expect("lead", id);
+        status(id, "working");
+      }
+      clock.advance(1);
+      for (const id of ids) say(id, `${"x".repeat(5000)} END ${id}.`);
+      for (const id of ids) status(id, "idle");
+      await settle(m);
+      const text = sent.at(-1)?.req.text ?? "";
+      for (const id of ids) expect(text).toContain(`END ${id}.`);
+      return text.length;
+    };
+    expect(await run(1)).toBeWithin(3000, 3800);
+    expect(await run(20)).toBeWithin(23_000, 27_500);
+    expect(await run(50)).toBeWithin(30_000, 37_000); // 600 each
     expect(sent).toHaveLength(3);
-    expect(sent[2]?.req.text).toContain("2 threads you asked");
-    expect(sent[2]?.req.text).toContain("not running there any more (exited)");
+    m.stop();
+  });
+
+  test("apps are told what a thread waits for, when it changes", async () => {
+    const { make, status, settle, rows, remove, waits, bus, refuse, clock } = setup();
+    const m = make();
+    const last = () => waits.at(-1)?.asked.map((a) => `${a.title}: ${a.state}`);
+    m.expect("lead", "a");
+    expect(waits).toEqual([{ threadId: "lead", asked: [{ threadId: "a", title: "Title a", state: "working" }] }]);
+    expect(m.list()).toEqual(waits);
+    m.expect("lead", "b");
+    status("a", "working");
+    await m.tick();
+    expect(waits).toHaveLength(2); // nothing new in that
+    status("b", "needs_input");
+    expect(last()).toEqual(["Title a: working", "Title b: needs_user"]);
+    status("a", "idle");
+    expect(last()).toEqual(["Title a: stopped", "Title b: needs_user"]);
+    const renamed = { ...(rows.get("b") as Thread), title: "Totals" };
+    rows.set("b", renamed);
+    bus.publish("thread.updated", { thread: renamed }, "b");
+    expect(last()).toEqual(["Title a: stopped", "Totals: needs_user"]);
+    remove("b");
+    expect(last()).toEqual(["Title a: stopped", "Totals: stopped"]);
+    await settle(m);
+    expect(waits.at(-1)).toEqual({ threadId: "lead", asked: [] });
+    expect(m.list()).toEqual([]);
+
+    // Refused: it waits for nothing. And the asker itself can go.
+    refuse.add("a");
+    await refusal(m.send("lead", "a", "x", true));
+    expect(waits.at(-1)?.asked).toEqual([]);
+    m.expect("lead", "a");
+    clock.advance(1);
+    remove("lead");
+    expect(waits.at(-1)).toEqual({ threadId: "lead", asked: [] });
+    const count = waits.length;
+    status("a", "working");
+    await settle(m);
+    expect(waits).toHaveLength(count);
+    m.stop();
+  });
+
+  test("after a restart the apps are told again", () => {
+    const { make, waits, status } = setup();
+    const first = make();
+    first.expect("lead", "a");
+    status("a", "working");
+    first.stop();
+    const m = make();
+    expect(waits).toHaveLength(2);
+    expect(m.list()).toEqual([{ threadId: "lead", asked: [{ threadId: "a", title: "Title a", state: "working" }] }]);
     m.stop();
   });
 
@@ -275,7 +528,7 @@ describe("ThreadMessages", () => {
     status("b", "working");
     clock.advance(1000);
     const handoff = { from: "claude", to: "codex", at: clock.now(), state: "done", sessionId: "s" };
-    rows.set("a", { ...(rows.get("a") as Thread), agent: "codex", handoff });
+    rows.set("a", { ...(rows.get("a") as Thread), agent: "codex", handoff, title: "TITLE OF CODEX" });
     say("a", "WORDS OF CODEX");
     say("b", "WORDS OF CLAUDE");
     status("a", "idle");
@@ -284,6 +537,8 @@ describe("ThreadMessages", () => {
     expect(sent.slice(2).map((s) => s.to)).toEqual(["lead"]);
     expect(sent[2]?.req.text).toContain("The user gave it to Codex");
     expect(sent[2]?.req.text).not.toContain("WORDS");
+    // Of what Codex does there, not even a new title.
+    expect(sent[2]?.req.text).not.toContain("TITLE");
     m.stop();
   });
 

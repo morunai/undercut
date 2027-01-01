@@ -62,7 +62,7 @@ test("a thread's pull request is in the snapshot, read with the gh on the daemon
     const res = await fetch(`${d.url}${path}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
     return (await res.json()) as T;
   };
-  expect((await req<StateSnapshot>("GET", ROUTES.state.path)).pullRequests).toEqual([]);
+  expect(await req<StateSnapshot>("GET", ROUTES.state.path)).toMatchObject({ pullRequests: [], waits: [] });
   expect(existsSync(join(root, "asked"))).toBe(false);
   const made = await req<{ thread: Thread }>("POST", ROUTES.createThread.path, {
     repoPath: repo,

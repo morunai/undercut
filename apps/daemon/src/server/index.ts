@@ -103,6 +103,8 @@ export interface ServerOptions {
   history?: HttpDeps["history"];
   /** GET/PUT /v1/settings/claude. */
   claudeSettings?: HttpDeps["claudeSettings"];
+  /** GET /v1/usage, /v1/usage/limits. */
+  usage?: HttpDeps["usage"];
   /** GET/PUT /v1/settings/outside-sessions. */
   outsideSessions?: HttpDeps["outsideSessions"];
   /** GET /v1/fs/*, POST /v1/uploads (files/service.ts). */
@@ -178,6 +180,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.fullDiskAccess ? { fullDiskAccess: opts.fullDiskAccess } : {}),
       ...(opts.pairing ? { pairing: opts.pairing } : {}),
       ...(opts.claudeSettings ? { claudeSettings: opts.claudeSettings } : {}),
+      ...(opts.usage ? { usage: opts.usage } : {}),
       ...(opts.outsideSessions ? { outsideSessions: opts.outsideSessions } : {}),
       ...(opts.history ? { history: opts.history } : {}),
       ...(opts.files ? { files: opts.files } : {}),

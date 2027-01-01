@@ -127,14 +127,24 @@ extension MacDaemonClient {
         try decode(PrerequisitesResponse.self, try await send("POST", "v1/prerequisites"))
     }
 
+    func usage(range: String, agent: String?, refresh: Bool) async throws -> UsageSummary {
+        let asked = ["range": range, "agent": agent, "refresh": refresh ? "true" : nil]
+        return try decode(UsageSummary.self, try await send("GET", "v1/usage", query: asked.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }))
+    }
+
+    func usageLimits(refresh: Bool) async throws -> UsageLimits {
+        try decode(UsageLimits.self, try await send("GET", "v1/usage/limits", query: refresh ? [URLQueryItem(name: "refresh", value: "true")] : [],
+                                                    timeout: LiveDaemonClient.slowTimeout))
+    }
+
     func claudeSettings() async throws -> ClaudeLaunchSettings {
         try decode(ClaudeLaunchSettings.self, try await send("GET", "v1/settings/claude"))
     }
 
     func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings {
-        try decode(ClaudeLaunchSettings.self, try await send("PUT", "v1/settings/claude", body: [
-            "skipPermissions": settings.skipPermissions, "skipLastChecks": settings.skipLastChecks,
-        ]))
+        var body = ["skipPermissions": settings.skipPermissions, "skipLastChecks": settings.skipLastChecks]
+        body["offerBypass"] = settings.offerBypass // an older daemon does not know it, and refuses what it does not know
+        return try decode(ClaudeLaunchSettings.self, try await send("PUT", "v1/settings/claude", body: body))
     }
 
     func outsideSessions() async throws -> OutsideSessionsSettings {

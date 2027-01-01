@@ -75,6 +75,13 @@
         "$ref": "project.schema.json#/$defs/ProjectWorktree"
       }
     },
+    "waits": {
+      "type": "array",
+      "description": "Threads that wait for the reports of others (ThreadWaits); only those that wait. Daemons with the `thread.waits` capability.",
+      "items": {
+        "$ref": "thread.schema.json#/$defs/ThreadWaits"
+      }
+    },
     "activities": {
       "type": "array",
       "description": "Current working indicators (ThreadActivity) of threads that have one. Absent from daemons before 2026-12.",

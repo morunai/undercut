@@ -61,6 +61,7 @@ import type {
   ThreadIconSetBy,
   ThreadPullRequests,
   ThreadStatus,
+  ThreadWaits,
   TitleSource,
   UpdateGroupRequest,
   UpdateProjectRequest,
@@ -216,6 +217,8 @@ export interface ThreadServiceDeps {
   activities?: () => ThreadActivity[];
   /** Pull requests by thread (PullRequestTracker.list) for snapshots. */
   pullRequests?: () => ThreadPullRequests[];
+  /** What threads wait for from others (ThreadMessages.list) for snapshots. */
+  waits?: () => ThreadWaits[];
   /** The last recovery of this daemon run (StateSnapshot.recovery). */
   recovery?: () => RecoveryInfo | undefined;
   log?: (message: string, err?: unknown) => void;
@@ -2447,6 +2450,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       ...(this.deps.agents ? { availableAgents: this.deps.agents.current() } : {}),
       ...(this.deps.activities ? { activities: this.deps.activities() } : {}),
       ...(this.deps.pullRequests ? { pullRequests: this.deps.pullRequests() } : {}),
+      ...(this.deps.waits ? { waits: this.deps.waits() } : {}),
       ...(this.deps.recovery?.() ? { recovery: this.deps.recovery() as RecoveryInfo } : {}),
     };
   }

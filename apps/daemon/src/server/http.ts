@@ -73,6 +73,7 @@ import type { ThreadMessages } from "../threads/messages";
 import type { ModelList } from "../threads/models";
 import type { ModelChoice } from "../tmux/inject";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
+import type { UsageService } from "../usage/service";
 import { DAEMON_BUILT_AT } from "../version";
 import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
 import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
@@ -160,6 +161,8 @@ export interface HttpDeps {
   /** GET/POST /v1/threads/:id/size-control (PtyWsHandler). Absent → 501. */
   sizeControl?: Pick<PtyWsHandler, "sizeControl" | "giveSizeControl">;
   /** GET/PUT /v1/settings/claude (threads/claude-settings.ts). Absent → 501. */
+  /** GET /v1/usage and /v1/usage/limits (usage/service.ts). Absent → 501. */
+  usage?: Pick<UsageService, "isRange" | "summary" | "accounts">;
   claudeSettings?: {
     get(): ClaudeLaunchSettings;
     set(next: ClaudeLaunchSettings): ClaudeLaunchSettings;
@@ -634,6 +637,17 @@ export function createFetchHandler(deps: HttpDeps) {
       }
       const input = await body(req, "OutsideSessionsRequest");
       return json(await deps.outsideSessions.set(input.enabled));
+    })
+    .add("GET", ROUTES.usage.path, async ({ url }) => {
+      if (!deps.usage) throw notImplemented("usage");
+      const range = url.searchParams.get("range") ?? "7d";
+      if (!deps.usage.isRange(range)) throw new CcxError("bad_request", "range is 24h, 7d, 30d or 90d");
+      const agent = url.searchParams.get("agent") ?? undefined;
+      return json(deps.usage.summary(range, url.searchParams.get("refresh") === "true", agent));
+    })
+    .add("GET", ROUTES.usageLimits.path, async ({ url }) => {
+      if (!deps.usage) throw notImplemented("usage");
+      return json(await deps.usage.accounts(url.searchParams.get("refresh") === "true", local));
     })
     .add("GET", ROUTES.claudeSettings.path, async () => {
       if (!deps.claudeSettings) throw notImplemented("claude settings");

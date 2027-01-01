@@ -41,7 +41,10 @@ struct ThreadChat: View {
             // The banners' own margin is inside the column's.
             .padding(.horizontal, -10)
             .chatColumn()
-            if agent == nil, earlier == nil { ChatComposer(draft: model.chatDraft(for: thread.id)) }
+            if agent == nil, earlier == nil {
+                ChatWaits(threadId: thread.id).id(thread.id)
+                ChatComposer(draft: model.chatDraft(for: thread.id))
+            }
         }
         .font(.system(size: 14 * k))
         .environment(\.chatScale, k)
@@ -389,6 +392,96 @@ private struct ChatWorkingLine: View {
     }
 }
 
+/// "Waiting for 10 threads" over the composer: whose reports are still to come. It opens upwards, so what was clicked stays
+/// under the pointer. Nothing in it moves by itself.
+struct ChatWaits: View {
+    @Environment(AppModel.self) private var model
+    let threadId: String
+
+    var body: some View {
+        let asked = model.store.state.waits(threadId)
+        // What it waits for next starts closed again.
+        if !asked.isEmpty { ChatWaitsStrip(asked: asked) }
+    }
+}
+
+private struct ChatWaitsStrip: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.chatScale) private var k
+    let asked: [AskedThread]
+    @State private var isOpen = false
+    @State private var hover = false
+
+    var body: some View {
+        let done = asked.count { $0.state == .stopped }
+        let title = "Waiting for " + (asked.count == 1 ? asked[0].title : "\(asked.count) threads")
+        VStack(alignment: .leading, spacing: 6) {
+            if isOpen {
+                Rectangle().fill(Chrome.hairline).frame(height: 1)
+                // In a low pane it leaves room for the messages.
+                ScrollView { list }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: min(CGFloat(asked.count), 8.5) * 24 * k)
+            }
+            Button { isOpen.toggle() } label: {
+                HStack(spacing: 10) {
+                    Text(title).lineLimit(1).layoutPriority(1)
+                    if asked.count > 1 {
+                        // A narrow pane has room for the words only.
+                        ViewThatFits(in: .horizontal) {
+                            ProgressView(value: Double(done), total: Double(asked.count)).progressViewStyle(.linear).controlSize(.small)
+                                .frame(width: 120 * k)
+                            Color.clear.frame(width: 0, height: 0)
+                        }
+                        Text("\(done) of \(asked.count)").monospacedDigit().foregroundStyle(Chrome.textTertiary).fixedSize()
+                    }
+                    Image(systemName: "chevron.up").font(.system(size: 8.5 * k, weight: .semibold)).rotationEffect(.degrees(isOpen ? 180 : 0))
+                        .foregroundStyle(Chrome.textTertiary)
+                }
+                .foregroundStyle(hover ? Chrome.textPrimary : Chrome.textSecondary)
+                .frame(maxWidth: .infinity, minHeight: 24 * k, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hover = $0 }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(title + (asked.count > 1 ? ", \(done) done" : ""))
+            .accessibilityValue(isOpen ? "expanded" : "collapsed")
+            .accessibilityAction { isOpen.toggle() }
+            .accessibilityIdentifier("chat.waits")
+        }
+        .font(.system(size: 12 * k))
+        .padding(.horizontal, 14)
+        .chatColumn()
+        .padding(.top, 6)
+    }
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            ForEach(asked, id: \.threadID) { thread in
+                Button { model.goToThread(thread.threadID) } label: {
+                    HStack(spacing: 12) {
+                        Text(thread.title).lineLimit(1).foregroundStyle(Chrome.textPrimary)
+                        Spacer(minLength: 0)
+                        Text(Self.says(thread.state)).fixedSize()
+                            .foregroundStyle(thread.state == .needsUser ? CCXStatus.needsInput.fg : Chrome.textTertiary)
+                    }
+                    .frame(minHeight: 24 * k).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open \(thread.title)")
+                .accessibilityIdentifier("chat.waits.thread")
+            }
+        }
+    }
+
+    private static func says(_ state: AskedThreadState) -> String {
+        switch state {
+        case .working: "working"
+        case .needsUser: "waiting for you"
+        case .stopped: "done"
+        }
+    }
+}
+
 /// What was sent while Claude works and waits in Claude Code's queue. One action for all: a stopped turn reads the whole queue.
 private struct ChatQueue: View {
     @Environment(AppModel.self) private var model
@@ -399,7 +492,14 @@ private struct ChatQueue: View {
     var body: some View {
         if !feed.queued.isEmpty {
             VStack(alignment: .trailing, spacing: 8) {
-                ForEach(feed.queued) { UserBubble(text: $0.text).opacity(0.55) }
+                ForEach(feed.queued) { prompt in
+                    if let report = ChatReport(prompt.text) {
+                        Text(report.title).font(.system(size: 13 * k)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 4)
+                    } else {
+                        UserBubble(text: prompt.text).opacity(0.55)
+                    }
+                }
                 HStack(spacing: 10) {
                     Label(feed.queued.count == 1 ? "Queued" : "\(feed.queued.count) queued", systemImage: "clock")
                         .foregroundStyle(Chrome.textTertiary)
@@ -424,6 +524,7 @@ private extension ChatRowBox {
     var leastHeight: CGFloat {
         switch item {
         case .assistant(let m): 24 + CGFloat(Self.leastLines(m.text ?? "")) * 22
+        case .user(let m) where ChatReport.isReport(m.text ?? ""): 24
         // A long one shows its start only.
         case .user(let m): 24 + CGFloat((m.text?.prefix(800).utf8.count ?? 0) / 130) * 22
         default: 24

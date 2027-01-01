@@ -31,6 +31,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `thread.model` | `GET /v1/models`, `POST /v1/threads/:id/model`, `Statusline.modelId` and `effort` ("Model and effort") |
 | `agents.codex` | threads that run Codex: `Thread.agent`, `CreateThreadRequest.agent`, `GET /v1/agents` ("Threads of another agent") |
 | `thread.handoff` | give a thread to another agent: `GET` and `POST /v1/threads/:id/handoff`, `…/undo` ("Handoff") |
+| `thread.waits` | `thread.waits` event, `StateSnapshot.waits` ("What a thread waits for") |
 
 ---
 
@@ -1834,7 +1835,11 @@ question to its answer, which is the label of the chosen option, several joined 
 ```
 
 - `skipPermissions`: `--dangerously-skip-permissions`. `skipLastChecks`: also
-  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`; without `skipPermissions` it is stored and answered as `false`.
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`; without `skipPermissions` or `offerBypass` it is stored and answered as `false`.
+- `offerBypass` (since 0.2.21, on by default; a daemon that knows it always answers it, and a `PUT` without it leaves it as it is):
+  `--allow-dangerously-skip-permissions`, so ⇧Tab can switch one session to `bypassPermissions`. Passed only when the user's
+  settings have `skipDangerousModePermissionPrompt` and nothing sets `disableBypassPermissionsMode`. The claude shim of
+  terminal threads passes it too.
 - Claude Code ignores that variable for `rm` where a PermissionRequest hook is installed. With `skipLastChecks` the daemon
   answers `allow` itself, at once and without a card, for any `Bash` command it still asks about (until 0.2.17 only
   one that runs `rm` or `rmdir`) in a thread whose mode is `bypassPermissions`, also one that runs already
@@ -1929,3 +1934,36 @@ question to its answer, which is the label of the chosen option, several joined 
   While that is the other agent, prompts get a 409: offer the handoff again, or undo.
 - Requests with `X-Ccx-Thread-Id` (ccx's own tools) or `X-Ccx-Agent` (the `ccx` command in an agent's shell) reach threads of
   that agent only: else 403, and in `GET /v1/state` such threads have no title, note or session.
+
+## What a thread waits for (capability `thread.waits`)
+
+- With `reportBack: true` a thread hears what the thread it asked said last. These reports now come in **one** message, when
+  none of the asked threads works any more, no longer one message for each. It still starts with "Report from Undercut, not
+  from the user" and has a section `## "Title" (id thr_…)` for each thread that stopped.
+- 10 minutes after the first one stopped, what is ready is sent. Above the sections the message names the threads that still
+  work; their reports come later, again together. A thread in `needs_input` holds nobody up and is named too.
+- While the asking thread is in a turn, the message is held until 30 seconds after its latest request (10 minutes at most).
+- `StateSnapshot.waits` lists the threads that wait for such reports, and `thread.waits` brings one thread's full list when it
+  changed. `asked` is empty when it waits for none any more; then the snapshot does not list it.
+
+```json
+{"type": "thread.waits", "threadId": "thr_…", "payload": {"threadId": "thr_…", "asked": [
+ {"threadId": "thr_…", "title": "Invoice export", "state": "working"},
+ {"threadId": "thr_…", "title": "Totals", "state": "stopped"}]}}
+```
+
+- `state`: `working` (also: not begun yet), `needs_user` (waits for the user's permission or answer), `stopped` (its report
+  is ready). The oldest request comes first.
+- `title` is the asked thread's title, or the last one it had before it was deleted or given to another agent.
+- Older clients skip the event. Older daemons send neither, and one message for each thread that stops.
+- Swift: `EventType.threadWaits`; the memberwise initializers of `EventPayload` and `StateSnapshot` gained `asked:` and `waits:`.
+
+## Usage page (capability `usage`)
+
+- `GET /v1/usage?range=24h|7d|30d|90d[&agent=claude|codex][&refresh=true]` → `UsageSummary`: cost (an estimate at list prices), tokens
+  by kind, by agent, model, thread and hour or day. From the histories the agents keep on the Mac, whatever app started them. It
+  answers at once with what is counted; while `scanning`, ask again about once a second. History is looked at again when the last look
+  is older than a minute. Models without a known price are in `unpriced`.
+- `GET /v1/usage/limits[?refresh=true]` → `UsageLimits`: accounts and their windows, asked of `claude` and `codex` themselves (kept for
+  a minute). `email` only on the Mac itself, never on the Tailscale listener.
+- Counts are in `$CCX_HOME/usage.db` (figures, model names and session ids only). Deleting it makes the next look read everything again.

@@ -132,6 +132,8 @@ function eventDetail(e: Event): string {
           .map((pr) => `${pr.repository}#${pr.number} ${pr.state}${pr.checks ? ` (checks ${pr.checks})` : ""}`)
           .join(", ") || "(no pull request)"
       );
+    case "thread.waits":
+      return e.payload.asked.map((a) => `"${a.title}" ${a.state}`).join(", ") || "(waits for no thread)";
     case "thread.status": {
       const p = e.payload;
       return `${p.previousStatus ?? "?"} → ${p.status} ${STATUS_GLYPH[p.status] ?? ""}`.trimEnd();

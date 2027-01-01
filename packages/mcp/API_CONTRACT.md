@@ -132,7 +132,7 @@ waits for the user.
 ```jsonc
 {
   "text": "Add the totals too.",
-  "reportBack": true // OPTIONAL, also in POST /v1/threads and …/fork: when that thread stops, its last message is sent to the caller, once
+  "reportBack": true // OPTIONAL, also in POST /v1/threads and …/fork: its last message is sent to the caller, once, together with those of the other threads the caller asked, when none of them works any more
 }
 ```
 

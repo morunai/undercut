@@ -3,7 +3,8 @@
 ## T3 Code
 
 The terminal colours of the iPhone app (`color.terminal.ansi` in `packages/design/tokens.json`) come from
-[T3 Code](https://github.com/pingdotgg/t3code), used under this license:
+[T3 Code](https://github.com/pingdotgg/t3code). The usage page (`apps/macos/CcxMac/Views/UsagePage.swift`) is laid out after its
+usage page, and `apps/daemon/src/usage/records.ts` follows its rules for counting tokens. Used under this license:
 
 ```
 MIT License
@@ -28,3 +29,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## LiteLLM
+
+The model prices in `apps/daemon/src/usage/prices.ts` come from the price list of [LiteLLM](https://github.com/BerriAI/litellm)
+(`model_prices_and_context_window.json`), MIT License, Copyright (c) 2023 Berri AI. The license text above applies with that notice.

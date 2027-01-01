@@ -36,11 +36,15 @@ import { userInfo } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import type { Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
+import { MANAGED_SETTINGS } from "../install/prereqs";
 import type { LaunchMode, LaunchSpec } from "../interfaces";
+import { CLAUDE_LAUNCH_FILE } from "./claude-settings";
 import {
   buildLaunch,
   type LaunchContext,
   type LaunchOptions,
+  OFFER_BYPASS_FLAG,
+  SKIP_PERMISSIONS_FLAG,
   TRUECOLOR_ENV,
   threadCwd,
   wrapLaunchCommand,
@@ -159,11 +163,23 @@ fi
 case "\${1-}" in
   ${PASSTHROUGH.join("|")}) exec "$real" "$@" ;;
 esac
+_ccx_bypass=
 for a in "$@"; do
   case $a in
     -p | --print | --print=*) exec "$real" "$@" ;;
+    ${SKIP_PERMISSIONS_FLAG} | ${OFFER_BYPASS_FLAG}) _ccx_bypass=1 ;;
   esac
 done
+# ⇧Tab can switch to running without asking, as in the threads ccx starts (threads/claude-settings.ts bypassAccepted).
+_ccx_has() { LC_ALL=C tr -d '[:space:]' <"$1" 2>/dev/null | LC_ALL=C grep -q "$2"; }
+_ccx_user=\${CLAUDE_CONFIG_DIR:-\${HOME-}/.claude}/settings.json
+_ccx_own=$_ccx_selfdir/../${CLAUDE_LAUNCH_FILE}
+if [ -z "$_ccx_bypass" ] && [ -r "$_ccx_user" ] && _ccx_has "$_ccx_user" '"skipDangerousModePermissionPrompt":true' &&
+  ! _ccx_has "$_ccx_user" '"disableBypassPermissionsMode":"' &&
+  ! { [ -r "${MANAGED_SETTINGS}" ] && _ccx_has "${MANAGED_SETTINGS}" '"disableBypassPermissionsMode":"'; } &&
+  { [ ! -e "$_ccx_own" ] || { _ccx_has "$_ccx_own" '^{.*}$' && ! _ccx_has "$_ccx_own" '"offerBypass":false'; }; }; then
+  set -- ${OFFER_BYPASS_FLAG} "$@"
+fi
 if [ -n "\${CCX_SETTINGS-}" ]; then
   set -- --settings "$CCX_SETTINGS" "$@"
   CCX_LAUNCH_HOOKS=1

@@ -25,6 +25,7 @@ extension PermissionRequest: Identifiable, @unchecked Sendable {}
 extension Lane: Identifiable, @unchecked Sendable {}
 extension ThreadActivity: @unchecked Sendable {}
 extension ThreadActivityState: @unchecked Sendable {}
+extension AskedThread: @unchecked Sendable {}
 extension PromptWhileWorking: @unchecked Sendable {}
 extension PtyServerMessage: @unchecked Sendable {}
 extension PtyClientMessage: @unchecked Sendable {}
@@ -386,10 +387,11 @@ extension StateSnapshot {
     static func make(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest],
                      projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline],
                      threads: [Thread], terminals: [AuxTerminal]? = nil, groups: [ThreadGroup]? = nil,
-                     pullRequests: [ThreadPullRequests]? = nil, availableAgents: [AgentInfo]? = nil) -> StateSnapshot {
+                     pullRequests: [ThreadPullRequests]? = nil, availableAgents: [AgentInfo]? = nil,
+                     waits: [ThreadWaits]? = nil) -> StateSnapshot {
         StateSnapshot(activities: activities, agents: agents, availableAgents: availableAgents, groups: groups, lanes: lanes, permissions: permissions,
                       projects: projects, pullRequests: pullRequests, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
-                      terminals: terminals, threads: threads, worktrees: nil)
+                      terminals: terminals, threads: threads, waits: waits, worktrees: nil)
     }
 }
 

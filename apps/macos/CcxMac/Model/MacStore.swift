@@ -408,7 +408,8 @@ final class MacStore {
     /// Whether an event can change what the sidebar shows.
     static func affectsSidebar(_ e: DaemonEvent) -> Bool {
         switch e {
-        case .statusline, .sessionUpserted, .transcriptAppended, .transcriptPartial, .recovery, .deviceRevoked, .terminalUpserted, .terminalRemoved: false
+        case .statusline, .sessionUpserted, .transcriptAppended, .transcriptPartial, .recovery, .deviceRevoked, .terminalUpserted, .terminalRemoved,
+             .threadWaits: false
         default: true
         }
     }
