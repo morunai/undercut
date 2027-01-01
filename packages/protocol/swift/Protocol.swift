@@ -5070,23 +5070,31 @@ public struct OutsideSessionsRequest: Codable {
 }
 
 /// GET/PUT /v1/settings/claude (capability `settings.claude`): how ccx starts Claude Code in
-/// its threads. Both are off by default. Changed on the Mac itself only, and used from the
-/// next start of a thread's claude on.
+/// its threads. `skipPermissions` and `skipLastChecks` are off by default, `offerBypass` is
+/// on. Changed on the Mac itself only, and used from the next start of a thread's claude on.
 // MARK: - ClaudeLaunchSettings
 public struct ClaudeLaunchSettings: Codable {
+    /// `--allow-dangerously-skip-permissions`: Claude starts as usual, and ⇧Tab can switch that
+    /// one session to run without asking. Used only once the user has accepted Claude Code's own
+    /// warning about it (it would stop every start otherwise), also for a `claude` typed in a
+    /// ccx terminal. Always in the answer of a daemon that knows it; left out of a PUT it stays
+    /// as it is.
+    public let offerBypass: Bool?
     /// `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`: also what Claude Code still asks
-    /// about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions`; false
-    /// in the answer without it.
+    /// about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions` or
+    /// `offerBypass`; false in the answer without them.
     public let skipLastChecks: Bool
     /// `--dangerously-skip-permissions`: Claude does everything without asking.
     public let skipPermissions: Bool
 
     public enum CodingKeys: String, CodingKey {
+        case offerBypass = "offerBypass"
         case skipLastChecks = "skipLastChecks"
         case skipPermissions = "skipPermissions"
     }
 
-    public init(skipLastChecks: Bool, skipPermissions: Bool) {
+    public init(offerBypass: Bool?, skipLastChecks: Bool, skipPermissions: Bool) {
+        self.offerBypass = offerBypass
         self.skipLastChecks = skipLastChecks
         self.skipPermissions = skipPermissions
     }

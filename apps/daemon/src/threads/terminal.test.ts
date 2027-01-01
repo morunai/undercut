@@ -10,6 +10,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -27,6 +28,7 @@ import { createStore, type SqliteStore } from "../store";
 import { fakeClaudeBin, tempDir } from "../testing";
 import { createTmuxServer } from "../tmux";
 import { killTestServer, privateSocket, tmuxRaw } from "../tmux/testkit";
+import { ClaudeSettings } from "./claude-settings";
 import type { LaunchContext } from "./launch";
 import { DaemonThreadService } from "./service";
 import { sessionTitleLines } from "./session-title";
@@ -98,6 +100,33 @@ describe("claude shim", () => {
     const env = { PATH: `${paths.shimDir}:${dir}:/usr/bin:/bin`, HOME: home, CCX_THREAD_ID: "thr_t" };
     expect(runShim(shim, [], env)).toBe("tc=1");
     expect(runShim(shim, [], { ...env, CLAUDE_CODE_TMUX_TRUECOLOR: "0" })).toBe("tc=0");
+  });
+
+  test("a typed claude is offered bypass as ccx's own threads are: once its warning was accepted, and not when turned off", () => {
+    const env = { ...base, CCX_THREAD_ID: "thr_t", CLAUDE_CONFIG_DIR: tempDir("typed-") };
+    const user = join(env.CLAUDE_CONFIG_DIR, "settings.json");
+    const own = join(home, "claude-launch.json");
+    const offer = "--allow-dangerously-skip-permissions";
+    expect(runShim(shim, ["hi"], env)).toBe("real: hi hooks= cc=");
+    writeFileSync(user, JSON.stringify({ skipDangerousModePermissionPrompt: true }, null, 2));
+    expect(runShim(shim, ["hi there"], env)).toBe(`real: ${offer} hi there hooks= cc=`);
+    expect(runShim(shim, ["-p", "hi"], env)).not.toContain(offer);
+    expect(runShim(shim, ["--dangerously-skip-permissions"], env)).toBe(
+      "real: --dangerously-skip-permissions hooks= cc=",
+    );
+    const settings = new ClaudeSettings(home);
+    settings.set({ skipPermissions: false, skipLastChecks: false });
+    expect(runShim(shim, ["hi"], env)).toContain(offer);
+    settings.set({ skipPermissions: false, skipLastChecks: false, offerBypass: false });
+    expect(runShim(shim, ["hi"], env)).not.toContain(offer);
+    writeFileSync(own, "{");
+    expect(runShim(shim, ["hi"], env)).not.toContain(offer);
+    rmSync(own);
+    writeFileSync(
+      user,
+      '{"skipDangerousModePermissionPrompt": true, "permissions": {"disableBypassPermissionsMode": "disable"}}',
+    );
+    expect(runShim(shim, ["hi"], env)).not.toContain(offer);
   });
 
   test("pass-through: outside ccx, subcommands, print mode", () => {

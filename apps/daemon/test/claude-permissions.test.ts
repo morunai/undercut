@@ -17,6 +17,36 @@ describe.skipIf(!claude)("what Claude asks", () => {
   });
   afterAll(() => on?.close());
 
+  test("⇧Tab takes one thread to bypass, also a claude typed in a terminal; the others keep asking", async () => {
+    await on.api("PUT", "/v1/settings/claude", { skipPermissions: false, skipLastChecks: true, offerBypass: true });
+    const { thread } = await on.api<{ thread: Thread }>("POST", "/v1/threads", {
+      projectId: on.projectId,
+      kind: "terminal",
+    });
+    const typed = on.thread(thread.id, thread.tmuxPaneId as string);
+    await Bun.sleep(1000);
+    typed.type("claude");
+    typed.key("Enter");
+    await typed.ready();
+    const other = await on.open();
+    for (const t of [await on.open(), typed]) {
+      expect(t.screen()).not.toContain("bypass permissions on");
+      for (let i = 0; i < 6 && !t.screen().includes("bypass permissions on"); i++) {
+        t.key("BTab");
+        await Bun.sleep(400);
+      }
+      expect(t.screen()).toContain("bypass permissions on");
+      const from = Date.now();
+      await t.turn("do:ask");
+      await t.turn("do:danger");
+      expect(t.statuses(from)).not.toContain("needs_input");
+    }
+    await other.send("do:ask");
+    await other.is("needs_input");
+    other.key("Escape");
+    await other.is("idle");
+  });
+
   test("with prompts skipped a command runs unasked, in threads started from then on", async () => {
     const before = await on.open();
     const put = await on.api("PUT", "/v1/settings/claude", { skipPermissions: true, skipLastChecks: true });

@@ -1834,7 +1834,11 @@ question to its answer, which is the label of the chosen option, several joined 
 ```
 
 - `skipPermissions`: `--dangerously-skip-permissions`. `skipLastChecks`: also
-  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`; without `skipPermissions` it is stored and answered as `false`.
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`; without `skipPermissions` or `offerBypass` it is stored and answered as `false`.
+- `offerBypass` (since 0.2.21, on by default; a daemon that knows it always answers it, and a `PUT` without it leaves it as it is):
+  `--allow-dangerously-skip-permissions`, so ⇧Tab can switch one session to `bypassPermissions`. Passed only when the user's
+  settings have `skipDangerousModePermissionPrompt` and nothing sets `disableBypassPermissionsMode`. The claude shim of
+  terminal threads passes it too.
 - Claude Code ignores that variable for `rm` where a PermissionRequest hook is installed. With `skipLastChecks` the daemon
   answers `allow` itself, at once and without a card, for any `Bash` command it still asks about (until 0.2.17 only
   one that runs `rm` or `rmdir`) in a thread whose mode is `bypassPermissions`, also one that runs already

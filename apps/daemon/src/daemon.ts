@@ -63,7 +63,7 @@ import { createClaudeProbe } from "./threads/adopt";
 import { AgentWall } from "./threads/agent-wall";
 import { BranchTracker } from "./threads/branch-tracker";
 import { ThreadChangesReader } from "./threads/changes";
-import { allowsUnasked, ClaudeSettings } from "./threads/claude-settings";
+import { allowsUnasked, bypassAccepted, ClaudeSettings } from "./threads/claude-settings";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
 import { ThreadMessages } from "./threads/messages";
@@ -283,8 +283,12 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       return launchContext();
     };
     const claudeSettings = new ClaudeSettings(config.home, log);
+    const claudePermissions = () => {
+      const s = claudeSettings.get();
+      return { ...s, offerBypass: s.offerBypass && bypassAccepted(userSettingsPath, MANAGED_SETTINGS) };
+    };
     const launchContext = (): LaunchContext => ({
-      permissions: claudeSettings.get(),
+      permissions: claudePermissions(),
       ...(terminal ? { terminal } : {}),
       claudeBin: config.claudeBin,
       codexBin: config.codexBin,

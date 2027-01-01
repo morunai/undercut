@@ -167,7 +167,7 @@ ccx thread handoff <thread> --to codex # another agent continues; shows the text
   does once reopened. A session that reports no limits (an API key, Bedrock) shows its cost instead. Undercut runs
   the statusline of your user settings: a project's own `statusLine` (`.claude/settings.json` in the repo) does not
   show in sessions Undercut starts.
-- **Chat** (⌥⌘T) switches a Claude thread between its terminal and chat. Copy a reply, code block or quote.
+- **Chat** (⌥⌘T) switches a Claude thread, or a terminal while Claude runs in it, between its terminal and chat. Copy a reply, code block or quote.
   Replies appear line by line while Claude writes them (Claude Code 2.1.152 or newer; sessions started before
   updating Undercut do so once reopened).
   In Main, Return sends, Shift-Return adds a line, and dropping files inserts their quoted paths.
@@ -217,10 +217,13 @@ ccx thread handoff <thread> --to codex # another agent continues; shows the text
   `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` as well, and says yes to the commands Claude Code still
   asks about: a dangerous `rm`, or shell syntax its checks cannot read (it prints that the variable "has no effect in this session", because Undercut answers in its place).
   Questions, plans, and rules of your own that ask about commands still wait for you. A PreToolUse hook of your own that
-  should stop a command has to deny it, not ask. Both are off by default, apply to threads Undercut starts on this Mac from then on (also from the
+  should stop a command has to deny it, not ask. **Offer bypass with ⇧Tab** is for one thread at a time: Claude starts
+  as usual (`--allow-dangerously-skip-permissions`), and ⇧Tab in its terminal can go on to "bypass permissions". It is on by default, once you have
+  accepted Claude Code's own warning about that mode (it asks the first time you use `--dangerously-skip-permissions`), also for a `claude` you type in
+  a terminal. The first two are off by default. All three apply to threads Undercut starts on this Mac from then on (also from the
   iPhone), and can only be changed on the Mac itself. A
-  `claude` you type in a terminal starts as you type it; with the second switch on, one you started with
-  `--dangerously-skip-permissions` is not stopped by such a command either.
+  `claude` you type in a terminal otherwise starts as you type it; with the last checks skipped, no thread in bypass is
+  stopped by such a command, however it got there.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **macOS keeps asking for folders?** Settings → Background Service → **Full Disk Access** opens the switch in System
   Settings: turn on **Undercut Helper** (if it is not listed, drag it in with **Show Helper in Finder**). Updates keep

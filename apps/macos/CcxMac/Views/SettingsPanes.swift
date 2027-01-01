@@ -87,27 +87,39 @@ struct ClaudePane: View {
         Form {
             Section {
                 Toggle(isOn: Binding(get: { settings?.skipPermissions ?? false }, set: { on in
-                    if on { confirming = .permissions } else { save(false, false) }
+                    if on { confirming = .permissions } else { save(skipPermissions: false, skipLastChecks: settings?.skipLastChecks == true && settings?.offerBypass == true) }
                 })) {
                     label("Skip permission prompts",
                           "Claude edits files and runs commands without asking you first.", "--dangerously-skip-permissions")
                 }
                 .accessibilityIdentifier("settings.skipPermissions")
+                if let offer = settings?.offerBypass {
+                    // Started without prompts, a thread has it anyway.
+                    Toggle(isOn: Binding(get: { offer || settings?.skipPermissions == true }, set: { on in
+                        save(skipLastChecks: on && settings?.skipLastChecks == true, offerBypass: on)
+                    })) {
+                        label("Offer bypass with ⇧Tab",
+                              "Claude starts as usual, and ⇧Tab can switch one thread to run without asking. Once you have accepted Claude Code's own warning about it.",
+                              "--allow-dangerously-skip-permissions")
+                    }
+                    .disabled(settings?.skipPermissions == true)
+                    .accessibilityIdentifier("settings.offerBypass")
+                }
                 Toggle(isOn: Binding(get: { settings?.skipLastChecks ?? false }, set: { on in
-                    if on { confirming = .lastChecks } else { save(true, false) }
+                    if on { confirming = .lastChecks } else { save(skipLastChecks: false) }
                 })) {
                     label("Also skip the last safety checks",
-                          "Commands Claude Code asks about even then, like rm -rf on important folders, and Claude in Chrome on any site, run without asking too. Questions and plans still wait for you.",
+                          "Commands Claude Code asks about even without prompts, like rm -rf on important folders, and Claude in Chrome on any site, run without asking too. Questions and plans still wait for you.",
                           "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1")
                 }
-                .disabled(settings?.skipPermissions != true)
+                .disabled(settings?.skipPermissions != true && settings?.offerBypass != true)
                 .accessibilityIdentifier("settings.skipLastChecks")
                 if !supported { Text("Update the background service to change this.").font(.system(size: 11.5)).foregroundStyle(.orange) }
                 if let problem { Text(problem).font(.system(size: 11.5)).foregroundStyle(.orange) }
             } header: {
                 Text("Permissions")
             } footer: {
-                Text("For threads \(Brand.name) starts on this Mac, also from your iPhone. Threads already running keep what they started with until Claude is started again; the last safety checks change for them at once. A rule of your own that asks about commands still asks. A claude you type in a terminal asks as you started it; the last safety checks are skipped there only if you started it without prompts.")
+                Text("For threads \(Brand.name) starts on this Mac, also from your iPhone. Threads already running keep what they started with until Claude is started again; the last safety checks change for them at once. A rule of your own that asks about commands still asks. A claude you type in a terminal starts as you typed it. The last safety checks are skipped only while a thread runs without prompts.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             .disabled(!supported || settings == nil || busy)
@@ -118,7 +130,7 @@ struct ClaudePane: View {
         .confirmationDialog(confirming == .lastChecks ? "Skip the last safety checks too?" : "Let Claude work without asking?",
                             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                             presenting: confirming) { step in
-            Button("Turn On", role: .destructive) { save(true, step == .lastChecks) }
+            Button("Turn On", role: .destructive) { if step == .lastChecks { save(skipLastChecks: true) } else { save(skipPermissions: true) } }
             Button("Cancel", role: .cancel) {}
         } message: { step in
             Text(step == .lastChecks
@@ -145,12 +157,15 @@ struct ClaudePane: View {
         }
     }
 
-    private func save(_ skipPermissions: Bool, _ skipLastChecks: Bool) {
+    /// What is left out stays as it is.
+    private func save(skipPermissions: Bool? = nil, skipLastChecks: Bool? = nil, offerBypass: Bool? = nil) {
+        guard let now = settings else { return }
+        let next = ClaudeLaunchSettings(offerBypass: offerBypass ?? now.offerBypass, skipLastChecks: skipLastChecks ?? now.skipLastChecks,
+                                        skipPermissions: skipPermissions ?? now.skipPermissions)
         busy = true
         Task {
             do {
-                settings = try await model.api.setClaudeSettings(ClaudeLaunchSettings(skipLastChecks: skipLastChecks,
-                                                                                      skipPermissions: skipPermissions))
+                settings = try await model.api.setClaudeSettings(next)
                 problem = nil
             } catch {
                 problem = ErrorText.humanize(error).sentence

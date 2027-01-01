@@ -217,6 +217,19 @@ describe("launch", () => {
     expect(words(false, true)).toEqual(buildLaunch(ctx, thread, { kind: "new" }, "go").cmd);
   });
 
+  test("bypass on offer: Claude starts as usual, never both flags", () => {
+    const words = (skipPermissions: boolean, skipLastChecks = false) =>
+      buildLaunch({ ...ctx, permissions: { skipPermissions, skipLastChecks, offerBypass: true } }, thread, {
+        kind: "resume",
+        sessionId: "s",
+      }).cmd;
+    const offer = "--allow-dangerously-skip-permissions";
+    expect(words(false).indexOf(offer)).toBe(words(false).indexOf("/fake/claude") + 1);
+    expect(words(false)).not.toContain("--dangerously-skip-permissions");
+    expect(words(true)).not.toContain(offer);
+    expect(words(false, true)).toContain("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1");
+  });
+
   test("a claude path containing '=' is refused (env would read it as an assignment)", () => {
     expect(() => wrapLaunchCommand(ctx, {}, ["/opt/a=b/claude"])).toThrow(/=/);
   });

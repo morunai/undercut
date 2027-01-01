@@ -132,9 +132,9 @@ extension MacDaemonClient {
     }
 
     func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings {
-        try decode(ClaudeLaunchSettings.self, try await send("PUT", "v1/settings/claude", body: [
-            "skipPermissions": settings.skipPermissions, "skipLastChecks": settings.skipLastChecks,
-        ]))
+        var body = ["skipPermissions": settings.skipPermissions, "skipLastChecks": settings.skipLastChecks]
+        body["offerBypass"] = settings.offerBypass // an older daemon does not know it, and refuses what it does not know
+        return try decode(ClaudeLaunchSettings.self, try await send("PUT", "v1/settings/claude", body: body))
     }
 
     func outsideSessions() async throws -> OutsideSessionsSettings {
