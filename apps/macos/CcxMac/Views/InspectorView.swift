@@ -41,7 +41,9 @@ struct InfoCard: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
             .shadow(color: .black.opacity(0.4), radius: 20, x: -4, y: 8)
             .frame(width: Self.width)
-            .padding(12)
+            .padding([.horizontal, .bottom], 12)
+            // Below the pane's header, whose buttons stay in reach.
+            .padding(.top, 38)
             .frame(maxHeight: .infinity, alignment: .top)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Info Panel")

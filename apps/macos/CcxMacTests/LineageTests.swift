@@ -64,6 +64,13 @@ final class LineageTests: XCTestCase {
         window.contentView = host
         defer { window.close() }
         try await picture(host, "lineage-few")
+        // Rows one below the other: each makes the card higher.
+        let card = NSHostingController(rootView: LineageSection(thread: model.activeThread!).environment(model))
+        func height() -> CGFloat { card.sizeThatFits(in: NSSize(width: 320, height: 2000)).height }
+        let one = height()
+        for id in ["q1", "q2"] { model.store.apply(.agentUpserted(agent(id))) }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertGreaterThan(height(), one + 50)
         for a in [agent("s", ago: 9, ["label": "Find where the login cookie is set", "doing": "Grep setCookie"]),
                   agent("b1", "done", ago: 500, run: "wf_1", phase: "Build", ["label": "build:daemon"]),
                   agent("b2", "done", ago: 490, run: "wf_1", phase: "Build", ["label": "build:mac"]),

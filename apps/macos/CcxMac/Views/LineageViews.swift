@@ -22,7 +22,10 @@ struct LineageSection: View {
                 }
                 // Seconds count only while someone can see them.
                 if model.agentsPanelOpen, !lineage.live.isEmpty {
-                    TimelineView(.periodic(from: .now, by: 1)) { clock in rows(lineage.live, shown: shown?.id, now: clock.date) }
+                    TimelineView(.periodic(from: .now, by: 1)) { clock in
+                        // Without a stack of its own it can lay the rows over each other.
+                        VStack(alignment: .leading, spacing: 1) { rows(lineage.live, shown: shown?.id, now: clock.date) }
+                    }
                 } else {
                     rows(lineage.live, shown: shown?.id, now: .now)
                 }
