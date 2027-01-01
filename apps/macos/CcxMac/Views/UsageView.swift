@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "5h 42%  7d 18%" at the foot of the sidebar; a click (or ⌘U) shows both limits with their pace.
+/// "▮ 5h 42%  7d 18%" at the foot of the sidebar; a click (or ⌘U) opens the usage page.
 struct UsageButton: View {
     @Environment(AppModel.self) private var model
 
@@ -10,9 +10,7 @@ struct UsageButton: View {
             let limits = model.store.state.accountLimits(now: .now)
             Button { model.toggleUsage() } label: {
                 HStack(spacing: 7) {
-                    if limits.fiveHour == nil, limits.sevenDay == nil {
-                        Image(systemName: "gauge.with.dots.needle.33percent").font(.system(size: 12)).foregroundStyle(SB.muted)
-                    }
+                    Image(systemName: "chart.bar").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color(sbHex: 0x9a9aa3))
                     if let w = limits.fiveHour { figure("5h", w) }
                     if let w = limits.sevenDay { figure("7d", w) }
                 }
@@ -25,10 +23,16 @@ struct UsageButton: View {
             .fixedSize()
             .help("Usage (⌘U)")
             .accessibilityElement(children: .combine)
-            .accessibilityHint("Shows your account's usage limits")
+            .accessibilityLabel("Usage")
+            .accessibilityHint("Shows what was used and what is left of your limits")
             .accessibilityIdentifier("usage-button")
         }
-        .popover(isPresented: $model.usageOpen, arrowEdge: .top) { UsagePanel() }
+        // A background service from before the page knows only what the statuslines say.
+        .popover(isPresented: Binding(get: { model.usageOpen && !model.daemon.supports("usage") }, set: { model.usageOpen = $0 }),
+                 arrowEdge: .top) { UsagePanel() }
+        .sheet(isPresented: Binding(get: { model.usageOpen && model.daemon.supports("usage") }, set: { model.usageOpen = $0 })) {
+            UsagePage()
+        }
     }
 
     private func figure(_ label: String, _ w: LimitWindow) -> some View {

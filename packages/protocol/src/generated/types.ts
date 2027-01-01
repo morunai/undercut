@@ -4571,10 +4571,10 @@ export type OutsideSessionsRequest = {
 }
 
 /**
- * GET /v1/usage?range=24h|7d|30d|90d (capability `usage`; `refresh=true` also looks for new
- * history now): what the agents on this Mac used, from the history they keep
- * (`~/.claude/projects`, `~/.codex`), whatever app started them. Answers at once with what
- * is counted so far; while `scanning`, ask again.
+ * GET /v1/usage?range=24h|7d|30d|90d (capability `usage`; `agent=claude|codex` for one of
+ * them, `refresh=true` also looks for new history now): what the agents on this Mac used,
+ * from the history they keep (`~/.claude/projects`, `~/.codex`), whatever app started them.
+ * Answers at once with what is counted so far; while `scanning`, ask again.
  */
 export type UsageSummary = {
     agents: UsageAgent[];

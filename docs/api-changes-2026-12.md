@@ -1957,3 +1957,13 @@ question to its answer, which is the label of the chosen option, several joined 
 - `title` is the asked thread's title, or the last one it had before it was deleted or given to another agent.
 - Older clients skip the event. Older daemons send neither, and one message for each thread that stops.
 - Swift: `EventType.threadWaits`; the memberwise initializers of `EventPayload` and `StateSnapshot` gained `asked:` and `waits:`.
+
+## Usage page (capability `usage`)
+
+- `GET /v1/usage?range=24h|7d|30d|90d[&agent=claude|codex][&refresh=true]` → `UsageSummary`: cost (an estimate at list prices), tokens
+  by kind, by agent, model, thread and hour or day. From the histories the agents keep on the Mac, whatever app started them. It
+  answers at once with what is counted; while `scanning`, ask again about once a second. History is looked at again when the last look
+  is older than a minute. Models without a known price are in `unpriced`.
+- `GET /v1/usage/limits[?refresh=true]` → `UsageLimits`: accounts and their windows, asked of `claude` and `codex` themselves (kept for
+  a minute). `email` only on the Mac itself, never on the Tailscale listener.
+- Counts are in `$CCX_HOME/usage.db` (figures, model names and session ids only). Deleting it makes the next look read everything again.

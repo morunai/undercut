@@ -65,16 +65,19 @@ export class UsageService {
     return Object.hasOwn(RANGES, range);
   }
 
-  summary(range: UsageRange, refresh = false): UsageSummary {
+  summary(range: UsageRange, refresh = false, agent?: string): UsageSummary {
     const now = this.deps.clock.now();
     if (!this.scanning && (refresh || now - this.scannedAt > FRESH_MS)) this.look();
     const ledger = new Ledger(this.path);
     try {
       const threads = new Map(this.deps.store.listSessions().map((s) => [s.id, s.threadId]));
       const from = rangeStart(range, now);
+      const rows = ledger
+        .used(from, range === "24h" ? "hour" : "day")
+        .filter((r) => agent === undefined || r.agent === agent);
       const { done, total, finished } = ledger.scan();
       return {
-        ...summarize(ledger.used(from, range === "24h" ? "hour" : "day"), range, now, (session) => {
+        ...summarize(rows, range, now, (session) => {
           const thread = this.deps.store.getThread(threads.get(session) ?? "");
           return thread && { id: thread.id, title: thread.title };
         }),

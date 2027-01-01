@@ -642,7 +642,8 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!deps.usage) throw notImplemented("usage");
       const range = url.searchParams.get("range") ?? "7d";
       if (!deps.usage.isRange(range)) throw new CcxError("bad_request", "range is 24h, 7d, 30d or 90d");
-      return json(deps.usage.summary(range, url.searchParams.get("refresh") === "true"));
+      const agent = url.searchParams.get("agent") ?? undefined;
+      return json(deps.usage.summary(range, url.searchParams.get("refresh") === "true", agent));
     })
     .add("GET", ROUTES.usageLimits.path, async ({ url }) => {
       if (!deps.usage) throw notImplemented("usage");

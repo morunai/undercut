@@ -203,10 +203,15 @@ ccx thread handoff <thread> --to codex # another agent continues; shows the text
   allowed or denied right there. Below them is what runs now and for how long, with the threads Claude started under the
   one that started them. The chips narrow it to one project. A thread is read once you have it in front of you, or with
   **Mark as Read** / **Mark All as Read**; reading it on one Mac or phone reads it on all.
-- **Usage** (⌘U, or the figures at the foot of the sidebar) shows your account's 5-hour and weekly limits: how much is
-  used, when each resets, and whether you are ahead of pace. The mark on the bar is where the clock stands: a bar past
-  it uses the limit up faster than time passes. The figures come with Claude's replies, so the panel says how old they
-  are, and gives no pace when they are more than 30 minutes old.
+- **Usage** (⌘U, or the chart and figures at the foot of the sidebar) shows what Claude Code and Codex used on this Mac in the
+  last 24 hours, 7, 30 or 90 days, whatever app started them. **Cost** is what the same tokens cost at the API's list prices, not
+  what your plan costs. **Breakdown** lists the models, your threads (a click goes there) or the days. The first time Undercut reads
+  all of the history the two keep (`~/.claude/projects`, `~/.codex`, and homes beside them such as `~/.codex-work`), which takes a
+  moment; after that only what is new, and only while the page is open. The counts stay in `~/.ccx/usage.db`, also when Claude Code
+  deletes old conversations.
+  **Limits** asks Claude Code and Codex themselves what is left of your 5-hour and weekly limits. The white mark is where an even
+  use would stand: a bar that ends before it runs out early. Point at a bar for the plan, the reset and your email (hidden until you
+  click it). The figures at the foot of the sidebar come with Claude's replies.
 - **Threads waiting for you:** ⌃⌘↓ (**Go to Next Waiting Thread**) opens the next one, in any project
   (in another Mac's window: that Mac's). The Dock icon shows how many are waiting on this Mac.
 - **Permission requests** show above the terminal with **Allow Once** and **Deny**. When the line there is shortened, **Review…**

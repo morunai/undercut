@@ -367,6 +367,7 @@ describe("the service", () => {
       scannedAt: NOW,
       threads: [{ threadId: "thr", title: "Cart" }],
     });
+    expect(service.summary("7d", false, "codex").sessions).toBe(0);
     expect(service.summary("7d", true).scanning).toBe(true);
     scans[1]?.();
     await Bun.sleep(1);

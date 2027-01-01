@@ -380,7 +380,7 @@ export const ROUTES = {
   setOutsideSessions: { method: "PUT", path: "/v1/settings/outside-sessions" },
   /** How ccx starts Claude Code (permission prompts). Changed on the Mac itself only. */
   claudeSettings: { method: "GET", path: "/v1/settings/claude" },
-  /** `?range=24h|7d|30d|90d` (default 7d), `&refresh=true`. */
+  /** `?range=24h|7d|30d|90d` (default 7d), `&agent=claude|codex`, `&refresh=true`. */
   usage: { method: "GET", path: "/v1/usage" },
   /** `?refresh=true`. */
   usageLimits: { method: "GET", path: "/v1/usage/limits" },
