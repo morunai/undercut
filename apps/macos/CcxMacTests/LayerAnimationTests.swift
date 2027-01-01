@@ -28,6 +28,9 @@ final class LayerAnimationTests: XCTestCase {
         let layer = try XCTUnwrap(ring.layer?.sublayers?.first as? CAShapeLayer)
         let group = try XCTUnwrap(layer.animation(forKey: "breathe") as? CAAnimationGroup)
         XCTAssertEqual(group.repeatCount, .infinity)
+        for loop in [group] + (group.animations ?? []) {
+            XCTAssertEqual(loop.preferredFrameRateRange.maximum, 30, "at the display's rate it costs the window server half a core")
+        }
         XCTAssertEqual(layer.path?.boundingBox.size, CGSize(width: 7, height: 7))
         XCTAssertNil(ring.hitTest(.zero))
     }

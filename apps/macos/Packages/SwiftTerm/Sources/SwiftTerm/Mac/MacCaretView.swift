@@ -159,6 +159,9 @@ class CaretView: NSObject, CALayerDelegate {
             anim.fromValue = NSNumber (floatLiteral: 1)
             anim.toValue = NSNumber (floatLiteral: 0)
             anim.timingFunction = CAMediaTimingFunction (name: .easeIn)
+            // Left to itself it runs at the display's rate: at 120 Hz the window server then composites all of the screen
+            // for it, which took half a core for as long as the terminal had the focus.
+            anim.preferredFrameRateRange = CAFrameRateRange (minimum: 15, maximum: 30, preferred: 30)
             layer.add(anim, forKey: #keyPath (CALayer.opacity))
         }
     }
