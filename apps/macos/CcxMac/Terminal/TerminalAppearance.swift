@@ -97,6 +97,39 @@ enum CursorShape: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// A dark colour for the whole app. `page` is what is read on, `card` what stands on it or beside it.
+enum AppLook: String, CaseIterable, Identifiable, Sendable {
+    case black, graphite, midnight, forest, plum, wine, coffee
+
+    var id: String { rawValue }
+    var name: String { rawValue.capitalized }
+
+    /// Graphite is the design tokens' greys with macOS's own sidebar: no colours of its own here.
+    var page: UInt32? {
+        switch self {
+        case .graphite: nil
+        case .black: 0x000000
+        case .midnight: 0x0A1022
+        case .forest: 0x08160F
+        case .plum: 0x150C22
+        case .wine: 0x1C0A10
+        case .coffee: 0x1A120A
+        }
+    }
+
+    var card: UInt32? {
+        switch self {
+        case .graphite: nil
+        case .black: 0x111111
+        case .midnight: 0x141C33
+        case .forest: 0x12241A
+        case .plum: 0x211633
+        case .wine: 0x2B131B
+        case .coffee: 0x291D12
+        }
+    }
+}
+
 /// Terminal preferences (Settings → Terminal), persisted in UserDefaults. Open terminals follow changes live.
 @MainActor
 @Observable
@@ -131,10 +164,9 @@ final class TerminalSettings {
     var backgroundBlur: Double { didSet { save() } }
     /// "Show a thread's terminals on the right" (beside the main terminal instead of under it).
     var drawerOnRight: Bool { didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") } }
-    /// The whole app on black (the default) instead of dark grey: chat, sidebar, and the terminal in
-    /// Undercut's own theme. The other themes keep their background.
-    /// How much shows through the terminal stays the user's choice (backgroundOpacity); the sidebar follows it.
-    var black: Bool { didSet { defaults.set(black, forKey: "ccx.black") } }
+    /// The colour of the whole app: chat, sidebar, cards, and the terminal in Undercut's own theme. The other themes keep
+    /// their background. How much shows through stays the user's choice (backgroundOpacity); the sidebar follows it.
+    var look: AppLook { didSet { defaults.set(look.rawValue, forKey: "ccx.look") } }
     /// Running agents and shells as a small count beside a thread's title, not on a line of their own under it.
     var compactBackground: Bool { didSet { defaults.set(compactBackground, forKey: "ccx.compactBackground") } }
     /// Out of the box a little of the desktop shows through, so the blur is seen; 100% turns it off.
@@ -167,7 +199,7 @@ final class TerminalSettings {
         backgroundOpacity = defaults.object(forKey: "term.backgroundOpacity") as? Double ?? Self.defaultOpacity
         backgroundBlur = defaults.object(forKey: "term.backgroundBlur") as? Double ?? Self.defaultBlur
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
-        black = defaults.object(forKey: "ccx.black") as? Bool ?? true
+        look = defaults.string(forKey: "ccx.look").flatMap(AppLook.init) ?? .black
         compactBackground = defaults.bool(forKey: "ccx.compactBackground")
     }
 
@@ -188,7 +220,7 @@ final class TerminalSettings {
 
     /// The opacity in use: clamped, so a hand-edited default cannot make text float on nothing.
     var opacity: CGFloat { CGFloat(min(max(backgroundOpacity, 0.3), 1)) }
-    /// The sidebar's on black: the terminal's, but never so low that its small grey text gets lost.
+    /// The sidebar's on every look but graphite: the terminal's, but never so low that its small grey text gets lost.
     var sidebarOpacity: CGFloat { max(opacity, 0.6) }
     var isTranslucent: Bool { opacity < 0.995 }
     /// The terminal wells' background: the theme's, at the chosen opacity.
@@ -197,7 +229,7 @@ final class TerminalSettings {
 
     var theme: TerminalTheme {
         var theme = TerminalTheme.named(themeId)
-        if black && theme.id == TerminalTheme.ccxDark.id { theme.background = 0 }
+        if let page = look.page, theme.id == TerminalTheme.ccxDark.id { theme.background = page }
         return theme
     }
 

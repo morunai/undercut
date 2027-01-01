@@ -35,11 +35,11 @@ struct SidebarView: View {
             // still read. AppKit makes it opaque by itself in an inactive window and with Reduce Transparency on.
             ZStack {
                 let settings = TerminalSettings.shared
-                if settings.black {
-                    // macOS's sidebar material is a grey of its own and lets hardly any of the desktop through black:
+                if settings.look != .graphite {
+                    // macOS's sidebar material is a grey of its own and lets hardly any of the desktop through a dark tint:
                     // here the terminal's blur and opacity, so both sides of the window look alike.
                     if settings.sidebarOpacity < 0.995 { DesktopBlur(radius: settings.blurRadius) }
-                    Color.black.opacity(settings.sidebarOpacity)
+                    Surface.page.opacity(settings.sidebarOpacity)
                 } else {
                     SidebarMaterial()
                     SB.background.opacity(SB.materialTint)

@@ -44,12 +44,19 @@ private struct TerminalSettingsPane: View {
         @Bindable var settings = settings
         Form {
             Section {
-                Picker("App background", selection: $settings.black) {
-                    Text("Black").tag(true)
-                    Text("Graphite").tag(false)
+                LabeledContent("App color") {
+                    HStack(spacing: 10) {
+                        ForEach(AppLook.allCases) { look in
+                            let selected = settings.look == look
+                            Button { settings.look = look } label: { LookSwatch(look: look, selected: selected) }
+                                .buttonStyle(.plain)
+                                .help(look.name)
+                                .accessibilityLabel(look.name)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
                 }
-                .pickerStyle(.segmented)
-                Text("Black also applies to the terminal in the \(TerminalTheme.ccxDark.name) theme. Background opacity and Blur below then apply to the sidebar too.")
+                Text("For chats, the sidebar, and the terminal in the \(TerminalTheme.ccxDark.name) theme. Background opacity and Blur below apply to the sidebar too, except in Graphite.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section {
@@ -136,6 +143,24 @@ private struct TerminalSettingsPane: View {
         }
         .formStyle(.grouped)
         .onAppear { families = TerminalSettings.monospacedFamilies() }
+    }
+}
+
+/// A look as a round swatch: the page, with a card on it.
+private struct LookSwatch: View {
+    var look: AppLook
+    var selected: Bool
+
+    var body: some View {
+        let page = look.page.map { Color(sbHex: $0) } ?? .ccxSurfaceTerminal
+        let card = look.card.map { Color(sbHex: $0) } ?? .ccxSurfacePanel
+        Circle().fill(LinearGradient(stops: [.init(color: page, location: 0.5), .init(color: card, location: 0.5)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.22)))
+            .frame(width: 24, height: 24)
+            .padding(3)
+            .overlay(Circle().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2))
+            .contentShape(Circle())
     }
 }
 
